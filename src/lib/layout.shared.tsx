@@ -87,7 +87,7 @@ export function baseOptions(): BaseLayoutProps {
       },
       {
         text: 'pkg.go.dev',
-        url: 'https://pkg.go.dev/github.com/origo-go/origo/core',
+        url: 'https://pkg.go.dev/github.com/go-origo/origo/core',
         external: true,
       },
     ],

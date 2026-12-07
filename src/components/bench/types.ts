@@ -57,7 +57,7 @@ export interface Meta {
 
 /** One `go test -bench` result aggregated over -count runs. */
 export interface MicroBench {
-  pkg: string; // e.g. "github.com/origo-go/origo/core"
+  pkg: string; // e.g. "github.com/go-origo/origo/core"
   name: string; // without "Benchmark" prefix and -GOMAXPROCS suffix
   samples: number;
   nsPerOp: Stat;

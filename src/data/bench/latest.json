@@ -33,7 +33,7 @@
   },
   "micro": [
     {
-      "pkg": "github.com/origo-go/origo/bench/stress",
+      "pkg": "github.com/go-origo/origo/bench/stress",
       "name": "BuildN/commands=10",
       "samples": 3,
       "nsPerOp": {
@@ -47,7 +47,7 @@
       "allocsPerOp": 875
     },
     {
-      "pkg": "github.com/origo-go/origo/bench/stress",
+      "pkg": "github.com/go-origo/origo/bench/stress",
       "name": "BuildN/commands=100",
       "samples": 3,
       "nsPerOp": {
@@ -61,7 +61,7 @@
       "allocsPerOp": 8063
     },
     {
-      "pkg": "github.com/origo-go/origo/bench/stress",
+      "pkg": "github.com/go-origo/origo/bench/stress",
       "name": "BuildN/commands=1000",
       "samples": 3,
       "nsPerOp": {
@@ -75,7 +75,7 @@
       "allocsPerOp": 79318
     },
     {
-      "pkg": "github.com/origo-go/origo/cli",
+      "pkg": "github.com/go-origo/origo/cli",
       "name": "CLI_Exec",
       "samples": 3,
       "nsPerOp": {
@@ -89,7 +89,7 @@
       "allocsPerOp": 24
     },
     {
-      "pkg": "github.com/origo-go/origo/cli",
+      "pkg": "github.com/go-origo/origo/cli",
       "name": "CLI_Parse",
       "samples": 3,
       "nsPerOp": {
@@ -103,7 +103,7 @@
       "allocsPerOp": 13
     },
     {
-      "pkg": "github.com/origo-go/origo/cli",
+      "pkg": "github.com/go-origo/origo/cli",
       "name": "CLI_UnknownFlag",
       "samples": 3,
       "nsPerOp": {
@@ -117,7 +117,7 @@
       "allocsPerOp": 35
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "Build",
       "samples": 3,
       "nsPerOp": {
@@ -131,7 +131,7 @@
       "allocsPerOp": 1369
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "CommandCall_InputAndValidate",
       "samples": 3,
       "nsPerOp": {
@@ -145,7 +145,7 @@
       "allocsPerOp": 3
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "CommandCall_MiddlewareChain",
       "samples": 3,
       "nsPerOp": {
@@ -159,7 +159,7 @@
       "allocsPerOp": 7
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "CommandCall_NoInput",
       "samples": 3,
       "nsPerOp": {
@@ -173,7 +173,7 @@
       "allocsPerOp": 1
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "CommandCall_Resolver",
       "samples": 3,
       "nsPerOp": {
@@ -187,7 +187,7 @@
       "allocsPerOp": 9
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "InputBinding_JSON",
       "samples": 3,
       "nsPerOp": {
@@ -201,7 +201,7 @@
       "allocsPerOp": 10
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "JSON_EncodeDecode",
       "samples": 3,
       "nsPerOp": {
@@ -215,7 +215,7 @@
       "allocsPerOp": 7
     },
     {
-      "pkg": "github.com/origo-go/origo/core",
+      "pkg": "github.com/go-origo/origo/core",
       "name": "Validation",
       "samples": 3,
       "nsPerOp": {
@@ -229,7 +229,7 @@
       "allocsPerOp": 13
     },
     {
-      "pkg": "github.com/origo-go/origo/cron",
+      "pkg": "github.com/go-origo/origo/cron",
       "name": "ScheduleNext",
       "samples": 3,
       "nsPerOp": {
@@ -243,7 +243,7 @@
       "allocsPerOp": 0
     },
     {
-      "pkg": "github.com/origo-go/origo/cron",
+      "pkg": "github.com/go-origo/origo/cron",
       "name": "Trigger",
       "samples": 3,
       "nsPerOp": {
@@ -257,7 +257,7 @@
       "allocsPerOp": 2
     },
     {
-      "pkg": "github.com/origo-go/origo/grpc",
+      "pkg": "github.com/go-origo/origo/grpc",
       "name": "ConvertDuration",
       "samples": 3,
       "nsPerOp": {
@@ -271,7 +271,7 @@
       "allocsPerOp": 2
     },
     {
-      "pkg": "github.com/origo-go/origo/grpc",
+      "pkg": "github.com/go-origo/origo/grpc",
       "name": "DecodeProtobuf",
       "samples": 3,
       "nsPerOp": {
@@ -285,7 +285,7 @@
       "allocsPerOp": 43
     },
     {
-      "pkg": "github.com/origo-go/origo/mcp",
+      "pkg": "github.com/go-origo/origo/mcp",
       "name": "HTTPTools/Call",
       "samples": 3,
       "nsPerOp": {
@@ -299,7 +299,7 @@
       "allocsPerOp": 55
     },
     {
-      "pkg": "github.com/origo-go/origo/mcp",
+      "pkg": "github.com/go-origo/origo/mcp",
       "name": "HTTPTools/List",
       "samples": 3,
       "nsPerOp": {
@@ -313,7 +313,7 @@
       "allocsPerOp": 31
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_Error/parallel",
       "samples": 3,
       "nsPerOp": {
@@ -327,7 +327,7 @@
       "allocsPerOp": 6
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_Error/serial",
       "samples": 3,
       "nsPerOp": {
@@ -341,7 +341,7 @@
       "allocsPerOp": 6
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_Get/parallel",
       "samples": 3,
       "nsPerOp": {
@@ -355,7 +355,7 @@
       "allocsPerOp": 7
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_Get/serial",
       "samples": 3,
       "nsPerOp": {
@@ -369,7 +369,7 @@
       "allocsPerOp": 7
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_MountedMCP/parallel",
       "samples": 3,
       "nsPerOp": {
@@ -383,7 +383,7 @@
       "allocsPerOp": 36
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_MountedMCP/serial",
       "samples": 3,
       "nsPerOp": {
@@ -397,7 +397,7 @@
       "allocsPerOp": 36
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_PostJSON/parallel",
       "samples": 3,
       "nsPerOp": {
@@ -411,7 +411,7 @@
       "allocsPerOp": 9
     },
     {
-      "pkg": "github.com/origo-go/origo/web",
+      "pkg": "github.com/go-origo/origo/web",
       "name": "HTTP_PostJSON/serial",
       "samples": 3,
       "nsPerOp": {
@@ -425,7 +425,7 @@
       "allocsPerOp": 9
     },
     {
-      "pkg": "github.com/origo-go/origo/ws",
+      "pkg": "github.com/go-origo/origo/ws",
       "name": "DispatchJSON",
       "samples": 3,
       "nsPerOp": {
@@ -439,7 +439,7 @@
       "allocsPerOp": 19
     },
     {
-      "pkg": "github.com/origo-go/origo/ws",
+      "pkg": "github.com/go-origo/origo/ws",
       "name": "HandshakeHeaders",
       "samples": 3,
       "nsPerOp": {

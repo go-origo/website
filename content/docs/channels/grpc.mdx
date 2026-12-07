@@ -6,11 +6,11 @@ description: Expose Go commands as unary RPCs with protobuf and server reflectio
 ## Set up the channel
 
 ```sh
-go get github.com/origo-go/origo/grpc
+go get github.com/go-origo/origo/grpc
 ```
 
 ```go
-import "github.com/origo-go/origo/grpc"
+import "github.com/go-origo/origo/grpc"
 
 app := core.New(App{}, grpc.New(grpc.Config{
     Addr:       "127.0.0.1:9090",

@@ -12,7 +12,7 @@ export const docsRoute = withBase('/docs');
 export const docsImageRoute = withBase('/og/docs');
 
 export const gitConfig = {
-  user: 'origo-go',
+  user: 'go-origo',
   repo: 'origo',
   branch: 'main',
 };

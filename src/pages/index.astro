@@ -177,7 +177,7 @@ const invocations = [
             </a>
             <a
               class="rounded-full border border-fd-border bg-fd-background/80 px-5 py-2.5 text-sm font-medium text-fd-muted-foreground transition-colors hover:bg-fd-accent hover:text-fd-foreground"
-              href="https://pkg.go.dev/github.com/origo-go/origo/core"
+              href="https://pkg.go.dev/github.com/go-origo/origo/core"
               target="_blank"
               rel="noreferrer"
             >
@@ -189,12 +189,12 @@ const invocations = [
             <button
               type="button"
               id="origo-copy-install"
-              data-copy="go get github.com/origo-go/origo"
+              data-copy="go get github.com/go-origo/origo"
               class="origo-card group inline-flex items-center gap-3 rounded-xl border border-fd-border bg-fd-card/90 px-4 py-2.5 font-mono text-sm text-fd-card-foreground"
               title="Copy install command"
             >
               <span class="select-none text-[var(--origo-accent)]">$</span>
-              <span>go get github.com/origo-go/origo</span>
+              <span>go get github.com/go-origo/origo</span>
               <span
                 id="origo-copy-label"
                 class="rounded-md border border-fd-border bg-fd-secondary px-2 py-0.5 font-sans text-[11px] font-medium text-fd-muted-foreground transition-colors group-hover:text-fd-foreground"
@@ -315,7 +315,7 @@ greet := app.
     if (!btn || !label || btn.dataset.bound === '1') return;
     btn.dataset.bound = '1';
     btn.addEventListener('click', async () => {
-      const cmd = btn.dataset.copy ?? 'go get github.com/origo-go/origo';
+      const cmd = btn.dataset.copy ?? 'go get github.com/go-origo/origo';
       try {
         await navigator.clipboard.writeText(cmd);
         label.textContent = 'Copied';
