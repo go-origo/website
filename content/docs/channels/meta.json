@@ -1,0 +1,12 @@
+{
+  "title": "Channels",
+  "pages": [
+    "http-openapi",
+    "cli",
+    "cli-styling",
+    "mcp",
+    "websocket",
+    "grpc",
+    "cron"
+  ]
+}
