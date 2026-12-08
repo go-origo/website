@@ -1,0 +1,101 @@
+---
+title: Build a CLI & customize help
+description: Expose commands with flags, positional arguments, confirmation prompts, custom output formatting, and themed help.
+---
+
+## Register subcommands
+
+```go
+type CreateTodo struct {
+	Title string   `json:"title" validate:"required"`
+	Tags  []string `json:"tags,omitempty"`
+}
+
+app := core.New(core.App{}, cli.New(cli.Config{Name: "todos"}))
+app.CLI("todo create").
+	Doc(core.Doc{Summary: "Create a todo"}).
+	Command(createTodo)
+```
+
+Run it with named flags, positional arguments, repeatable slices, or `--`:
+
+```bash
+./todos todo create --title Milk
+./todos todo create Milk --tags errands --tags home
+./todos todo create -- --draft
+./todos todo create --help
+```
+
+- Positional arguments fill normal command fields in declaration order (command fields always come before middleware fields).
+- Transport-only flags (such as `http:"header=..."` or `cli:"flag=..."`) are accepted only as explicit `--flags`, never positionally.
+- Unknown commands and flags suggest the closest match (`did you mean --title?`).
+
+## Add confirmation prompts
+
+Prompt before destructive actions by setting `cli.Confirm` on the chain. Prompts run after authentication and validation.
+
+```go
+app.CLI("todo clear").
+	Set(cli.Confirm, "Delete all todos?").
+	Command(clearTodos)
+```
+
+```bash
+./todos todo clear        # prompts interactively
+./todos todo clear --yes  # skips prompt (also configurable via cli.Config{Yes: true})
+```
+
+For dynamic prompts based on parsed input, implement `CLIConfirm(context.Context) string` on your input struct:
+
+```go
+func (in DeleteTodo) CLIConfirm(context.Context) string {
+	return fmt.Sprintf("Delete todo #%d?", in.ID)
+}
+```
+
+## Format command output
+
+Commands print indented JSON by default. Implement `CLIFormat(io.Writer) error` on your output type (or its `result:"*"` payload) to render tables or plain text instead:
+
+```go
+func (list TodoList) CLIFormat(w io.Writer) error {
+	for _, t := range list.Items {
+		if _, err := fmt.Fprintf(w, "#%d  %s\n", t.ID, t.Title); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+```
+
+## Customize help & color themes
+
+Built-in help (`--help`, `-h`, `help <group>`) renders styled boxes on interactive TTYs and automatically falls back to plain text when piped, when `NO_COLOR` is set, or when `cli.Config{NoColor: true}` is set.
+
+Override any colors with `ColorScheme`. The `ld` helper chooses between light and dark terminal palettes:
+
+```go
+cli.New(cli.Config{
+	Name: "todos",
+	ColorScheme: func(ld cli.LightDarkFunc) cli.ColorScheme {
+		return cli.ColorScheme{
+			Title:   "#69D7E4",
+			Command: ld("27", "39"), // light bg, dark bg
+			Flag:    "#5FD7AF",
+		}
+	},
+})
+```
+
+Each `cli.Color` accepts hex (`"#69D7E4"`), ANSI 256 indices (`"39"`), or a single SGR sequence (`"\x1b[1;35m"`). Start from `cli.DefaultColorScheme(ld)` to tweak only specific fields:
+
+| Field | Styles |
+| --- | --- |
+| `Title` | App name and box titles |
+| `Subtitle` | Section headings |
+| `Command` | Command names |
+| `Flag` | Flag names |
+| `FlagType` | Type labels (`string`, `int`, `duration`) |
+| `Required` | `required` markers and confirmation prompts |
+| `Muted` | Descriptions and hints |
+| `Border` | Box borders |

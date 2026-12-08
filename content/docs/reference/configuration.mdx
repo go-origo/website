@@ -1,0 +1,91 @@
+---
+title: Channel configuration
+description: Every channel Config struct and default value in one reference table.
+---
+
+Pass a `Config` struct when attaching each channel. Omitted fields use the defaults below.
+
+```go
+app := core.New(core.App{},
+	web.New(web.Config{Addr: ":9000", Title: "Todos", Docs: &web.DocsConfig{}}),
+	cli.New(cli.Config{Name: "todos"}),
+)
+```
+
+## HTTP (`web.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Addr` | `":8080"` | Listen address |
+| `Title`, `Version` | `"API"`, `"0.0.0"` | OpenAPI `info` block and startup banner title |
+| `Description` | `""` | OpenAPI `info.description` |
+| `MaxBodyBytes` | `1 MiB` | JSON command body limit (raw handlers must cap `r.Body` themselves) |
+| `ReadHeaderTimeout` | `5s` | `http.Server` header read timeout |
+| `ReadTimeout` | `30s` | `http.Server` read timeout |
+| `IdleTimeout` | `60s` | `http.Server` idle keep-alive timeout |
+| `ShutdownTimeout` | `10s` | Drain window before in-flight contexts are cancelled |
+| `OpenAPIPath` | `"/openapi.json"` | Route serving OpenAPI 3.1.0 (`"-"` disables the route) |
+| `DisableOpenAPI` | `false` | Disable the OpenAPI route (`web.Spec(app)` still works) |
+| `Docs` | `nil` | `&web.DocsConfig{}` serves Swagger UI at `/docs` |
+| `DisableStartupMessage` | `false` | Replace the startup banner with a single `slog` line |
+| `StartupOutput` | `os.Stderr` | Writer for the startup banner |
+| `Middleware` | `nil` | `[]func(http.Handler) http.Handler`, `[0]` outermost |
+| `OnReady` | `nil` | Callback invoked with the bound address once listening |
+
+## Command Line (`cli.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `In`, `Out`, `Err` | `os.Stdin`, `os.Stdout`, `os.Stderr` | Input/output streams |
+| `Yes` | `false` | Auto-accept all `cli.Confirm` prompts |
+| `NoColor` | `false` | Disable ANSI colors in help output even on a TTY |
+| `Name` | `"origo CLI"` | Title shown in styled help |
+| `ColorScheme` | `nil` | `func(cli.LightDarkFunc) cli.ColorScheme` palette override |
+
+## MCP (`mcp.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `In`, `Out` | `os.Stdin`, `os.Stdout` | Streams for stdio transport (`<app> mcp`) |
+| `Path` | `""` | Mount Streamable HTTP on `web` (e.g. `"/mcp"`) |
+| `Name`, `Version` | `"origo"`, `"0.4.0"` | `serverInfo` reported during initialization |
+| `AllowedOrigins` | `nil` | Extra allowed origins besides localhost |
+| `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
+| `SessionTTL` | `30m` | Sliding expiration for Streamable HTTP sessions |
+| `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
+
+## WebSocket (`ws.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Path` | `"/ws"` | Route on `web` (`"-"` disables auto-mounting) |
+| `AllowedOrigins` | `nil` | Extra allowed origins besides localhost |
+| `MaxMessageBytes` | `1 MiB` | Largest message across fragments, after decompression |
+| `MaxInFlight` | `16` | Max concurrent calls per connection |
+| `IdleTimeout` | `60s` | Close silent connections (server pings every half interval) |
+| `WriteTimeout` | `10s` | Per-frame write deadline |
+| `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
+| `Compression` | `false` | Negotiate `permessage-deflate` when offered |
+| `DisableMethods` | `false` | Disable the built-in `$methods` discovery call |
+
+## gRPC (`grpc.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Addr` | `":9090"` | TCP listen address |
+| `AllowUnknownFields` | `false` | Ignore unknown protobuf fields instead of returning `InvalidArgument` |
+| `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
+| `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
+| `ShutdownTimeout` | `10s` | Drain window before active RPCs are cancelled |
+| `ServerOptions` | `nil` | Extra `grpc-go` options (interceptors, credentials) |
+| `TLS` | `nil` | Server TLS config (takes precedence over `ServerOptions` credentials) |
+| `Health` | `false` | Register the standard `grpc.health.v1.Health` service |
+| `Reflection` | `false` | Expose descriptors to gRPC reflection clients |
+
+## Cron (`cron.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Location` | `time.UTC` | Timezone for 5-field cron expressions |
+| `Overlap` | `false` | Allow overlapping runs (`false` skips busy ticks and makes `cron.Trigger` return `cron.ErrJobRunning`) |
+| `OnError` | `slog.ErrorContext` | Handler called when a scheduled job fails |

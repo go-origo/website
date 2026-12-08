@@ -1,20 +1,25 @@
 ---
 title: Quickstart
-description: Run the same Go command from HTTP, the terminal, MCP, and a typed Go call.
+description: Write one Go command and run it over HTTP, CLI, MCP, and direct Go calls in two minutes.
 ---
 
-## Create a module
+<Steps>
+<Step>
+### Create a Go module
+
+Requires Go 1.27 or later.
 
 ```bash
-mkdir hello-origo
-cd hello-origo
+mkdir hello-origo && cd hello-origo
 go mod init example.com/hello
 go get github.com/go-origo/origo
 ```
+</Step>
 
-## Register a command
+<Step>
+### Write one command
 
-Save this as `main.go`. The `json` tag names the HTTP body field, CLI flag, and MCP argument.
+Save this as `main.go`. The `json:"name"` tag works across HTTP bodies, CLI flags, and MCP tool arguments.
 
 ```go title="main.go"
 package main
@@ -30,8 +35,6 @@ import (
 	"github.com/go-origo/origo/web"
 )
 
-type App struct{ core.Core[App] }
-
 type GreetInput struct {
 	Name string `json:"name" validate:"required,max=40"`
 }
@@ -45,13 +48,15 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 }
 
 func main() {
-	app := core.New(App{},
+	app := core.New(core.App{},
 		web.New(web.Config{Addr: ":8080", Title: "Greetings"}),
-		cli.New(cli.Config{}),
+		cli.New(cli.Config{Name: "hello"}),
 		mcp.New(mcp.Config{Name: "greetings"}),
 	)
 
-	app.HTTP("POST /greet").CLI("greet").MCP("greet").
+	app.HTTP("POST /greet").
+		CLI("greet").
+		MCP("greet").
 		Doc(core.Doc{Summary: "Greet someone by name"}).
 		Command(Greet)
 
@@ -61,18 +66,20 @@ func main() {
 	}
 }
 ```
+</Step>
 
-## Run it
+<Step>
+### Run it across every channel
 
 <Tabs items={['HTTP', 'CLI', 'MCP']}>
   <Tab value="HTTP">
-    Start the server.
+    Start the server:
 
     ```bash
     go run .
     ```
 
-    From a second terminal, call the route and fetch its OpenAPI document.
+    Call the endpoint and inspect the generated OpenAPI 3.1 document from a second terminal:
 
     ```bash
     curl -sS http://localhost:8080/greet \
@@ -89,8 +96,6 @@ func main() {
     ```
   </Tab>
   <Tab value="MCP">
-    Invoke the tool over stdio. The default configuration permits calls before initialization.
-
     ```bash
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}' \
       | go run . mcp
@@ -98,22 +103,23 @@ func main() {
   </Tab>
 </Tabs>
 
-HTTP and CLI return this object. MCP includes it in `structuredContent`.
+Every channel returns the same payload:
 
 ```json
 {"message":"Hello, Ada!"}
 ```
 
-<Callout type="info" title="Try an empty name">
-  Send <code>{"{}"}</code> over HTTP or run <code>go run . greet</code>. The same
-  <code>required</code> rule rejects both calls before <code>Greet</code> runs.
-</Callout>
+Try sending `{}` over HTTP or running `go run . greet` without `--name` — the `required` rule rejects both before `Greet` executes.
+</Step>
 
-## Call it from Go
+<Step>
+### Call it directly from Go
 
-Keep the command handle by assigning the registration chain to `greet`. After registering all commands, call `Build()` before invoking a command directly from a test or another Go function. `Run()` already builds the app for channel calls.
+Save the handle returned by `.Command(Greet)` and call `app.Build()` once before calling `.Call(...)`:
 
 ```go
+greet := app.HTTP("POST /greet").CLI("greet").Command(Greet)
+
 if err := app.Build(); err != nil {
 	return err
 }
@@ -122,7 +128,18 @@ out, err := greet.Call(ctx, GreetInput{Name: "Ada"})
 if err != nil {
 	return err
 }
-fmt.Println(out.Message)
+fmt.Println(out.Message) // Hello, Ada!
 ```
+</Step>
+</Steps>
 
-See [composition](/docs/core/composition) for middleware and branches, or browse the [todo app](https://github.com/go-origo/origo/tree/main/examples/todoapp) for a larger application with auth, persistence, and scheduled jobs.
+## Next steps
+
+<Cards>
+  <Card title="Build a multi-channel service" href="/docs/tutorials/build-a-service">
+    Add typed errors, an auth resolver, middleware, and unit tests to a real service.
+  </Card>
+  <Card title="Bind & validate inputs" href="/docs/how-to/inputs-and-validation">
+    Read path params, query strings, headers, cookies, and custom validation rules.
+  </Card>
+</Cards>

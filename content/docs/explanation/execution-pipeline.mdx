@@ -1,0 +1,31 @@
+---
+title: Execution pipeline & fail-closed design
+description: Understand the exact per-call input lifecycle, why resolvers cannot be spoofed, and how Origo fails closed.
+---
+
+## Per-call input lifecycle
+
+Every command invocation — whether from HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go `Call` — prepares inputs in the same fixed order:
+
+1. **Resolve `ext` dependencies** (memoized once per call).
+2. **Decode client fields** from JSON, path/query/header/cookie, CLI flags, or protobuf.
+3. **Re-apply `ext` fields** so client payloads can never overwrite resolved server values.
+4. **Run `InTransform(ctx)`** if the input struct implements it.
+5. **Re-apply `ext` fields** so transforms cannot tamper with resolved values either.
+6. **Run compiled validation tags** recursively across structs, pointers, slices, and arrays.
+7. **Run `Validate(ctx)`** if the input struct implements it, mapping field errors to channel-visible names.
+
+## Why Origo fails closed
+
+Origo treats ambiguity and misconfiguration as startup or client errors instead of silently falling back:
+
+- **No silent unknown fields**: Unknown JSON object keys and unknown protobuf fields fail decoding rather than being silently dropped.
+- **No spoofed dependencies**: Registered resolver types (`ext:"..."`) cannot appear as client-supplied fields anywhere in an input tree, even nested inside another struct.
+- **No leaked internal errors**: If a command returns an error type not declared in its `core.Err[...]` signature — or panics — Origo logs the real error internally and sends a generic `500` / `internal` response to external callers. Direct Go `.Call(...)` preserves the original error value for in-process callers.
+- **Startup policy enforcement**: Extensions combine `.Set(key, value)` (inherited down branches) with `app.OnBuild(func(*core.Info) error)` to enforce security invariants — such as rejecting any command that neither requires authentication nor explicitly calls `.Public()`.
+
+## Shared fields and `InTransform`
+
+Middleware and commands can read the same `json` field when both declare the same name, Go type, and channel tags.
+
+If two *different* input structs share a field and either implements `InTransform`, `Build()` rejects the combination so middleware cannot authorize one transformed value while the command executes on another. When both use the *same* input type, keep `InTransform` pure and deterministic — derive values only from the struct fields themselves, and move anything caller-dependent into a `Resolver`.

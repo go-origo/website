@@ -1,0 +1,112 @@
+---
+title: Serve unary gRPC & export .proto
+description: Expose Go commands as unary gRPC methods with dynamic protobuf descriptors, metadata, TLS, reflection, and .proto export.
+---
+
+## Install & set up
+
+The gRPC channel lives in its own Go module so `grpc-go` stays out of the root module:
+
+```bash
+go get github.com/go-origo/origo/grpc
+```
+
+```go
+import "github.com/go-origo/origo/grpc"
+
+app := core.New(core.App{}, grpc.New(grpc.Config{
+	Addr:       "127.0.0.1:9090",
+	Reflection: true,
+	Health:     true,
+}))
+```
+
+## Register RPC methods
+
+Use `package.Service/Method` directly or put the service name on a branch. Pin explicit protobuf field numbers with `grpc:"field=N"` on published APIs so reordering fields never breaks wire compatibility.
+
+```go
+type GetInput struct {
+	ID string `json:"id" grpc:"field=1" validate:"required"`
+}
+
+type GetOutput struct {
+	Title string `json:"title" grpc:"field=1"`
+}
+
+func Get(_ context.Context, in GetInput) (GetOutput, core.NoErrors) {
+	return GetOutput{Title: in.ID}, nil
+}
+
+todos := app.GRPC("todo.v1.Todos").Branch()
+todos.GRPC("Get").Command(Get)
+```
+
+Test it with `grpcurl` when `Reflection: true` is enabled:
+
+```bash
+grpcurl -plaintext 127.0.0.1:9090 list
+grpcurl -plaintext -d '{"id":"42"}' 127.0.0.1:9090 todo.v1.Todos/Get
+```
+
+By default, unknown protobuf fields fail with `InvalidArgument` (matching HTTP and MCP strict decoding). Set `AllowUnknownFields: true` if you need older servers to ignore fields added by newer clients.
+
+## Read and write gRPC metadata
+
+```go
+type GetInput struct {
+	ID      string `json:"id" grpc:"field=1"`
+	TraceID string `grpc:"header=x-trace-id"`
+}
+
+// Inside a command or middleware:
+core.SetResponseHeader(ctx, "x-trace-id", in.TraceID)
+```
+
+Incoming metadata keys are case-insensitive. Use `core.AddResponseHeader` to append multiple values.
+
+## Export `.proto` files for client generation
+
+```go
+schema, err := grpc.Proto(app)
+if err != nil {
+	return err
+}
+if err := os.WriteFile("api.proto", schema, 0o644); err != nil {
+	return err
+}
+```
+
+If your app spans multiple protobuf packages, call `grpc.ProtoFiles(app)` to get a `map[string][]byte` keyed by filename.
+
+## Configure TLS & health checks
+
+```go
+cert, err := tls.LoadX509KeyPair("server.crt", "server.key")
+if err != nil {
+	return err
+}
+
+grpc.New(grpc.Config{
+	TLS:    &tls.Config{Certificates: []tls.Certificate{cert}},
+	Health: true, // serves grpc.health.v1.Health/Check (SERVING → NOT_SERVING on shutdown)
+})
+```
+
+Gzip compression is accepted automatically when a client sends a compressed request.
+
+## Go to Protobuf type mapping
+
+| Go type | Protobuf type |
+| --- | --- |
+| `bool`, `string`, `[]byte` | `bool`, `string`, `bytes` |
+| `int8`, `int16`, `int32` / unsigned | `int32` / `uint32` |
+| `int`, `int64` / `uint`, `uint64` | `int64` / `uint64` |
+| `float32`, `float64` | `float`, `double` |
+| `struct` | Nested message |
+| `*T` (scalar or message) | Optional field with presence |
+| `[]T` (except `[]byte`) | `repeated` field |
+| `map[K]V` (`string`, `bool`, integer keys) | `map<K, V>` |
+| `time.Time`, `time.Duration` | `google.protobuf.Timestamp`, `google.protobuf.Duration` |
+
+See [grpc.Config](/docs/reference/configuration#grpc-grpcconfig) for all options and [error mapping](/docs/reference/error-mapping) for category-to-status translation. Note: commands support unary RPCs; streaming RPCs are not supported yet.

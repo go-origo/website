@@ -1,0 +1,99 @@
+---
+title: Bind & validate inputs
+description: Map fields from JSON, path, query, headers, cookies, flags, and resolvers, then normalize and validate them.
+---
+
+## Bind fields from multiple sources
+
+Every exported field on an input struct declares where its value comes from. Use `json` for shared fields (HTTP body, CLI flags, MCP arguments, WebSocket input) and channel tags for transport-specific sources.
+
+```go
+type UpdateTodo struct {
+	ID      int    `http:"path=id" cli:"flag=id" validate:"gte=1"`
+	Title   string `json:"title" validate:"required,max=100"`
+	DryRun  bool   `http:"query=dry_run" cli:"flag=dry-run"`
+	TraceID string `http:"header=X-Trace-Id" grpc:"header=x-trace-id"`
+	Session string `http:"cookie=session" ws:"cookie=session"`
+	User    User   `ext:"auth"`
+}
+```
+
+See the [struct tags reference](/docs/reference/struct-tags) for every supported tag and rule.
+
+## Normalize input before validation
+
+Implement `InTransform(context.Context) error` on a pointer receiver to clean values before validation runs.
+
+```go
+type CreateTodo struct {
+	Title string `json:"title" validate:"required,max=100"`
+}
+
+func (in *CreateTodo) InTransform(context.Context) error {
+	in.Title = strings.TrimSpace(in.Title)
+	return nil
+}
+```
+
+With this hook, `"   "` trims to `""` and fails `required`.
+
+## Validate across multiple fields
+
+Implement `Validate(context.Context) error` when a check spans more than one field. Field names map automatically to each channel's parameter or flag name.
+
+```go
+type WindowInput struct {
+	Start time.Duration `json:"start" validate:"gte=0s"`
+	End   time.Duration `json:"end" validate:"gt=0s"`
+}
+
+func (in *WindowInput) Validate(context.Context) error {
+	if in.End <= in.Start {
+		return core.ValidationErrors(core.FieldError{
+			Field:   "end",
+			Message: "must be after start",
+		})
+	}
+	return nil
+}
+```
+
+## Use `time.Duration` fields
+
+`time.Duration` works natively across every transport — JSON strings like `"500ms"` or `"1m30s"`, CLI flags, validation tags, and `google.protobuf.Duration` on gRPC.
+
+```go
+type RetryInput struct {
+	Delay time.Duration `json:"delay" validate:"gte=100ms,lte=5m"`
+}
+```
+
+## Register a custom type and validation rule
+
+Implement `encoding.TextUnmarshaler` (or `json.Unmarshaler`), then register its schema with `app.Type[T]` and reusable rules with `app.Rule[T]`.
+
+```go
+type Money struct{ cents int }
+
+func (m *Money) UnmarshalText(b []byte) error {
+	// parse "10.50" into m.cents
+	return nil
+}
+
+// During setup:
+app.Type[Money](core.Schema{Type: "string", Example: "10.50"})
+app.Rule("positive", func(m Money, _ string) error {
+	if m.cents <= 0 {
+		return errors.New("must be greater than 0.00")
+	}
+	return nil
+})
+```
+
+Now use `validate:"positive"` on any `Money` field:
+
+```go
+type PayInput struct {
+	Amount Money `json:"amount" validate:"required,positive"`
+}
+```

@@ -1,0 +1,116 @@
+---
+title: Test your app & check wiring
+description: Unit-test commands via Call, httptest, CLI buffers, and cron.Trigger, and catch registration bugs with origo-check.
+---
+
+## Test a command directly with `Call`
+
+Call `app.Build()` once, then invoke the typed command handle. Use `core.WithInput` to pass middleware or resolver inputs.
+
+```go
+func TestCreateTodo(t *testing.T) {
+	app, create := newApp()
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := core.WithInput(t.Context(), TokenInput{Token: "secret-ada"})
+	out, err := create.Call(ctx, CreateTodo{Title: "Buy milk"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Title != "Buy milk" {
+		t.Fatalf("got %q, want %q", out.Title, "Buy milk")
+	}
+}
+```
+
+## Test HTTP routes without opening a port
+
+`web.Handler(app)` builds the app and returns its `http.Handler` for `net/http/httptest`.
+
+```go
+func TestCreateTodoHTTP(t *testing.T) {
+	app, _ := newApp()
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("POST", "/v1/todos", strings.NewReader(`{"title":"Buy milk"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "secret-ada")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+```
+
+## Test CLI commands with in-memory streams
+
+Pass `bytes.Buffer` streams to `cli.Config` and call `app.Exec(ctx, args...)`.
+
+```go
+func TestGreetCLI(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := core.New(core.App{}, cli.New(cli.Config{
+		Out: &stdout,
+		Err: &stderr,
+	}))
+	app.CLI("greet").Command(Greet)
+
+	if err := app.Exec(t.Context(), "greet", "--name", "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "Hello, Ada!") {
+		t.Fatalf("unexpected output: %s", stdout.String())
+	}
+}
+```
+
+## Test scheduled jobs deterministically
+
+`cron.Trigger` executes a scheduled command once through the full cron pipeline without waiting for wall-clock ticks.
+
+```go
+func TestPurgeJob(t *testing.T) {
+	app := newApp()
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+
+	var purgeInfo *core.Info
+	for _, cmd := range app.Commands() {
+		if cmd.Address("cron") != "" {
+			purgeInfo = cmd
+			break
+		}
+	}
+
+	if err := cron.Trigger(t.Context(), app, purgeInfo); err != nil {
+		t.Fatal(err)
+	}
+}
+```
+
+## Catch wiring mistakes with `origo-check`
+
+Run `origo-check` in CI or locally to flag exported commands that were never registered, unclosed chains, and discarded `.Branch()` results:
+
+```bash
+go run github.com/go-origo/origo/cmd/origo-check ./...
+```
+
+Opt out of an intentional case with a comment on the same line or the line above:
+
+```go
+//origo:ignore unregistered: registered dynamically by a plugin
+func Export(ctx context.Context, in Query) (Report, core.NoErrors) { ... }
+
+//origo:ignore unclosed: closed by caller
+app.HTTP("/v2").With(authMW)
+```

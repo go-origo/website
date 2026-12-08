@@ -1,0 +1,216 @@
+---
+title: Build a multi-channel service
+description: Step-by-step tutorial adding typed errors, authentication, middleware, and tests to a Todo service.
+---
+
+In this tutorial you will build a small Todo service that runs over HTTP and CLI, with input validation, typed domain errors, API-key authentication, and automated tests.
+
+<Steps>
+<Step>
+### Define your domain errors and types
+
+Keep domain types free of transport imports. Errors embed a category from `core`.
+
+```go title="todos.go"
+package main
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"github.com/go-origo/origo/core"
+)
+
+type Todo struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+	Owner string `json:"owner"`
+}
+
+type TodoNotFound struct {
+	core.NotFound[TodoNotFound]
+	ID int `json:"id"`
+}
+
+type TitleTaken struct {
+	core.Conflict[TitleTaken] `code:"title_taken"`
+	Title                     string `json:"title"`
+}
+```
+</Step>
+
+<Step>
+### Add authentication with a resolver
+
+Resolvers turn transport credentials into a typed value injected via `ext:"..."`. Callers can never spoof an `ext` field from JSON or CLI flags.
+
+```go title="auth.go"
+package main
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type User struct {
+	Name string
+}
+
+type Unauthorized struct {
+	core.Unauthenticated[Unauthorized]
+}
+
+type authInput struct {
+	Token string `http:"header=Authorization" cli:"flag=token"`
+}
+
+func resolveUser(_ context.Context, in authInput) (User, core.Err[Unauthorized]) {
+	if in.Token == "secret-ada" {
+		return User{Name: "ada"}, nil
+	}
+	return User{}, Unauthorized{}
+}
+```
+</Step>
+
+<Step>
+### Write commands with validation and typed errors
+
+Declare every expected failure in the return signature (`core.Err`, `core.Err2`, or `core.NoErrors`).
+
+```go title="service.go"
+type CreateTodo struct {
+	Title string `json:"title" validate:"required,max=80"`
+	User  User   `ext:"user"`
+}
+
+// InTransform runs before validation rules.
+func (in *CreateTodo) InTransform(context.Context) error {
+	in.Title = strings.TrimSpace(in.Title)
+	return nil
+}
+
+type GetTodo struct {
+	ID   int  `json:"id" http:"path=id" validate:"gte=1"`
+	User User `ext:"user"`
+}
+
+type Store struct {
+	mu    sync.Mutex
+	items []Todo
+}
+
+func (s *Store) Create(_ context.Context, in CreateTodo) (Todo, core.Err[TitleTaken]) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, t := range s.items {
+		if strings.EqualFold(t.Title, in.Title) {
+			return Todo{}, TitleTaken{Title: in.Title}
+		}
+	}
+	todo := Todo{ID: len(s.items) + 1, Title: in.Title, Owner: in.User.Name}
+	s.items = append(s.items, todo)
+	return todo, nil
+}
+
+func (s *Store) Get(_ context.Context, in GetTodo) (Todo, core.Err[TodoNotFound]) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, t := range s.items {
+		if t.ID == in.ID {
+			return t, nil
+		}
+	}
+	return Todo{}, TodoNotFound{ID: in.ID}
+}
+```
+</Step>
+
+<Step>
+### Wire channels, middleware, and branches
+
+Group shared prefixes and middleware with `.Branch()`.
+
+```go title="main.go"
+func logRequest(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	cur := core.Current(ctx)
+	slog.InfoContext(ctx, "running", "channel", cur.Channel, "command", cur.Command)
+	return next(ctx)
+}
+
+func newApp(store *Store) (*core.App, *core.Command[CreateTodo, Todo]) {
+	app := core.New(core.App{},
+		web.New(web.Config{Addr: ":8080", Title: "Todos", Docs: &web.DocsConfig{}}),
+		cli.New(cli.Config{Name: "todos"}),
+	)
+
+	app.Resolver("user", resolveUser)
+
+	v1 := app.HTTP("/v1").CLI("todo").With(logRequest).Branch()
+
+	create := v1.HTTP("POST /todos").CLI("create").Command(store.Create)
+	v1.HTTP("GET /todos/{id}").CLI("get").Command(store.Get)
+
+	return app, create
+}
+```
+</Step>
+
+<Step>
+### Try it out
+
+```bash
+# HTTP: missing token → 401 application/problem+json
+curl -i -X POST http://localhost:8080/v1/todos -H 'Content-Type: application/json' -d '{"title":"Buy milk"}'
+
+# HTTP: valid token → 200
+curl -sS -X POST http://localhost:8080/v1/todos \
+  -H 'Authorization: secret-ada' \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Buy milk"}'
+
+# HTTP: duplicate title → 409 Conflict with code "title_taken"
+curl -i -X POST http://localhost:8080/v1/todos \
+  -H 'Authorization: secret-ada' \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Buy milk"}'
+
+# CLI: same command, same auth, same validation
+go run . todo create --token secret-ada --title "Buy milk"
+```
+
+Open `http://localhost:8080/docs` in your browser to inspect the auto-generated Swagger UI.
+</Step>
+
+<Step>
+### Write a unit test
+
+Test directly through `Call` (with `core.WithInput` for resolver inputs) or over HTTP using `web.Handler(app)`.
+
+```go title="main_test.go"
+func TestCreateDuplicateTitle(t *testing.T) {
+	app, create := newApp(&Store{})
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := core.WithInput(t.Context(), authInput{Token: "secret-ada"})
+	if _, err := create.Call(ctx, CreateTodo{Title: "Buy milk"}); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+
+	ctx = core.WithInput(t.Context(), authInput{Token: "secret-ada"})
+	_, err := create.Call(ctx, CreateTodo{Title: "Buy milk"})
+	if _, ok := errors.AsType[TitleTaken](err); !ok {
+		t.Fatalf("expected TitleTaken, got %v", err)
+	}
+}
+```
+</Step>
+</Steps>
+
+For a complete production-style reference app with cookies, CSV export, confirmation prompts, MCP resources, and scheduled jobs, explore [`examples/todoapp`](https://github.com/go-origo/origo/tree/main/examples/todoapp).

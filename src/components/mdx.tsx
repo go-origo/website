@@ -7,7 +7,7 @@ import { withBase } from '@/lib/shared';
 import type { MDXComponents } from 'mdx/types';
 
 function docsHref(href?: string) {
-  return href?.startsWith('/docs/') ? withBase(href) : href;
+  return href === '/docs' || href?.startsWith('/docs/') ? withBase(href) : href;
 }
 
 const { a: Link, Card } = defaultMdxComponents;
@@ -21,7 +21,7 @@ export function getMDXComponents(components?: MDXComponents) {
     Accordions,
     Step,
     Steps,
-    Tab,
+    Tab: (props: React.ComponentProps<typeof Tab>) => <Tab keepMounted {...props} />,
     Tabs,
     ...components,
   } satisfies MDXComponents;

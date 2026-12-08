@@ -1,0 +1,165 @@
+---
+title: Middleware, resolvers & extensions
+description: Group routes with branches, scope middleware per channel, inject dependencies, and build reusable extensions.
+---
+
+## Group commands with branches
+
+Use `.Branch()` to share channel prefixes, middleware, and metadata across a group of commands.
+
+```go
+v1 := app.HTTP("/v1").CLI("todo").WS("todo").With(logCall).Branch()
+
+v1.HTTP("GET /todos").CLI("list").WS("list").Command(listTodos)
+v1.HTTP("POST /todos").CLI("create").WS("create").Command(createTodo)
+```
+
+Every registration chain must end with `.Command(fn)`, `.Branch()`, or `.Handler(h)`.
+
+## Write global or channel-specific middleware
+
+A middleware takes `(ctx, input, next)` and calls `next(ctx)`.
+
+```go
+func logCall(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	start := time.Now()
+	defer func() {
+		cur := core.Current(ctx)
+		slog.InfoContext(ctx, "done", "channel", cur.Channel, "elapsed", time.Since(start))
+	}()
+	return next(ctx)
+}
+```
+
+Attach middleware globally or to a single channel:
+
+```go
+app.With(logCall)         // runs on all channels and Command.Call
+app.WithHTTP(corsCheck)   // HTTP only
+app.WithCLI(loadProfile)  // CLI only
+app.WithMCP(auditTool)    // MCP only
+app.WithWS(checkOrigin)   // WebSocket only
+app.WithGRPC(traceRPC)    // gRPC only
+app.WithCron(logJob)      // Cron only
+```
+
+<Callout type="info">
+  Channel-scoped middleware must match at least one command exposed on that channel, or <code>Build()</code> reports an error.
+</Callout>
+
+## Inject dependencies with `Decorate` and `Resolver`
+
+Use `app.Decorate` for static singletons, and `app.Resolver` for values computed per request. Request them in any command or middleware with `ext:"name"`.
+
+```go
+type BuildInfo struct{ Revision string }
+
+type VersionInput struct {
+	Build BuildInfo `ext:"build_info"`
+}
+
+func Version(_ context.Context, in VersionInput) (string, core.NoErrors) {
+	return in.Build.Revision, nil
+}
+
+// Registration:
+app.Decorate("build_info", BuildInfo{Revision: "abc123"})
+app.CLI("version").Command(Version)
+```
+
+For per-call values (like the authenticated user), register a resolver function. Each resolver runs at most once per call and can declare its own input tags and errors:
+
+```go
+type TokenInput struct {
+	Token string `http:"header=Authorization" cli:"flag=token"`
+}
+
+func resolveUser(ctx context.Context, in TokenInput) (User, core.Err[Unauthorized]) {
+	u, ok := lookupToken(ctx, in.Token)
+	if !ok {
+		return User{}, Unauthorized{}
+	}
+	return u, nil
+}
+
+app.Resolver("auth", resolveUser)
+```
+
+## Lazy-initialize expensive resources
+
+Wrap database pools or external clients in `core.NewLazy` so commands like `--help` or OpenAPI export never open connections until a command actually calls `Get(ctx)`.
+
+```go
+db := core.NewLazy(
+	func(ctx context.Context) (*sql.DB, error) {
+		return sql.Open("postgres", os.Getenv("DATABASE_URL"))
+	},
+	func(conn *sql.DB) error {
+		return conn.Close()
+	},
+)
+defer db.Close() // safe no-op if Get was never called
+```
+
+## Set response headers from middleware or commands
+
+`core.SetResponseHeader` and `core.AddResponseHeader` attach headers to HTTP responses and outgoing gRPC metadata, and are no-ops on other channels.
+
+```go
+func addVersion(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	core.SetResponseHeader(ctx, "X-API-Version", "1")
+	return next(ctx)
+}
+```
+
+## Call commands programmatically
+
+`.Command(fn)` returns a typed `*core.Command[I, O]`. Calling `.Call(ctx, in)` runs global middleware, resolvers, transforms, and validation.
+
+```go
+create := v1.HTTP("POST /todos").Command(store.Create)
+
+// Supply middleware or resolver inputs with core.WithInput:
+ctx := core.WithInput(ctx, TokenInput{Token: "secret"})
+todo, err := create.Call(ctx, CreateTodo{Title: "Write docs"})
+```
+
+## Build a reusable extension (`Ext[S]`)
+
+Embed `core.Ext[S]` to add custom chain methods to your `App`, enforce startup rules with `OnBuild`, and enrich OpenAPI with `OnOpenAPI`.
+
+```go
+type publicKey struct{}
+
+type Auth[S any] struct {
+	core.Ext[S]
+}
+
+func (a *Auth[S]) Setup(app *core.App) error {
+	app.Resolver("auth", resolveUser)
+	app.OnBuild(func(cmd *core.Info) error {
+		_, isPublic := cmd.Value(publicKey{})
+		if !isPublic && !cmd.UsesExt("auth", reflect.TypeFor[User]()) {
+			return errors.New("command must use auth.User or call .Public()")
+		}
+		return nil
+	})
+	return nil
+}
+
+func (a *Auth[S]) Public() *S {
+	return a.Set(publicKey{}, true)
+}
+```
+
+Compose extensions by embedding them into your `App` struct:
+
+```go
+type App struct {
+	core.Core[App]
+	Auth[App]
+}
+
+app := core.New(App{}, web.New(web.Config{}))
+app.Public().HTTP("GET /health").Command(health)
+```

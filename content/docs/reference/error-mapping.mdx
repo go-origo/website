@@ -1,0 +1,41 @@
+---
+title: Error categories & exit codes
+description: Complete cross-channel mapping for Origo error categories, HTTP statuses, gRPC codes, CLI exit codes, and reserved codes.
+---
+
+## Cross-channel error mapping
+
+| Category | HTTP status | `core.ExitCode` | gRPC status | WebSocket `category` | MCP |
+| --- | ---: | ---: | --- | --- | --- |
+| *(no error)* | `200` | `0` | `OK` | — | `isError: false` |
+| `Invalid` | `400` | `2` | `InvalidArgument` | `invalid` | `isError: true` |
+| `Unauthenticated` | `401` | `3` | `Unauthenticated` | `unauthenticated` | `isError: true` |
+| `Forbidden` | `403` | `4` | `PermissionDenied` | `forbidden` | `isError: true` |
+| `NotFound` | `404` | `5` | `NotFound` | `not_found` | `isError: true` |
+| `Conflict` | `409` | `6` | `AlreadyExists` | `conflict` | `isError: true` |
+| `Limited` | `429` | `7` | `ResourceExhausted` | `limited` | `isError: true` |
+| `Unavailable` | `503` | `8` | `Unavailable` | `unavailable` | `isError: true` |
+| `Timeout` | `504` | `9` | `DeadlineExceeded` | `timeout` | `isError: true` |
+| `Internal` *(undeclared / panic)* | `500` | `1` | `Internal` | `internal` | `isError: true` |
+
+Validation failures include structured field violations on every channel: `errors` in HTTP RFC 9457 JSON and WebSocket responses, and `google.rpc.BadRequest` status details on gRPC.
+
+## Error code naming & reserved names
+
+- Custom `code:"..."` values must match `^[a-z][a-z0-9_]*$` and be unique per command view.
+- Built-in reserved error codes cannot be reused: `invalid_input`, `internal`, `invalid_args`, `unknown_command`, `invalid_body`, `body_too_large`, `unsupported_body`.
+- HTTP error structs cannot declare top-level JSON fields named `type`, `title`, `status`, `code`, `detail`, `errors`, or `instance` (reserved by RFC 9457).
+
+## Generic wrapper note (Go 1.27)
+
+<Callout type="warn" title="Assign Result[L] to a local variable before returning as error">
+  When writing a generic wrapper around a command that returns <code>core.Result[L]</code> from a function returning <code>error</code>, assign the result to a local variable first rather than returning the call directly:
+
+  ```go
+  // Required on Go 1.27:
+  out, err := fn(ctx, in)
+  return out, err
+  ```
+
+  Direct <code>return fn(ctx, in)</code> can break error identity (<code>errors.Is</code> / <code>errors.AsType</code>) on Go 1.27.4. Running <code>origo-check ./...</code> catches this automatically.
+</Callout>

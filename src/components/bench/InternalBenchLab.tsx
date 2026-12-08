@@ -138,7 +138,7 @@ export function InternalBenchLab() {
               </button>
             )}
             <a
-              href={withBase('/docs/guides/benchmarks')}
+              href={withBase('/docs/reference/benchmarks')}
               className="rounded-lg border border-fd-border bg-fd-background px-3 py-1.5 text-xs font-medium text-fd-muted-foreground transition-colors hover:text-fd-foreground"
             >
               Public docs view →

@@ -1,41 +1,47 @@
 ---
 title: Origo documentation
-description: Register a Go function once. Run it from HTTP, the terminal, MCP, WebSocket, gRPC, a schedule, or another Go function.
+description: Write a typed Go command once. Expose it over HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go calls.
 ---
 
 ```go
-greet := app.HTTP("POST /greet").CLI("greet").MCP("greet").
+greet := app.
+	HTTP("POST /greet").
+	CLI("greet").
+	MCP("greet").
 	Command(Greet)
 ```
 
-The function owns its input, output, and declared errors. Struct tags tell each channel where to read input. `Build()` checks the registration and compiles one pipeline for decoding, resolving dependencies, validating input, and running the command.
+One function defines your input, output, validation, and errors. Struct tags map inputs to each transport, and `Build()` checks everything at startup.
+
+## Where to start
 
 <Cards>
-  <Card title="Run your first command" href="/docs/quickstart">
-    Copy one main.go, then call it with curl, a CLI flag, or an MCP request.
+  <Card title="Tutorials" href="/docs/tutorials/quickstart">
+    Learn by building. Run your first multi-channel command in two minutes, then build a complete service with errors and auth.
   </Card>
-  <Card title="Bind and validate inputs" href="/docs/core/inputs-and-validation">
-    Read values from JSON, flags, headers, and resolvers.
+  <Card title="How-to guides" href="/docs/how-to/inputs-and-validation">
+    Goal-oriented recipes with runnable Go code for validation, errors, middleware, testing, and every transport channel.
+  </Card>
+  <Card title="Reference" href="/docs/reference/configuration">
+    Quick lookup tables for channel configs, struct tags, the 41 validation rules, status and exit codes, and benchmarks.
+  </Card>
+  <Card title="Explanation" href="/docs/explanation/architecture">
+    Understand why Origo compiles pipelines at startup and enforces fail-closed defaults across every channel.
   </Card>
 </Cards>
 
-## Choose a channel
+## Pick a channel
 
-| I want to… | Register with | Guide |
+| Channel | Register with | Guide |
 | --- | --- | --- |
-| Serve a JSON API and publish OpenAPI | `.HTTP("POST /todos")` | [HTTP and OpenAPI](/docs/channels/http-openapi) |
-| Run a command from a shell | `.CLI("todo create")` | [CLI](/docs/channels/cli) |
-| Expose an MCP tool | `.MCP("todo_create")` | [MCP](/docs/channels/mcp) |
-| Serve calls over a WebSocket | `.WS("todo.create")` | [WebSocket](/docs/channels/websocket) |
-| Serve a unary protobuf RPC | `.GRPC("todo.v1.Todos/Create")` | [gRPC](/docs/channels/grpc) |
-| Run a job every hour | `.Cron("@every 1h")` | [Scheduled jobs](/docs/channels/cron) |
-| Invoke a command from Go | `.Command(fn)`, then `.Call(ctx, in)` | [Composition](/docs/core/composition) |
+| HTTP + OpenAPI 3.1 | `.HTTP("POST /todos")` | [Serve HTTP & OpenAPI](/docs/how-to/http-openapi) |
+| CLI | `.CLI("todo create")` | [Build a CLI](/docs/how-to/cli) |
+| MCP | `.MCP("todo_create")` | [Expose MCP tools](/docs/how-to/mcp) |
+| WebSocket | `.WS("todo.create")` | [Serve WebSocket calls](/docs/how-to/websocket) |
+| gRPC | `.GRPC("todo.v1.Todos/Create")` | [Serve unary gRPC](/docs/how-to/grpc) |
+| Cron | `.Cron("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
+| Direct Go call | `.Command(fn)` → `.Call(ctx, in)` | [Middleware & dependencies](/docs/how-to/middleware-and-di) |
 
-<Callout type="info" title="Go 1.27 or later">
-  The root module uses the standard library. The optional gRPC channel lives in
-  a separate module with its own dependencies.
+<Callout type="info" title="Go 1.27+ · Zero dependencies">
+  The core module and built-in channels use only the Go standard library. The optional gRPC channel is installed separately via <code>github.com/go-origo/origo/grpc</code>.
 </Callout>
-
-## Look up an option
-
-Use the [configuration reference](/docs/configuration) for channel defaults and [typed errors](/docs/core/errors) for status and exit-code mappings.

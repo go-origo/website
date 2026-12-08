@@ -1,0 +1,28 @@
+---
+title: Architecture & design
+description: Why Origo keeps domain logic transport-free, compiles work at Build(), and separates Run() from Exec().
+---
+
+## One origin, every transport
+
+Most Go services duplicate validation, authentication, error formatting, and documentation whenever a capability needs to be exposed in more than one place — an HTTP endpoint, an admin CLI, an MCP tool for AI agents, or an internal Go call.
+
+Origo flips that model. A **command** is a plain Go function with a typed input, a typed output, and an explicit list of domain errors:
+
+```go
+func Create(ctx context.Context, in CreateTodo) (Todo, core.Err[TitleTaken])
+```
+
+Your domain packages import only `core` (or plain Go standard library types). They never import `web`, `cli`, `mcp`, `ws`, `grpc`, or `cron`. Channels attach at the edge in `main.go` and share one compiled execution pipeline.
+
+## Compile once at `Build()`
+
+Rather than inspecting struct tags, compiling regexes, or building OpenAPI / protobuf / MCP schemas on every request, Origo performs reflection and validation once during `app.Build()`:
+
+- **Fast startup feedback**: Unbound exported fields, malformed tags, duplicate routes, resolver cycles, or broken `OnBuild` security rules fail immediately with exact `file:line` diagnostics — before opening a port.
+- **Minimal per-request work**: At request time, Origo runs precompiled decoders, validation functions, and prebuilt schema bytes.
+
+## Process lifecycle: `Run()` vs `Exec()`
+
+- **`app.Run()`** is designed for `main()`. It listens for `SIGINT` and `SIGTERM`, passes `os.Args[1:]` to `Exec`, and returns `nil` on clean signal cancellation. It never calls `os.Exit`, so your `defer` cleanups always run.
+- **`app.Exec(ctx, args...)`** is designed for tests and embedding. When `args` are present, it dispatches to built-in help, CLI subcommands, or stdio MCP. When `args` are empty, it starts all attached long-running servers (`web`, `grpc`, and `cron`) concurrently and coordinates graceful shutdown when `ctx` cancels.

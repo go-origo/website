@@ -1,16 +1,14 @@
 {
   "title": "Documentation",
   "pages": [
-    "---Getting started---",
     "index",
-    "installation",
-    "quickstart",
-    "---Core concepts---",
-    "...core",
-    "---Channels---",
-    "...channels",
+    "---Tutorials---",
+    "...tutorials",
+    "---How-to guides---",
+    "...how-to",
     "---Reference---",
-    "configuration",
-    "...guides"
+    "...reference",
+    "---Explanation---",
+    "...explanation"
   ]
 }

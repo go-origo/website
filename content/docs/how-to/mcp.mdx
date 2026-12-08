@@ -1,0 +1,101 @@
+---
+title: Expose MCP tools & resources
+description: Serve commands as Model Context Protocol (2025-03-26) tools over stdio and Streamable HTTP, with resources and prompts.
+---
+
+## Register MCP tools
+
+Attach `mcp.New(...)` to expose commands over both stdio (`<app> mcp`) and Streamable HTTP (mounted on `web` when `Path` is set).
+
+```go
+app := core.New(core.App{},
+	web.New(web.Config{Addr: ":8080"}),
+	mcp.New(mcp.Config{
+		Path: "/mcp",
+		Name: "todos",
+	}),
+)
+
+app.MCP("todo_create").
+	Doc(core.Doc{Summary: "Create a todo"}).
+	Command(createTodo)
+```
+
+<Tabs items={['Stdio (<app> mcp)', 'Streamable HTTP']}>
+  <Tab value="Stdio (<app> mcp)">
+    ```bash
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./todos mcp
+    ```
+  </Tab>
+  <Tab value="Streamable HTTP">
+    Start the server (`./todos`), then send JSON-RPC requests to `/mcp`:
+
+    ```bash
+    curl -sS http://localhost:8080/mcp \
+      -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+    ```
+  </Tab>
+</Tabs>
+
+Tools returning an object automatically advertise `outputSchema` in `tools/list` and include parsed JSON in `structuredContent` on every call.
+
+## Add authentication headers
+
+Tag auth inputs with `mcp:"header=..."` to read HTTP headers on Streamable HTTP. On stdio, header-tagged inputs are not exposed as tool arguments so callers cannot spoof them.
+
+```go
+type AuthInput struct {
+	Token string `http:"header=Authorization" mcp:"header=Authorization"`
+}
+```
+
+Auth middleware and resolvers run before tool argument validation, so unauthenticated requests fail cleanly without leaking input schema details.
+
+## Serve static resources and prompts
+
+Configure `Resources` and `Prompts` in `mcp.Config` to enable `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`:
+
+```go
+mcp.New(mcp.Config{
+	Path: "/mcp",
+	Name: "todos",
+	Resources: []mcp.Resource{
+		{
+			URI:      "todo://guide",
+			Name:     "Usage guide",
+			MIMEType: "text/plain",
+			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
+				return []mcp.ResourceContent{
+					{URI: "todo://guide", MIMEType: "text/plain", Text: "Use todo_create to add items."},
+				}, nil
+			},
+		},
+	},
+	Prompts: []mcp.Prompt{
+		{
+			Name:        "plan_day",
+			Description: "Summarize open todos into a daily plan",
+			Get: func(ctx context.Context, args map[string]string) (*mcp.PromptResult, error) {
+				return &mcp.PromptResult{
+					Messages: []mcp.PromptMessage{
+						{
+							Role:    "user",
+							Content: mcp.PromptContent{Type: "text", Text: "List my todos and prioritize the top three."},
+						},
+					},
+				}, nil
+			},
+		},
+	},
+})
+```
+
+## Standalone HTTP handler & sessions
+
+- Use `mcp.Handler(app)` to mount Streamable HTTP on your own router without `web`.
+- Streamable HTTP validates `Origin` against localhost plus `Config.AllowedOrigins` and manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
+- Set `RequireInitialize: true` to reject tool/resource calls before the client completes the `initialize` handshake.
+
+See [mcp.Config](/docs/reference/configuration#mcp-mcpconfig) for every option.

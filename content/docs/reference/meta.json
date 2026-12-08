@@ -1,0 +1,10 @@
+{
+  "title": "Reference",
+  "pages": [
+    "installation",
+    "configuration",
+    "struct-tags",
+    "error-mapping",
+    "benchmarks"
+  ]
+}

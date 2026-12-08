@@ -1,0 +1,50 @@
+---
+title: Installation & packages
+description: Go version requirement, module imports, and optional gRPC and static-check installs.
+---
+
+## Requirements
+
+Go **1.27** or later.
+
+```bash
+go version
+```
+
+## Install Origo
+
+```bash
+go get github.com/go-origo/origo
+```
+
+Import only the channels your application uses:
+
+| Package | Purpose |
+| --- | --- |
+| `github.com/go-origo/origo/core` | Commands, middleware, resolvers, validation, errors (required) |
+| `github.com/go-origo/origo/web` | HTTP server + OpenAPI 3.1.0 + Swagger UI |
+| `github.com/go-origo/origo/cli` | Command-line flags, positional args, prompts, themed help |
+| `github.com/go-origo/origo/mcp` | Model Context Protocol (`2025-03-26`) over stdio & Streamable HTTP |
+| `github.com/go-origo/origo/ws` | WebSocket (`RFC 6455`) multiplexed JSON calls |
+| `github.com/go-origo/origo/cron` | Scheduled jobs (`5-field` cron & `@every`) |
+
+The root module has zero external dependencies.
+
+## Optional modules & tools
+
+### Unary gRPC channel
+
+Installed separately so `grpc-go` stays out of your dependency tree unless needed:
+
+```bash
+go get github.com/go-origo/origo/grpc
+```
+
+### Static wiring checker (`origo-check`)
+
+Catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results:
+
+```bash
+go install github.com/go-origo/origo/cmd/origo-check@latest
+origo-check ./...
+```

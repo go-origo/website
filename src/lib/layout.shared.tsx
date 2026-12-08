@@ -78,12 +78,12 @@ export function baseOptions(): BaseLayoutProps {
         active: 'nested-url',
       },
       {
-        text: 'Quick Start',
-        url: `${docsRoute}/quickstart`,
+        text: 'Quickstart',
+        url: `${docsRoute}/tutorials/quickstart`,
       },
       {
         text: 'Benchmarks',
-        url: `${docsRoute}/guides/benchmarks`,
+        url: `${docsRoute}/reference/benchmarks`,
       },
       {
         text: 'pkg.go.dev',

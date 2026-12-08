@@ -1,0 +1,15 @@
+{
+  "title": "How-to guides",
+  "pages": [
+    "inputs-and-validation",
+    "typed-errors",
+    "middleware-and-di",
+    "testing",
+    "http-openapi",
+    "cli",
+    "mcp",
+    "websocket",
+    "grpc",
+    "cron"
+  ]
+}

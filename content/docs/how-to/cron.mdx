@@ -1,0 +1,59 @@
+---
+title: Schedule recurring jobs
+description: Run commands on cron schedules or fixed intervals alongside your HTTP and gRPC servers, with overlap control and test triggers.
+---
+
+## Attach the cron channel
+
+```go
+app := core.New(core.App{},
+	web.New(web.Config{Addr: ":8080"}),
+	cron.New(cron.Config{
+		Location: time.UTC,
+		Overlap:  false, // skip ticks while the previous run is still active
+		OnError: func(cmd *core.Info, err error) {
+			slog.Error("scheduled job failed", "command", cmd.String(), "err", err)
+		},
+	}),
+)
+```
+
+When `web`, `grpc`, and `cron` are attached together, `app.Run()` runs them concurrently and drains in-flight jobs on shutdown.
+
+## Register scheduled commands
+
+Attach `.Cron(spec)` directly on a command chain (not on a `.Branch()`). Any inputs on a scheduled command must be optional or provided by an `ext:"..."` resolver — required client fields fail `Build()`.
+
+```go
+app.WithCron(logCronRun).
+	Cron("@every 1h").
+	Doc(core.Doc{Summary: "Purge expired todos"}).
+	Command(todo.PurgeExpired)
+```
+
+A single command can still bind `.HTTP(...)`, `.CLI(...)`, and `.Cron(...)` together so operators can also run it on demand.
+
+## Supported schedule expressions
+
+| Expression | Runs |
+| --- | --- |
+| `@every 15m` | Every 15 minutes by elapsed duration |
+| `0 9 * * 1-5` | Weekdays at 09:00 in `Config.Location` |
+| `*/15 * * * *` | At minutes 00, 15, 30, and 45 |
+| `@hourly`, `@daily`, `@midnight` | Top of the hour or midnight in `Config.Location` |
+| `@weekly`, `@monthly`, `@yearly` | Start of the week, month, or year |
+
+Five-field expressions follow `minute hour day-of-month month day-of-week` (`0` or `7` for Sunday).
+
+## Trigger a job on demand
+
+Call `cron.Trigger` in tests or admin tools to run a scheduled job immediately through the full cron pipeline:
+
+```go
+switch err := cron.Trigger(ctx, app, jobInfo); {
+case errors.Is(err, cron.ErrJobRunning):
+	// Overlap is false and a run is already active
+case err != nil:
+	return err
+}
+```

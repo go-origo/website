@@ -1,0 +1,101 @@
+---
+title: Serve WebSocket calls
+description: Multiplex typed commands over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
+---
+
+## Register WebSocket methods
+
+Attach `ws.New(...)` alongside `web` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
+
+```go
+app := core.New(core.App{},
+	web.New(web.Config{Addr: ":8080"}),
+	ws.New(ws.Config{}),
+)
+
+todos := app.WS("todo").Branch()
+todos.WS("create").Command(createTodo) // method "todo.create"
+todos.WS("list").Command(listTodos)    // method "todo.list"
+```
+
+To mount on your own `http.ServeMux` instead of `web`:
+
+```go
+h, err := ws.Handler(app)
+if err != nil {
+	return err
+}
+mux.Handle("/socket", h)
+```
+
+## Send and receive JSON calls
+
+Every text or binary message is one JSON call with a caller-chosen `id` (string or number). Calls execute concurrently up to `MaxInFlight` (default `16`) and responses echo the matching `id`.
+
+```json
+→ {"id": 1, "method": "todo.create", "input": {"title": "Milk"}}
+← {"id": 1, "output": {"id": 7, "title": "Milk"}}
+```
+
+Test it from the terminal with [`websocat`](https://github.com/vi/websocat):
+
+```bash
+echo '{"id":1,"method":"todo.list"}' | websocat ws://localhost:8080/ws
+```
+
+Typed errors return the same category, code, and structured payload under `error`:
+
+```json
+← {
+  "id": 2,
+  "error": {
+    "category": "not_found",
+    "code": "todo_not_found",
+    "message": "todo not found",
+    "data": { "id": 42 }
+  }
+}
+```
+
+## Discover methods with `$methods`
+
+Clients can call the built-in `$methods` method to list all registered methods with JSON Schemas for their inputs and outputs:
+
+```json
+→ {"id": 1, "method": "$methods"}
+← {"id": 1, "output": [{"method": "todo.create", "summary": "Create a todo", "inputSchema": {...}}]}
+```
+
+`$methods` responds before middleware runs. Disable it when you don't want public discovery:
+
+```go
+ws.New(ws.Config{DisableMethods: true})
+```
+
+## Authenticate during the handshake
+
+Browsers cannot send custom WebSocket headers, but they send cookies. Read either headers or cookies from the upgrade request:
+
+```go
+type SessionInput struct {
+	Token string `http:"header=Authorization" ws:"cookie=session"`
+}
+```
+
+Handshake values remain bound for the lifetime of the connection.
+
+## Enable subprotocols & compression
+
+```go
+ws.New(ws.Config{
+	Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
+	Compression:    true,                           // negotiate permessage-deflate
+	AllowedOrigins: []string{"https://app.example.com"},
+})
+```
+
+## Graceful shutdown
+
+When `web` shuts down, `ws` stops accepting new handshakes (`503`), rejects new messages with `unavailable` / `shutting_down`, waits up to `web.Config.ShutdownTimeout` for active calls to reply, and closes connections with code `1001`.
+
+See [ws.Config](/docs/reference/configuration#websocket-wsconfig) for all limits and timeouts.

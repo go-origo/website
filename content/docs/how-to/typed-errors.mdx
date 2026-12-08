@@ -1,0 +1,73 @@
+---
+title: Define & return typed errors
+description: Declare domain failures once and let Origo map them to HTTP statuses, RFC 9457 JSON, gRPC codes, and CLI exit codes.
+---
+
+## Define domain error types
+
+Embed a category from `core` (`NotFound`, `Conflict`, `Forbidden`, `Invalid`, `Unauthenticated`, `Limited`, `Unavailable`, or `Timeout`) in a plain struct.
+
+```go
+type TodoNotFound struct {
+	core.NotFound[TodoNotFound]
+}
+
+type NoCredit struct {
+	core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
+}
+
+type NameTaken struct {
+	core.Conflict[NameTaken] `code:"title_taken"`
+	Name                     string `json:"name"`
+}
+
+func (e NameTaken) Error() string {
+	return fmt.Sprintf("%q is taken", e.Name)
+}
+```
+
+- `code:"..."` sets the stable machine-readable error code (defaults to snake_case of the struct name).
+- `http:"status=..."` overrides the default HTTP status for that category.
+- Exported `json` fields become structured fields in HTTP problem details and WebSocket `data`.
+
+## Declare errors in command signatures
+
+List the error types a command can return with `core.NoErrors`, `core.Err[A]`, or `core.Err2[A, B]` through `core.Err8[...]`.
+
+```go
+func (s *Service) Create(ctx context.Context, in CreateTodo) (Todo, core.Err2[NoCredit, NameTaken]) {
+	if s.credits == 0 {
+		return Todo{}, NoCredit{}
+	}
+	if s.exists(in.Title) {
+		return Todo{}, NameTaken{Name: in.Title}
+	}
+	return s.save(ctx, in), nil
+}
+```
+
+Any undeclared error or panic is logged and returned to external callers as a generic `500` / `internal` error so internal details never leak.
+
+## Attach headers to an error response
+
+Tag fields with `http:"header=..."` on an error struct to send headers automatically when that error occurs:
+
+```go
+type RateLimited struct {
+	core.Limited[RateLimited]
+	RetryAfter int `http:"header=Retry-After"`
+}
+```
+
+## Map errors to CLI exit codes
+
+In `main()`, pass the error returned by `app.Run()` to `core.ExitCode(err)`:
+
+```go
+if err := app.Run(); err != nil {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(core.ExitCode(err))
+}
+```
+
+See the [error mapping reference](/docs/reference/error-mapping) for the complete status and exit code table across all channels.

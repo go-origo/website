@@ -1,0 +1,136 @@
+---
+title: Serve HTTP & OpenAPI
+description: Expose typed routes over net/http with OpenAPI 3.1.0, Swagger UI, custom headers/status codes, and raw handlers.
+---
+
+## Register HTTP routes
+
+```go
+type ReadTodo struct {
+	ID int `http:"path=id" validate:"gte=1"`
+}
+
+type Todo struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
+	return Todo{ID: in.ID, Title: "Buy milk"}, nil
+}
+
+app := core.New(core.App{}, web.New(web.Config{
+	Addr:  ":8080",
+	Title: "Todos",
+}))
+app.HTTP("GET /todos/{id}").Command(Read)
+```
+
+Path parameters support standard Go patterns including wildcards (`GET /files/{rest...}`). See [web.Config](/docs/reference/configuration#http-webconfig) for timeouts, body limits, and middleware options.
+
+## Customize status codes, headers, and cookies
+
+Tag output struct fields to control HTTP status codes, headers, cookies, or raw payloads (`result:"*"`):
+
+```go
+type CreatedTodo struct {
+	Status   int          `http:"status=201"`
+	Location string       `http:"header=Location"`
+	Cookie   *http.Cookie `http:"header=Set-Cookie"`
+	Body     Todo         `result:"*"`
+}
+```
+
+Output header fields are omitted when zero. Use a pointer field (`*int`, `*bool`) when you need to send an explicit `0` or `false`:
+
+```go
+type Page struct {
+	Remaining *int   `http:"header=X-Remaining"` // &zero sends "0"; nil omits header
+	Items     []Todo `result:"*"`
+}
+```
+
+To set headers dynamically from middleware or commands (including on error replies), call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)`.
+
+## Enable Swagger UI or a custom docs renderer
+
+OpenAPI 3.1.0 is served automatically at `GET /openapi.json`. Turn on interactive Swagger UI at `/docs` by setting `Docs`:
+
+```go
+web.New(web.Config{
+	Title: "Todos",
+	Docs:  &web.DocsConfig{}, // serves Swagger UI at /docs
+})
+```
+
+Customize the path, assets, or render your own docs UI with a custom `DocsRenderer`:
+
+```go
+web.New(web.Config{
+	Title: "Todos",
+	Docs: &web.DocsConfig{
+		Path: "/swagger",
+		Renderer: web.SwaggerUI(web.SwaggerConfig{
+			Title:     "Todos Console",
+			BundleURL: "/assets/swagger-ui-bundle.js",
+			CSSURL:    "/assets/swagger-ui.css",
+		}),
+	},
+})
+```
+
+To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or contract tests) without starting a server:
+
+```go
+specBytes, err := web.Spec(app)
+```
+
+To disable the public `/openapi.json` route while keeping `web.Spec(app)` working, set `DisableOpenAPI: true` or `OpenAPIPath: "-"`.
+
+<Callout type="warn">
+  Never call <code>web.Spec(app)</code>, <code>web.Handler(app)</code>, or <code>app.Build()</code> inside an <code>OnBuild</code> or <code>OnOpenAPI</code> hook — use the argument passed to the hook instead.
+</Callout>
+
+## Mount a raw `http.Handler`
+
+Close an `.HTTP(...)` chain with `.Handler(h)` for health checks, static files, or streaming endpoints. Attached HTTP middleware still runs, and the route is omitted from OpenAPI.
+
+```go
+health := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	_, _ = io.WriteString(w, "ok\n")
+})
+
+app.HTTP("GET /healthz").Handler(health)
+```
+
+Because `web` does not read the body for raw handlers, cap `r.Body` yourself with `http.MaxBytesReader` if your handler reads it.
+
+## Mount inside an existing router
+
+Use `web.Handler(app)` to get a standard `http.Handler` without opening a socket:
+
+```go
+h, err := web.Handler(app)
+if err != nil {
+	return err
+}
+mux.Handle("/api/", http.StripPrefix("/api", h))
+```
+
+## Error responses (RFC 9457)
+
+Validation failures, typed errors, and unmatched routes (`404` / `405`) automatically return `application/problem+json`:
+
+```json
+{
+  "title": "Bad Request",
+  "status": 400,
+  "code": "invalid_input",
+  "detail": "the input is not valid",
+  "errors": [{ "field": "title", "message": "is required" }]
+}
+```
+
+## Graceful shutdown
+
+On `SIGINT` or `SIGTERM`, `app.Run()` stops accepting new connections and waits up to `ShutdownTimeout` (default `10s`) for in-flight HTTP requests and mounted WebSocket connections to finish before cancelling contexts.
