@@ -47,9 +47,32 @@ app.WithCron(logJob)      // Cron only
   Channel-scoped middleware must match at least one command exposed on that channel, or <code>Build()</code> reports an error.
 </Callout>
 
+## Run a check before a command
+
+Use `.Before(fn)` when the work finishes before the command starts. A hook takes `(ctx, input)` and returns a context and a typed result. Return `ctx` or a context derived from it to continue. Return a declared error to stop the rest of the chain.
+
+```go
+type RoleInput struct {
+	Role string `ext:"role"`
+}
+
+func requireAdmin(ctx context.Context, in RoleInput) (context.Context, core.Err[Forbidden]) {
+	if in.Role != "admin" {
+		return ctx, Forbidden{}
+	}
+	return ctx, nil
+}
+
+app.HTTP("DELETE /todos/{id}").With(logCall).Before(requireAdmin).Command(deleteTodo)
+```
+
+With a registered `role` resolver and a declared `Forbidden` error, this chain starts logging, checks the role, and runs the command if the check passes. The logging middleware sees the result of the check through `next(ctx)`.
+
+`With` and `Before` run in registration order, starting with the outermost branch. A `Before` hook runs on every channel and in `Command.Call`. If a `With` middleware retries `next(ctx)`, the hooks downstream of it run again. Use `With` when you need to observe the result, run cleanup, or control retries.
+
 ## Inject dependencies with `Decorate` and `Resolver`
 
-Use `app.Decorate` for static singletons, and `app.Resolver` for values computed per request. Request them in any command or middleware with `ext:"name"`.
+Use `app.Decorate` for static singletons, and `app.Resolver` for values computed per request. Request them in a command, middleware, or hook with `ext:"name"`.
 
 ```go
 type BuildInfo struct{ Revision string }
@@ -114,12 +137,12 @@ func addVersion(ctx context.Context, _ core.NoInput, next core.Next) core.NoErro
 
 ## Call commands programmatically
 
-`.Command(fn)` returns a typed `*core.Command[I, O]`. Calling `.Call(ctx, in)` runs global middleware, resolvers, transforms, and validation.
+`.Command(fn)` returns a typed `*core.Command[I, O]`. Calling `.Call(ctx, in)` runs global middleware, `Before` hooks, resolvers, transforms, and validation.
 
 ```go
 create := v1.HTTP("POST /todos").Command(store.Create)
 
-// Supply middleware or resolver inputs with core.WithInput:
+// Supply middleware, hook, or resolver inputs with core.WithInput:
 ctx := core.WithInput(ctx, TokenInput{Token: "secret"})
 todo, err := create.Call(ctx, CreateTodo{Title: "Write docs"})
 ```
