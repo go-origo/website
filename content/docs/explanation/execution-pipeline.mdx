@@ -3,6 +3,12 @@ title: Execution pipeline & fail-closed design
 description: Understand the exact per-call input lifecycle, why resolvers cannot be spoofed, and how Origo fails closed.
 ---
 
+## Middleware and hooks
+
+Origo runs `With` middleware and `Before` hooks in registration order, from the outermost branch to the command. Each step prepares its own input before running. A hook passes its returned context to the next step. An error stops downstream execution and reaches any enclosing middleware through `next(ctx)`.
+
+Consecutive `Before` hooks run in a loop. A `With` middleware wraps the remaining steps and can run code after they finish. Retrying `next(ctx)` reruns those steps and reuses successful resolver values from the same invocation. A panic in a downstream hook is reported as an error to the enclosing middleware.
+
 ## Per-call input lifecycle
 
 Every command invocation — whether from HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go `Call` — prepares inputs in the same fixed order:
