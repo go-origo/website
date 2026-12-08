@@ -15,6 +15,7 @@ import {
   CARD_CLASS,
   PRIMARY_FRAMEWORK,
   TOOLTIP_SURFACE_CLASS,
+  compareByRank,
   formatAllocs,
   formatBytes,
   formatLatencyMs,
@@ -23,7 +24,6 @@ import {
   formatRpsShort,
   formatUs,
   frameworkColor,
-  sortFrameworks,
   useMounted,
 } from '../format';
 import { workloadMeta } from '../publicData';
@@ -37,6 +37,7 @@ type MetricKey = 'rps' | 'p50' | 'p99' | 'mem';
 type ScopeKey = 'all' | 'core';
 
 interface ChartRow {
+  rank: number;
   label: string;
   fullLabel: string;
   tagline: string;
@@ -134,6 +135,7 @@ export function WorkloadOverviewChart({
           const meta = workloadMeta(s);
           const value = metricValue(s, metric);
           return {
+            rank: 0,
             label: s.framework,
             fullLabel: meta.label,
             tagline: meta.tagline,
@@ -145,7 +147,8 @@ export function WorkloadOverviewChart({
             scenario: s,
           };
         })
-        .sort((a, b) => (lowerIsBetter ? a.value - b.value : b.value - a.value));
+        .sort((a, b) => compareByRank(a.value, b.value, lowerIsBetter, a.label, b.label))
+        .map((row, index) => ({ ...row, rank: index + 1 }));
     }
 
     const primary = closedScenarios.filter((s) => {
@@ -165,6 +168,7 @@ export function WorkloadOverviewChart({
         const meta = workloadMeta(s);
         const value = metricValue(s, metric);
         return {
+          rank: 0,
           label: meta.shortLabel,
           fullLabel: meta.label,
           tagline: meta.tagline,
@@ -179,7 +183,8 @@ export function WorkloadOverviewChart({
           scenario: s,
         };
       })
-      .sort((a, b) => (lowerIsBetter ? a.value - b.value : b.value - a.value));
+      .sort((a, b) => compareByRank(a.value, b.value, lowerIsBetter, a.label, b.label))
+      .map((row, index) => ({ ...row, rank: index + 1 }));
   }, [
     isMultiFramework,
     closedScenarios,
@@ -189,19 +194,9 @@ export function WorkloadOverviewChart({
     effectiveScope,
   ]);
 
-  const { leaderValue, baselineValue, baselineName } = useMemo(() => {
-    if (!isMultiFramework || rows.length === 0) {
-      return { leaderValue: undefined, baselineValue: undefined, baselineName: undefined };
-    }
-    const leader = rows[0]?.value;
-    const sorted = sortFrameworks(rows.map((r) => r.framework));
-    const baseFw = sorted.find((fw) => fw !== PRIMARY_FRAMEWORK && fw === 'net/http');
-    const baseRow = baseFw ? rows.find((r) => r.framework === baseFw) : undefined;
-    return {
-      leaderValue: leader,
-      baselineValue: baseRow?.value,
-      baselineName: baseRow?.framework,
-    };
+  const leaderValue = useMemo(() => {
+    if (!isMultiFramework || rows.length === 0) return undefined;
+    return rows[0]?.value;
   }, [isMultiFramework, rows]);
 
   if (rows.length === 0) return null;
@@ -230,7 +225,7 @@ export function WorkloadOverviewChart({
       className={CARD_CLASS}
       aria-label="Workload performance overview"
     >
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="mb-4 flex flex-col gap-3">
         <div className="min-w-0">
           <h3 className="m-0 text-sm font-semibold tracking-tight text-fd-foreground">
             {isMultiFramework ? 'Framework Comparison by Workload' : 'Performance by Workload'}
@@ -241,7 +236,7 @@ export function WorkloadOverviewChart({
         <div className="flex flex-wrap items-center gap-2">
           {!isMultiFramework && (
             <div
-              className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+              className="inline-flex shrink-0 flex-nowrap rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
               role="group"
               aria-label="Workload scope"
             >
@@ -256,7 +251,7 @@ export function WorkloadOverviewChart({
                   type="button"
                   onClick={() => setScopeOverride(opt.key)}
                   aria-pressed={effectiveScope === opt.key}
-                  className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 text-center font-medium transition-colors ${
                     effectiveScope === opt.key
                       ? 'bg-fd-secondary text-fd-secondary-foreground'
                       : 'text-fd-muted-foreground hover:text-fd-foreground'
@@ -269,7 +264,11 @@ export function WorkloadOverviewChart({
           )}
 
           <div
-            className="inline-flex flex-wrap rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+            className={
+              metricOptions.length === 4
+                ? 'grid w-full grid-cols-2 gap-0.5 rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs sm:inline-flex sm:w-auto sm:flex-nowrap sm:items-center'
+                : 'inline-flex max-w-full flex-nowrap items-center overflow-x-auto rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs'
+            }
             role="group"
             aria-label="Displayed metric"
           >
@@ -279,7 +278,7 @@ export function WorkloadOverviewChart({
                 type="button"
                 onClick={() => setMetric(opt.key)}
                 aria-pressed={metric === opt.key}
-                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 text-center font-medium transition-colors ${
                   metric === opt.key
                     ? 'bg-fd-primary text-fd-primary-foreground'
                     : 'text-fd-muted-foreground hover:text-fd-foreground'
@@ -304,7 +303,7 @@ export function WorkloadOverviewChart({
               type="button"
               onClick={() => setSelectedWorkloadId(w.id)}
               aria-pressed={activeWorkloadId === w.id}
-              className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`cursor-pointer whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                 activeWorkloadId === w.id
                   ? 'border-fd-primary bg-fd-primary text-fd-primary-foreground'
                   : 'border-fd-border bg-fd-background text-fd-muted-foreground hover:text-fd-foreground'
@@ -351,18 +350,22 @@ export function WorkloadOverviewChart({
                   if (!row) return null;
                   const s = row.scenario;
                   const lowerIsBetter = metric !== 'rps';
-                  const vsLeader = isMultiFramework
-                    ? formatMultiplier(row.value, leaderValue, lowerIsBetter)
-                    : null;
-                  const vsBase =
-                    isMultiFramework && baselineName && row.framework !== baselineName
-                      ? formatMultiplier(row.value, baselineValue, lowerIsBetter)
+                  const vsLeader =
+                    isMultiFramework && row.rank > 1
+                      ? formatMultiplier(row.value, leaderValue, lowerIsBetter)
                       : null;
 
                   return (
                     <div className={TOOLTIP_SURFACE_CLASS}>
-                      <div className="font-semibold text-fd-foreground">
-                        {isMultiFramework ? `${row.framework} · ${row.fullLabel}` : row.fullLabel}
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="font-semibold text-fd-foreground">
+                          {isMultiFramework ? `${row.framework} · ${row.fullLabel}` : row.fullLabel}
+                        </span>
+                        {rows.length > 1 && (
+                          <span className="font-mono text-[10px] font-medium text-fd-muted-foreground tabular-nums">
+                            #{row.rank} of {rows.length}
+                          </span>
+                        )}
                       </div>
                       {row.tagline && (
                         <div className="mt-0.5 text-[11px] text-fd-muted-foreground">
@@ -405,16 +408,18 @@ export function WorkloadOverviewChart({
                           <span className="text-fd-muted-foreground">CPU / req</span>
                           <span>{formatUs(s.cpu.usPerReq)}</span>
                         </div>
-                        {(vsLeader || vsBase) && (
+                        {isMultiFramework && (
                           <div className="flex justify-between gap-5 border-t border-fd-border pt-1 text-fd-muted-foreground">
-                            <span>Comparison</span>
+                            <span>Rank</span>
                             <span className="text-fd-foreground">
-                              {[
-                                vsLeader ? `${vsLeader} vs fastest` : null,
-                                vsBase ? `${vsBase} vs ${baselineName}` : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
+                              #{row.rank} of {rows.length} ·{' '}
+                              {row.rank === 1
+                                ? lowerIsBetter
+                                  ? 'Lowest'
+                                  : 'Fastest'
+                                : vsLeader
+                                  ? `${vsLeader} vs #1`
+                                  : 'Tied with #1'}
                             </span>
                           </div>
                         )}

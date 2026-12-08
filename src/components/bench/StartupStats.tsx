@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -14,12 +14,12 @@ import {
   CARD_CLASS,
   PRIMARY_FRAMEWORK,
   TOOLTIP_SURFACE_CLASS,
+  compareByRank,
   formatBytes,
   formatLatencyMs,
   formatNs,
   formatSpread,
   frameworkColor,
-  sortFrameworks,
   useMounted,
 } from './format';
 
@@ -29,6 +29,21 @@ export interface StartupStatsProps {
   allFrameworks?: string[];
 }
 
+type StartupSortField = 'coldStart' | 'idleRSS' | 'idleHeap' | 'binary';
+
+function startupSortValue(fs: FrameworkStartup, field: StartupSortField): number {
+  switch (field) {
+    case 'coldStart':
+      return fs.coldStartMs.median;
+    case 'idleRSS':
+      return fs.idleRSSBytes;
+    case 'idleHeap':
+      return fs.idleHeapBytes;
+    case 'binary':
+      return fs.binaryBytes;
+  }
+}
+
 export function StartupStats({
   startup,
   frameworkStartups,
@@ -36,14 +51,30 @@ export function StartupStats({
 }: StartupStatsProps) {
   const mounted = useMounted();
   const coldSpread = formatSpread(startup.coldStartMs);
+  const [sortField, setSortField] = useState<StartupSortField>('coldStart');
+  const [sortAsc, setSortAsc] = useState<boolean>(true);
+
+  const handleSort = (field: StartupSortField) => {
+    if (sortField === field) {
+      setSortAsc((a) => !a);
+    } else {
+      setSortField(field);
+      setSortAsc(true);
+    }
+  };
 
   const sortedStartups = useMemo(() => {
     if (!frameworkStartups || frameworkStartups.length <= 1) return [];
-    const order = sortFrameworks(frameworkStartups.map((f) => f.framework));
-    return [...frameworkStartups].sort(
-      (a, b) => order.indexOf(a.framework) - order.indexOf(b.framework),
+    return [...frameworkStartups].sort((a, b) =>
+      compareByRank(
+        startupSortValue(a, sortField),
+        startupSortValue(b, sortField),
+        sortAsc,
+        a.framework,
+        b.framework,
+      ),
     );
-  }, [frameworkStartups]);
+  }, [frameworkStartups, sortField, sortAsc]);
 
   const buildRows = startup.build.map((b) => ({
     label: `${b.commands} cmds`,
@@ -202,10 +233,37 @@ export function StartupStats({
               <thead>
                 <tr className="border-b border-fd-border bg-fd-muted/60 text-[11px] uppercase tracking-wider text-fd-muted-foreground">
                   <th className="font-medium">Framework</th>
-                  <th className="text-right font-medium">Cold Start</th>
-                  <th className="text-right font-medium">Idle RSS</th>
-                  <th className="text-right font-medium">Idle Heap</th>
-                  <th className="text-right font-medium">Binary Size</th>
+                  {(
+                    [
+                      { key: 'coldStart', label: 'Cold Start' },
+                      { key: 'idleRSS', label: 'Idle RSS' },
+                      { key: 'idleHeap', label: 'Idle Heap' },
+                      { key: 'binary', label: 'Binary Size' },
+                    ] as const
+                  ).map((col) => {
+                    const active = sortField === col.key;
+                    return (
+                      <th
+                        key={col.key}
+                        scope="col"
+                        aria-sort={active ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                        className="text-right font-medium"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSort(col.key)}
+                          className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap transition-colors hover:text-fd-foreground ${
+                            active ? 'font-semibold text-fd-foreground' : ''
+                          }`}
+                        >
+                          <span>{col.label}</span>
+                          <span aria-hidden="true" className="text-[10px]">
+                            {active ? (sortAsc ? '▲' : '▼') : '↕'}
+                          </span>
+                        </button>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-fd-border">

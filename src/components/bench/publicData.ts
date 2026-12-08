@@ -142,8 +142,5 @@ export function toPublicBenchReport(report: BenchReport): PublicBenchReport {
     })),
     scaling: report.scaling,
     startup: report.startup,
-    ...(report.frameworkStartups
-      ? { frameworkStartups: report.frameworkStartups }
-      : {}),
   };
 }

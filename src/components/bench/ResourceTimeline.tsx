@@ -100,7 +100,7 @@ export function ResourceTimeline({ scenarios, allFrameworks }: ResourceTimelineP
         </div>
         {frameworks.length > 1 && (
           <div
-            className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+            className="inline-flex max-w-full shrink-0 flex-nowrap overflow-x-auto rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
             role="group"
             aria-label="Timeline framework"
           >
@@ -110,7 +110,7 @@ export function ResourceTimeline({ scenarios, allFrameworks }: ResourceTimelineP
                 type="button"
                 onClick={() => setSelectedFw(fw)}
                 aria-pressed={selectedFw === fw}
-                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors ${
                   selectedFw === fw
                     ? 'bg-fd-primary text-fd-primary-foreground'
                     : 'text-fd-muted-foreground hover:text-fd-foreground'

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Scenario } from './types';
 import {
   CARD_CLASS,
+  PRIMARY_FRAMEWORK,
   formatAllocs,
   formatBytes,
   formatLatencyMs,
@@ -116,7 +117,7 @@ export function ScenarioTable({
       setSortAsc((a) => !a);
     } else {
       setSortField(field);
-      setSortAsc(field === 'scenario' || field === 'framework' || field === 'mode');
+      setSortAsc(field !== 'rps');
     }
   };
 
@@ -131,7 +132,13 @@ export function ScenarioTable({
         typeof av === 'string' && typeof bv === 'string'
           ? av.localeCompare(bv)
           : Number(av) - Number(bv);
-      return sortAsc ? cmp : -cmp;
+      if (cmp !== 0) return sortAsc ? cmp : -cmp;
+      if (a.framework !== b.framework) {
+        if (a.framework === PRIMARY_FRAMEWORK) return -1;
+        if (b.framework === PRIMARY_FRAMEWORK) return 1;
+        return a.framework.localeCompare(b.framework);
+      }
+      return a.id.localeCompare(b.id);
     });
   }, [scenarios, modeFilter, sortField, sortAsc]);
 
@@ -148,7 +155,7 @@ export function ScenarioTable({
         </div>
 
         <div
-          className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+          className="inline-flex shrink-0 flex-nowrap rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
           role="group"
           aria-label="Filter by load mode"
         >
@@ -156,9 +163,18 @@ export function ScenarioTable({
             <button
               key={m}
               type="button"
-              onClick={() => setModeFilter(m)}
+              onClick={() => {
+                setModeFilter(m);
+                if (m === 'open' && sortField === 'rps') {
+                  setSortField('p99');
+                  setSortAsc(true);
+                } else if (m !== 'open' && sortField === 'p99') {
+                  setSortField('rps');
+                  setSortAsc(false);
+                }
+              }}
               aria-pressed={modeFilter === m}
-              className={`cursor-pointer rounded-md px-2.5 py-1 capitalize font-medium transition-colors ${
+              className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 capitalize font-medium transition-colors ${
                 modeFilter === m
                   ? 'bg-fd-primary text-fd-primary-foreground'
                   : 'text-fd-muted-foreground hover:text-fd-foreground'

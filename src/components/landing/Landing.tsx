@@ -1157,7 +1157,7 @@ export function Landing({ docsRoute }: LandingProps) {
               </div>
               <div className="mt-3 flex items-baseline gap-1.5">
                 <span className="origo-mono text-3xl font-semibold tracking-tight text-fd-foreground sm:text-[2.05rem]">
-                  187,524
+                  211,513
                 </span>
                 <span className="origo-mono text-xs text-[var(--origo-accent)]">req/s</span>
               </div>
@@ -1175,7 +1175,7 @@ export function Landing({ docsRoute }: LandingProps) {
               </div>
               <div className="mt-3 flex items-baseline gap-1.5">
                 <span className="origo-mono text-3xl font-semibold tracking-tight text-fd-foreground sm:text-[2.05rem]">
-                  140,864
+                  154,908
                 </span>
                 <span className="origo-mono text-xs text-[var(--origo-accent)]">req/s</span>
               </div>
@@ -1193,7 +1193,7 @@ export function Landing({ docsRoute }: LandingProps) {
               </div>
               <div className="mt-3 flex items-baseline gap-1.5">
                 <span className="origo-mono text-3xl font-semibold tracking-tight text-fd-foreground sm:text-[2.05rem]">
-                  0.30
+                  0.28
                 </span>
                 <span className="origo-mono text-xs text-[var(--origo-accent)]">ms p50</span>
               </div>
@@ -1208,7 +1208,7 @@ export function Landing({ docsRoute }: LandingProps) {
                 ))}
               </div>
               <p className="mt-3 text-xs text-fd-muted-foreground">
-                <strong className="origo-mono font-medium text-fd-foreground">30.7 allocs</strong>{' '}
+                <strong className="origo-mono font-medium text-fd-foreground">24.2 allocs</strong>{' '}
                 per request on POST /jobs.
               </p>
             </div>
@@ -1219,7 +1219,7 @@ export function Landing({ docsRoute }: LandingProps) {
               </div>
               <div className="mt-3 flex items-baseline gap-1.5">
                 <span className="origo-mono text-3xl font-semibold tracking-tight text-fd-foreground sm:text-[2.05rem]">
-                  83,947
+                  87,031
                 </span>
                 <span className="origo-mono text-xs text-[var(--origo-accent)]">req/s</span>
               </div>
@@ -1240,7 +1240,7 @@ export function Landing({ docsRoute }: LandingProps) {
               href={`${docsRoute}/reference/benchmarks`}
               className="text-fd-foreground transition-colors hover:text-[var(--origo-accent)]"
             >
-              Compare vs net/http, chi, gin, echo, huma →
+              Compare vs chi, gin, echo, huma, rivaas →
             </a>
           </div>
         </section>

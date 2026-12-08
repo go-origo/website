@@ -13,6 +13,7 @@ import type { MicroBench } from './types';
 import {
   CARD_CLASS,
   TOOLTIP_SURFACE_CLASS,
+  compareByRank,
   formatBytes,
   formatNs,
   shortPkg,
@@ -50,7 +51,7 @@ export function MicroBenchChart({ benches }: MicroBenchChartProps) {
   const rows: MicroRow[] = useMemo(() => {
     return benches
       .filter((b) => selectedPkg === 'all' || shortPkg(b.pkg) === selectedPkg)
-      .map((b) => {
+      .map((b): MicroRow => {
         const pkgShort = shortPkg(b.pkg);
         const median = Math.max(1, b.nsPerOp.median);
         const min = Math.max(0.5, b.nsPerOp.min);
@@ -67,7 +68,8 @@ export function MicroBenchChart({ benches }: MicroBenchChartProps) {
           allocsPerOp: b.allocsPerOp,
           samples: b.samples,
         };
-      });
+      })
+      .sort((a, b) => compareByRank(a.median, b.median, true, a.label, b.label));
   }, [benches, selectedPkg]);
 
   const chartHeight = Math.max(240, rows.length * 30 + 44);
@@ -114,7 +116,7 @@ export function MicroBenchChart({ benches }: MicroBenchChartProps) {
           </div>
 
           <div
-            className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+            className="inline-flex shrink-0 flex-nowrap rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
             role="group"
             aria-label="X-axis scale"
           >
@@ -122,7 +124,7 @@ export function MicroBenchChart({ benches }: MicroBenchChartProps) {
               type="button"
               onClick={() => setLogX(false)}
               aria-pressed={!logX}
-              className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              className={`cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 !logX
                   ? 'bg-fd-primary text-fd-primary-foreground'
                   : 'text-fd-muted-foreground hover:text-fd-foreground'
@@ -134,7 +136,7 @@ export function MicroBenchChart({ benches }: MicroBenchChartProps) {
               type="button"
               onClick={() => setLogX(true)}
               aria-pressed={logX}
-              className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              className={`cursor-pointer whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 logX
                   ? 'bg-fd-primary text-fd-primary-foreground'
                   : 'text-fd-muted-foreground hover:text-fd-foreground'

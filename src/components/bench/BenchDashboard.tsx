@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { BenchReport, Scenario } from './types';
 import {
-  BASELINE_FRAMEWORK,
   PRIMARY_FRAMEWORK,
   formatRpsShort,
   scenarioKey,
@@ -33,7 +32,6 @@ interface ScenarioGroup {
   path: string;
   rateQPS?: number;
   entries: Scenario[];
-  hasBaseline: boolean;
 }
 
 export function BenchDashboard({ report }: BenchDashboardProps) {
@@ -51,7 +49,6 @@ export function BenchDashboard({ report }: BenchDashboardProps) {
       const existing = map.get(key);
       if (existing) {
         existing.entries.push(s);
-        if (s.framework === BASELINE_FRAMEWORK) existing.hasBaseline = true;
       } else {
         map.set(key, {
           key,
@@ -64,7 +61,6 @@ export function BenchDashboard({ report }: BenchDashboardProps) {
           path: s.path,
           rateQPS: s.rateQPS,
           entries: [s],
-          hasBaseline: s.framework === BASELINE_FRAMEWORK,
         });
       }
     }
@@ -98,12 +94,6 @@ export function BenchDashboard({ report }: BenchDashboardProps) {
     );
   }, [activeGroup]);
 
-  const baselineScenario = useMemo(() => {
-    if (!activeGroup || !primaryScenario) return undefined;
-    if (primaryScenario.framework === BASELINE_FRAMEWORK) return undefined;
-    return activeGroup.entries.find((s) => s.framework === BASELINE_FRAMEWORK);
-  }, [activeGroup, primaryScenario]);
-
   return (
     <div className="not-prose my-6 space-y-6">
       <BenchMeta meta={report.meta} />
@@ -129,7 +119,6 @@ export function BenchDashboard({ report }: BenchDashboardProps) {
                     {groups.map((g) => (
                       <option key={g.key} value={g.key}>
                         {g.title} ({g.mode === 'open' && g.rateQPS ? `open ${formatRpsShort(g.rateQPS)} QPS` : 'closed'})
-                        {g.hasBaseline ? ' · vs net/http' : ''}
                       </option>
                     ))}
                   </select>
@@ -139,11 +128,6 @@ export function BenchDashboard({ report }: BenchDashboardProps) {
                   <span className="rounded-md border border-fd-border bg-fd-secondary px-2 py-1 font-mono text-[11px] uppercase text-fd-secondary-foreground">
                     {activeGroup.channel}
                   </span>
-                  {activeGroup.hasBaseline && (
-                    <span className="rounded-md border border-fd-info/40 bg-fd-info/10 px-2 py-1 font-mono text-[11px] text-fd-foreground">
-                      vs {BASELINE_FRAMEWORK}
-                    </span>
-                  )}
                 </div>
                 {activeGroup.description && (
                   <p className="m-0 mt-2 text-xs text-fd-muted-foreground">
@@ -156,7 +140,6 @@ export function BenchDashboard({ report }: BenchDashboardProps) {
 
           <BenchKpis
             scenario={primaryScenario}
-            baseline={baselineScenario}
             startup={report.startup}
           />
 

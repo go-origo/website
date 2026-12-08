@@ -11,7 +11,6 @@ import {
 import { WorkloadOverviewChart } from './WorkloadOverviewChart';
 import { PublicLatencyChart } from './PublicLatencyChart';
 import { PublicFootprintRow } from './PublicFootprintRow';
-import { PublicSummaryTable } from './PublicSummaryTable';
 
 export interface PublicBenchmarksProps {
   report: PublicBenchReport;
@@ -223,12 +222,8 @@ export function PublicBenchmarks({ report }: PublicBenchmarksProps) {
 
       <PublicFootprintRow
         scaling={scaling}
-        startup={startup}
-        frameworkStartups={report.frameworkStartups}
         allFrameworks={allFrameworks}
       />
-
-      <PublicSummaryTable scenarios={scenarios} allFrameworks={allFrameworks} />
 
       <footer className="rounded-lg border border-fd-border bg-fd-card/40 px-3.5 py-2 font-mono text-[11px] text-fd-muted-foreground">
         Commit {shortCommit}

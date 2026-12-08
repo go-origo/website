@@ -14,6 +14,7 @@ import {
   CARD_CLASS,
   PRIMARY_FRAMEWORK,
   TOOLTIP_SURFACE_CLASS,
+  compareByRank,
   formatLatencyMs,
   formatRpsShort,
   useMounted,
@@ -96,21 +97,27 @@ export function PublicLatencyChart({
         : fwPool;
     const finalPool = core.length > 0 ? core : fwPool;
 
-    return finalPool.map((s) => {
-      const meta = workloadMeta(s);
-      return {
-        label: meta.shortLabel,
-        fullLabel: meta.label,
-        endpoint: `${s.method} ${s.path}`,
-        p50: s.latencyMs.p50,
-        p90: s.latencyMs.p90,
-        p95: s.latencyMs.p95,
-        p99: s.latencyMs.p99,
-        min: s.latencyMs.min,
-        mean: s.latencyMs.mean,
-        max: s.latencyMs.max,
-      };
-    });
+    return finalPool
+      .map((s) => {
+        const meta = workloadMeta(s);
+        return {
+          label: meta.shortLabel,
+          fullLabel: meta.label,
+          endpoint: `${s.method} ${s.path}`,
+          p50: s.latencyMs.p50,
+          p90: s.latencyMs.p90,
+          p95: s.latencyMs.p95,
+          p99: s.latencyMs.p99,
+          min: s.latencyMs.min,
+          mean: s.latencyMs.mean,
+          max: s.latencyMs.max,
+        };
+      })
+      .sort((a, b) => {
+        const p99Cmp = compareByRank(a.p99, b.p99, true);
+        if (p99Cmp !== 0) return p99Cmp;
+        return compareByRank(a.p50, b.p50, true, a.label, b.label);
+      });
   }, [modePool, mode, allFrameworks.length, activeFw]);
 
   if (rows.length === 0) return null;
@@ -125,7 +132,7 @@ export function PublicLatencyChart({
 
   return (
     <section className={CARD_CLASS} aria-label="Response latency percentiles">
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="mb-4 flex flex-col gap-3">
         <div className="min-w-0">
           <h3 className="m-0 text-sm font-semibold tracking-tight text-fd-foreground">
             Response Latency (p50 → p99)
@@ -133,10 +140,10 @@ export function PublicLatencyChart({
           <p className="m-0 mt-0.5 text-xs text-fd-muted-foreground">{subtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {allFrameworks.length > 1 && (
             <div
-              className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+              className="inline-flex max-w-full shrink-0 flex-nowrap overflow-x-auto rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
               role="group"
               aria-label="Framework"
             >
@@ -146,7 +153,7 @@ export function PublicLatencyChart({
                   type="button"
                   onClick={() => setSelectedFw(fw)}
                   aria-pressed={activeFw === fw}
-                  className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors ${
                     activeFw === fw
                       ? 'bg-fd-secondary text-fd-secondary-foreground'
                       : 'text-fd-muted-foreground hover:text-fd-foreground'
@@ -160,7 +167,7 @@ export function PublicLatencyChart({
 
           {hasOpen && hasClosed && (
             <div
-              className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+              className="inline-flex shrink-0 flex-nowrap rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
               role="group"
               aria-label="Load profile"
             >
@@ -222,7 +229,6 @@ export function PublicLatencyChart({
                   if (!row) return null;
                   const stats: { label: string; value: number; strong?: boolean }[] = [
                     { label: 'Min', value: row.min },
-                    { label: 'Mean', value: row.mean },
                     { label: 'p50 (Median)', value: row.p50, strong: true },
                     { label: 'p90', value: row.p90 },
                     { label: 'p95', value: row.p95 },
@@ -248,6 +254,10 @@ export function PublicLatencyChart({
                             </span>
                           </div>
                         ))}
+                        <div className="flex justify-between gap-6 border-t border-fd-border/60 pt-1">
+                          <span className="text-fd-muted-foreground">Mean</span>
+                          <span>{formatLatencyMs(row.mean)}</span>
+                        </div>
                       </div>
                     </div>
                   );

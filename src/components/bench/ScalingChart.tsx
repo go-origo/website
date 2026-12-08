@@ -12,12 +12,13 @@ import {
 import type { ScalingPoint } from './types';
 import {
   CARD_CLASS,
+  PRIMARY_FRAMEWORK,
   TOOLTIP_SURFACE_CLASS,
+  compareByRank,
   formatLatencyMs,
   formatRps,
   formatRpsShort,
   frameworkColor,
-  sortFrameworks,
   useMounted,
 } from './format';
 
@@ -65,14 +66,26 @@ export function ScalingChart({
 
   const { data, frameworks, concurrencies } = useMemo(() => {
     const filtered = points.filter((p) => p.scenario === selectedScenario);
-    const fws = sortFrameworks([...new Set(filtered.map((p) => p.framework))]);
     const byConc = new Map<number, ScalingRow>();
+    const topByFw = new Map<string, ScalingPoint>();
     for (const p of filtered) {
       const row = byConc.get(p.concurrency) ?? { concurrency: p.concurrency };
       row[`rps:${p.framework}`] = p.rps;
       row[`p99:${p.framework}`] = p.p99Ms;
       byConc.set(p.concurrency, row);
+
+      const prev = topByFw.get(p.framework);
+      if (!prev || p.concurrency > prev.concurrency) {
+        topByFw.set(p.framework, p);
+      }
     }
+    const fws = [...topByFw.keys()].sort((a, b) => {
+      const pa = topByFw.get(a)!;
+      const pb = topByFw.get(b)!;
+      const rpsCmp = compareByRank(pa.rps, pb.rps, false);
+      if (rpsCmp !== 0) return rpsCmp;
+      return compareByRank(pa.p99Ms, pb.p99Ms, true, a, b);
+    });
     const rows = [...byConc.values()].sort((a, b) => a.concurrency - b.concurrency);
     return {
       data: rows,
@@ -106,7 +119,7 @@ export function ScalingChart({
                 type="button"
                 onClick={() => setSelectedScenario(id)}
                 aria-pressed={selectedScenario === id}
-                className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`cursor-pointer whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                   selectedScenario === id
                     ? 'border-fd-primary bg-fd-primary text-fd-primary-foreground'
                     : 'border-fd-border bg-fd-background text-fd-muted-foreground hover:text-fd-foreground'
@@ -120,7 +133,7 @@ export function ScalingChart({
             type="button"
             onClick={() => setShowP99((v) => !v)}
             aria-pressed={showP99}
-            className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`cursor-pointer whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
               showP99
                 ? 'border-fd-border bg-fd-secondary text-fd-secondary-foreground'
                 : 'border-fd-border bg-fd-background text-fd-muted-foreground'
@@ -168,32 +181,44 @@ export function ScalingChart({
                   if (!active || !payload || payload.length === 0) return null;
                   const row = payload[0]?.payload as ScalingRow | undefined;
                   if (!row) return null;
+                  const ranked = frameworks
+                    .map((fw) => ({ fw, rps: row[`rps:${fw}`], p99: row[`p99:${fw}`] }))
+                    .filter((item) => item.rps !== undefined)
+                    .sort((a, b) => {
+                      const rpsCmp = compareByRank(a.rps, b.rps, false);
+                      if (rpsCmp !== 0) return rpsCmp;
+                      return compareByRank(
+                        a.p99 ?? Number.POSITIVE_INFINITY,
+                        b.p99 ?? Number.POSITIVE_INFINITY,
+                        true,
+                        a.fw,
+                        b.fw,
+                      );
+                    });
                   return (
                     <div className={TOOLTIP_SURFACE_CLASS}>
                       <div className="mb-1.5 font-mono font-semibold text-fd-foreground">
                         Concurrency: {row.concurrency}
                       </div>
                       <div className="space-y-1.5">
-                        {frameworks.map((fw) => {
-                          const rps = row[`rps:${fw}`];
-                          const p99 = row[`p99:${fw}`];
-                          if (rps === undefined) return null;
-                          return (
-                            <div key={fw} className="space-y-0.5">
-                              <div className="flex items-center gap-1.5 font-medium">
-                                <span
-                                  className="inline-block size-2 rounded-full"
-                                  style={{ background: frameworkColor(fw, allFrameworks) }}
-                                />
-                                <span>{fw}</span>
-                              </div>
-                              <div className="flex justify-between gap-4 pl-3.5 font-mono text-[11px] text-fd-muted-foreground">
-                                <span>{formatRps(rps)}</span>
-                                {p99 !== undefined && <span>p99 {formatLatencyMs(p99)}</span>}
-                              </div>
+                        {ranked.map(({ fw, rps, p99 }, idx) => (
+                          <div key={fw} className="space-y-0.5">
+                            <div className="flex items-center gap-1.5 font-medium">
+                              <span className="w-4 font-mono text-[10px] text-fd-muted-foreground">
+                                #{idx + 1}
+                              </span>
+                              <span
+                                className="inline-block size-2 rounded-full"
+                                style={{ background: frameworkColor(fw, allFrameworks) }}
+                              />
+                              <span>{fw}</span>
                             </div>
-                          );
-                        })}
+                            <div className="flex justify-between gap-4 pl-5 font-mono text-[11px] text-fd-muted-foreground">
+                              <span>{formatRps(rps)}</span>
+                              {p99 !== undefined && <span>p99 {formatLatencyMs(p99)}</span>}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   );
@@ -210,7 +235,7 @@ export function ScalingChart({
                     dataKey={`rps:${fw}`}
                     name={`${fw} req/s`}
                     stroke={color}
-                    strokeWidth={fw === 'origo' ? 2.4 : 2}
+                    strokeWidth={fw === PRIMARY_FRAMEWORK ? 2.4 : 2}
                     dot={{ r: 3 }}
                     activeDot={{ r: 5 }}
                     isAnimationActive={false}

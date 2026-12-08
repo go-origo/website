@@ -13,12 +13,13 @@ import type { Scenario } from './types';
 import {
   CARD_CLASS,
   HDR_TICKS,
+  PRIMARY_FRAMEWORK,
   TOOLTIP_SURFACE_CLASS,
+  compareByRank,
   formatLatencyMs,
   frameworkColor,
   ninesTickLabel,
   percentileToNines,
-  sortFrameworks,
   useMounted,
 } from './format';
 
@@ -39,7 +40,14 @@ export function LatencyPercentiles({ scenarios, allFrameworks }: LatencyPercenti
   const [logScale, setLogScale] = useState(true);
 
   const frameworks = useMemo(
-    () => sortFrameworks(scenarios.map((s) => s.framework)),
+    () =>
+      [...scenarios]
+        .sort((a, b) => {
+          const p99Cmp = compareByRank(a.latencyMs.p99, b.latencyMs.p99, true);
+          if (p99Cmp !== 0) return p99Cmp;
+          return compareByRank(a.latencyMs.p50, b.latencyMs.p50, true, a.framework, b.framework);
+        })
+        .map((s) => s.framework),
     [scenarios],
   );
 
@@ -79,7 +87,7 @@ export function LatencyPercentiles({ scenarios, allFrameworks }: LatencyPercenti
           </p>
         </div>
         <div
-          className="inline-flex rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
+          className="inline-flex shrink-0 flex-nowrap rounded-lg border border-fd-border bg-fd-background p-0.5 text-xs"
           role="group"
           aria-label="Y-axis scale"
         >
@@ -87,7 +95,7 @@ export function LatencyPercentiles({ scenarios, allFrameworks }: LatencyPercenti
             type="button"
             onClick={() => setLogScale(false)}
             aria-pressed={!logScale}
-            className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+            className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors ${
               !logScale
                 ? 'bg-fd-primary text-fd-primary-foreground'
                 : 'text-fd-muted-foreground hover:text-fd-foreground'
@@ -99,7 +107,7 @@ export function LatencyPercentiles({ scenarios, allFrameworks }: LatencyPercenti
             type="button"
             onClick={() => setLogScale(true)}
             aria-pressed={logScale}
-            className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+            className={`cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors ${
               logScale
                 ? 'bg-fd-primary text-fd-primary-foreground'
                 : 'text-fd-muted-foreground hover:text-fd-foreground'
@@ -138,30 +146,37 @@ export function LatencyPercentiles({ scenarios, allFrameworks }: LatencyPercenti
                   if (!active || !payload || payload.length === 0) return null;
                   const row = payload[0]?.payload as HdrPoint | undefined;
                   if (!row) return null;
+                  const ranked = [...payload]
+                    .map((entry) => ({
+                      fw: String(entry.dataKey ?? entry.name),
+                      val: typeof entry.value === 'number' ? entry.value : Number(entry.value),
+                      color: entry.color,
+                    }))
+                    .filter((item) => Number.isFinite(item.val))
+                    .sort((a, b) => compareByRank(a.val, b.val, true, a.fw, b.fw));
                   return (
                     <div className={TOOLTIP_SURFACE_CLASS}>
                       <div className="mb-1 font-mono font-semibold text-fd-foreground">
                         p{row.p}
                       </div>
                       <div className="space-y-1">
-                        {payload.map((entry) => {
-                          const fw = String(entry.dataKey ?? entry.name);
-                          const val = typeof entry.value === 'number' ? entry.value : Number(entry.value);
-                          return (
-                            <div key={fw} className="flex items-center justify-between gap-4">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span
-                                  className="inline-block size-2 rounded-full"
-                                  style={{ background: entry.color }}
-                                />
-                                <span>{fw}</span>
+                        {ranked.map(({ fw, val, color }, idx) => (
+                          <div key={fw} className="flex items-center justify-between gap-4">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-4 font-mono text-[10px] text-fd-muted-foreground">
+                                #{idx + 1}
                               </span>
-                              <span className="font-mono font-medium">
-                                {formatLatencyMs(val)}
-                              </span>
-                            </div>
-                          );
-                        })}
+                              <span
+                                className="inline-block size-2 rounded-full"
+                                style={{ background: color }}
+                              />
+                              <span>{fw}</span>
+                            </span>
+                            <span className="font-mono font-medium">
+                              {formatLatencyMs(val)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   );
@@ -178,8 +193,7 @@ export function LatencyPercentiles({ scenarios, allFrameworks }: LatencyPercenti
                   dataKey={fw}
                   name={fw}
                   stroke={frameworkColor(fw, allFrameworks)}
-                  strokeWidth={fw === 'origo' ? 2.4 : 2}
-                  strokeDasharray={fw === 'net/http' ? '5 4' : undefined}
+                  strokeWidth={fw === PRIMARY_FRAMEWORK ? 2.4 : 2}
                   dot={{ r: 2.5 }}
                   activeDot={{ r: 4.5 }}
                   isAnimationActive={false}

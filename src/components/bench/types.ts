@@ -72,7 +72,7 @@ export interface Scenario {
   title: string;
   description?: string;
   channel: Channel;
-  framework: string; // "origo", "net/http", later competitors
+  framework: string; // "origo", "chi", "echo", "gin", "huma", "rivaas"
   method: string;
   path: string;
   mode: 'closed' | 'open'; // closed = max throughput, open = fixed rate + latency correction

@@ -10,16 +10,12 @@ const EXTRA_SERIES_COLORS = [
   'var(--bench-series-6)',
 ] as const;
 
-export const BASELINE_FRAMEWORK = 'net/http';
 export const PRIMARY_FRAMEWORK = 'origo';
 
 /** Deterministic categorical color for a framework name. */
 export function frameworkColor(framework: string, allFrameworks?: string[]): string {
   if (framework === PRIMARY_FRAMEWORK) return 'var(--bench-series-origo)';
-  if (framework === BASELINE_FRAMEWORK) return 'var(--bench-series-baseline)';
-  const others = (allFrameworks ?? []).filter(
-    (f) => f !== PRIMARY_FRAMEWORK && f !== BASELINE_FRAMEWORK,
-  );
+  const others = (allFrameworks ?? []).filter((f) => f !== PRIMARY_FRAMEWORK);
   const idx = others.indexOf(framework);
   if (idx >= 0) return EXTRA_SERIES_COLORS[idx % EXTRA_SERIES_COLORS.length];
   let hash = 0;
@@ -33,10 +29,34 @@ export function sortFrameworks(frameworks: string[]): string[] {
   return [...frameworks].sort((a, b) => {
     if (a === PRIMARY_FRAMEWORK) return -1;
     if (b === PRIMARY_FRAMEWORK) return 1;
-    if (a === BASELINE_FRAMEWORK) return -1;
-    if (b === BASELINE_FRAMEWORK) return 1;
     return a.localeCompare(b);
   });
+}
+
+/**
+ * Compares two items for best-to-worst ranking: finite numbers precede non-finite ones;
+ * ascending when `lowerIsBetter` is true, descending otherwise; ties prefer PRIMARY_FRAMEWORK
+ * and fall back to alphabetical label order.
+ */
+export function compareByRank(
+  aVal: number,
+  bVal: number,
+  lowerIsBetter: boolean,
+  aLabel = '',
+  bLabel = '',
+): number {
+  const aFinite = Number.isFinite(aVal);
+  const bFinite = Number.isFinite(bVal);
+  if (aFinite !== bFinite) return aFinite ? -1 : 1;
+  if (aFinite && bFinite && aVal !== bVal) {
+    return lowerIsBetter ? aVal - bVal : bVal - aVal;
+  }
+  if (aLabel && bLabel && aLabel !== bLabel) {
+    if (aLabel === PRIMARY_FRAMEWORK) return -1;
+    if (bLabel === PRIMARY_FRAMEWORK) return 1;
+    return aLabel.localeCompare(bLabel);
+  }
+  return 0;
 }
 
 export function scenarioKey(s: Pick<Scenario, 'id' | 'mode'>): string {
@@ -156,12 +176,15 @@ export function formatDelta(
   value: number,
   baseline: number | undefined,
   lowerIsBetter: boolean,
+  baselineLabel?: string,
 ): DeltaBadge | null {
-  if (baseline === undefined || !Number.isFinite(baseline) || baseline === 0) return null;
+  if (!baselineLabel || baseline === undefined || !Number.isFinite(baseline) || baseline === 0) {
+    return null;
+  }
   const pct = ((value - baseline) / Math.abs(baseline)) * 100;
   const sign = pct > 0 ? '+' : '';
   const abs = Math.abs(pct);
-  const label = `${sign}${abs >= 10 ? pct.toFixed(1) : pct.toFixed(1)}% vs ${BASELINE_FRAMEWORK}`;
+  const label = `${sign}${pct.toFixed(1)}% vs ${baselineLabel}`;
   if (abs < 1.5) return { label, tone: 'neutral' };
   const isBetter = lowerIsBetter ? pct < 0 : pct > 0;
   return { label, tone: isBetter ? 'better' : 'worse' };

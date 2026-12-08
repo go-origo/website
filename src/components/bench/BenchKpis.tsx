@@ -52,19 +52,30 @@ export function BenchKpis({ scenario, baseline, startup }: BenchKpisProps) {
         scenario.throughput.rps.median,
         baseline?.throughput.rps.median,
         false,
+        baseline?.framework,
       ),
     },
     {
       label: 'p99 Latency',
       value: formatLatencyMs(scenario.latencyMs.p99),
       sub: `p50 ${formatLatencyMs(scenario.latencyMs.p50)} · p99.9 ${formatLatencyMs(scenario.latencyMs.p999)}`,
-      delta: formatDelta(scenario.latencyMs.p99, baseline?.latencyMs.p99, true),
+      delta: formatDelta(
+        scenario.latencyMs.p99,
+        baseline?.latencyMs.p99,
+        true,
+        baseline?.framework,
+      ),
     },
     {
       label: 'CPU / Request',
       value: formatUs(scenario.cpu.usPerReq),
       sub: `${scenario.cpu.coresAvg.toFixed(2)} cores avg · max ${scenario.cpu.coresMax.toFixed(2)}`,
-      delta: formatDelta(scenario.cpu.usPerReq, baseline?.cpu.usPerReq, true),
+      delta: formatDelta(
+        scenario.cpu.usPerReq,
+        baseline?.cpu.usPerReq,
+        true,
+        baseline?.framework,
+      ),
     },
     {
       label: 'Heap / Request',
@@ -74,6 +85,7 @@ export function BenchKpis({ scenario, baseline, startup }: BenchKpisProps) {
         scenario.memory.bytesPerReq,
         baseline?.memory.bytesPerReq,
         true,
+        baseline?.framework,
       ),
     },
     {
@@ -84,6 +96,7 @@ export function BenchKpis({ scenario, baseline, startup }: BenchKpisProps) {
         scenario.memory.allocsPerReq,
         baseline?.memory.allocsPerReq,
         true,
+        baseline?.framework,
       ),
     },
     {

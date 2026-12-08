@@ -14,6 +14,6 @@ Origo compiles input binding, validation trees, middleware pipelines, and OpenAP
 - **Compiled server over loopback TCP**: Every workload runs against a standalone server binary rather than in-memory handler mocks.
 - **Repeated medians**: Each scenario warms up first, runs multiple iterations, and reports the median throughput and latency.
 - **Steady-load & peak throughput**: Fixed-rate open-loop runs capture tail latency without coordinated omission alongside saturated closed-loop peak throughput runs.
-- **Same `net/http` foundation**: Comparisons against `net/http`, `chi`, `gin`, `echo`, and `huma` share identical contracts, payloads, and hardware isolation.
+- **Same `net/http` foundation**: Comparisons against `chi`, `gin`, `echo`, `huma`, and `rivaas` share identical contracts, payloads, and hardware isolation.
 
 Want to reproduce these measurements on your own hardware? See the [benchmark harness guide](https://github.com/go-origo/origo/blob/main/bench/README.md) in the GitHub repository.
