@@ -84,12 +84,17 @@ type SessionInput struct {
 
 Handshake values remain bound for the lifetime of the connection.
 
+## Configure a public endpoint
+
+Only loopback hosts are allowed by default. Set `ws.Config.AllowedHosts` to the exact HTTP host the server receives, including the port if present. The host check also applies to clients that omit `Origin`. Use `AllowedOrigins` when the browser app runs on a separate origin.
+
 ## Enable subprotocols & compression
 
 ```go
 ws.New(ws.Config{
 	Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
 	Compression:    true,                           // negotiate permessage-deflate
+	AllowedHosts:   []string{"api.example.com"},
 	AllowedOrigins: []string{"https://app.example.com"},
 })
 ```

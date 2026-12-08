@@ -49,7 +49,8 @@ app := core.New(core.App{},
 | `In`, `Out` | `os.Stdin`, `os.Stdout` | Streams for stdio transport (`<app> mcp`) |
 | `Path` | `""` | Mount Streamable HTTP on `web` (e.g. `"/mcp"`) |
 | `Name`, `Version` | `"origo"`, `"0.4.0"` | `serverInfo` reported during initialization |
-| `AllowedOrigins` | `nil` | Extra allowed origins besides localhost |
+| `AllowedHosts` | `nil` | Extra allowed HTTP hosts beyond loopback. Include the port if present in the request. |
+| `AllowedOrigins` | `nil` | Additional trusted browser origins. The request host must also be allowed. |
 | `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
 | `SessionTTL` | `30m` | Sliding expiration for Streamable HTTP sessions |
 | `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
@@ -59,7 +60,8 @@ app := core.New(core.App{},
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Path` | `"/ws"` | Route on `web` (`"-"` disables auto-mounting) |
-| `AllowedOrigins` | `nil` | Extra allowed origins besides localhost |
+| `AllowedHosts` | `nil` | Extra allowed HTTP hosts beyond loopback. Include the port if present in the request. |
+| `AllowedOrigins` | `nil` | Additional trusted browser origins. The request host must also be allowed. |
 | `MaxMessageBytes` | `1 MiB` | Largest message across fragments, after decompression |
 | `MaxInFlight` | `16` | Max concurrent calls per connection |
 | `IdleTimeout` | `60s` | Close silent connections (server pings every half interval) |

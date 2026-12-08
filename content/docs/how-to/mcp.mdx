@@ -95,7 +95,9 @@ mcp.New(mcp.Config{
 ## Standalone HTTP handler & sessions
 
 - Use `mcp.Handler(app)` to mount Streamable HTTP on your own router without `web`.
-- Streamable HTTP validates `Origin` against localhost plus `Config.AllowedOrigins` and manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
+- Streamable HTTP manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
 - Set `RequireInitialize: true` to reject tool/resource calls before the client completes the `initialize` handshake.
+
+For a non-loopback deployment, set `mcp.Config.AllowedHosts` to the exact HTTP host and port the server receives, such as `[]string{"api.example.com:8443"}`. The host check also applies to clients that omit `Origin`. Use `AllowedOrigins` for additional trusted browser origins.
 
 See [mcp.Config](/docs/reference/configuration#mcp-mcpconfig) for every option.
