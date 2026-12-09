@@ -116,24 +116,30 @@ samp {
     background-size: 36px 36px;
 }
 
-.origo-hero-veil {
-    background: linear-gradient(
-        90deg,
-        var(--color-fd-background) 0%,
-        color-mix(in srgb, var(--color-fd-background) 94%, transparent) 46%,
-        color-mix(in srgb, var(--color-fd-background) 42%, transparent) 66%,
-        transparent 88%
-    );
+.origo-rings {
+    z-index: -1;
+    mask-image: radial-gradient(closest-side, #000 62%, transparent 100%);
 }
 
-@media (max-width: 1023px) {
-    .origo-hero-veil {
-        background: linear-gradient(
-            180deg,
-            color-mix(in srgb, var(--color-fd-background) 88%, transparent) 0%,
-            color-mix(in srgb, var(--color-fd-background) 72%, transparent) 55%,
-            color-mix(in srgb, var(--color-fd-background) 82%, transparent) 100%
-        );
+.origo-spin {
+    transform-origin: 0 0;
+    animation: origo-spin 240s linear infinite;
+}
+
+.origo-spin-reverse {
+    animation-direction: reverse;
+    animation-duration: 360s;
+}
+
+@keyframes origo-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .origo-spin {
+        animation: none;
     }
 }
 
@@ -270,4 +276,10 @@ table.bench-table {
 
 .bench-table tbody tr:nth-child(even) {
     background: transparent;
+}
+
+/* Home nav with transparentMode "top": fully clear (no blur, no rule) until it gains its scrolled background. */
+#nd-nav > :not([class*='bg-fd-background']) {
+    backdrop-filter: none;
+    border-color: transparent;
 }

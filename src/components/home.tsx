@@ -7,9 +7,12 @@ import { baseOptions } from '@/lib/layout.shared';
  * The React island of pages in the home layout, the content is passed as children.
  */
 export function Home({ children, ...props }: ProviderProps) {
+  const options = baseOptions();
   return (
     <Provider {...props}>
-      <HomeLayout {...baseOptions()}>{children}</HomeLayout>
+      <HomeLayout {...options} nav={{ ...options.nav, transparentMode: 'top' }}>
+        {children}
+      </HomeLayout>
     </Provider>
   );
 }
