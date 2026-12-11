@@ -1,6 +1,7 @@
 {
   "title": "How-to guides",
   "pages": [
+    "app-structure",
     "inputs-and-validation",
     "typed-errors",
     "middleware-and-di",

@@ -19,10 +19,9 @@ func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
 	return Todo{ID: in.ID, Title: "Buy milk"}, nil
 }
 
-app := core.New(core.App{}, web.New(web.Config{
-	Addr:  ":8080",
-	Title: "Todos",
-}))
+app := origo.New(core.App{}, origo.Config{
+	HTTP: &web.Config{Addr: ":8080", Title: "Todos"},
+})
 app.HTTP("GET /todos/{id}").Command(Read)
 ```
 

@@ -234,6 +234,6 @@ type App struct {
 	Auth[App]
 }
 
-app := core.New(App{}, web.New(web.Config{}))
+app := origo.New(App{}, origo.Config{HTTP: &web.Config{}})
 app.Public().HTTP("GET /health").Command(health)
 ```

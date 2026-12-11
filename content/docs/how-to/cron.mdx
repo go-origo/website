@@ -6,16 +6,16 @@ description: Run commands on cron schedules or fixed intervals alongside your HT
 ## Attach the cron channel
 
 ```go
-app := core.New(core.App{},
-	web.New(web.Config{Addr: ":8080"}),
-	cron.New(cron.Config{
+app := origo.New(core.App{}, origo.Config{
+	HTTP: &web.Config{Addr: ":8080"},
+	Cron: &cron.Config{
 		Location: time.UTC,
 		Overlap:  false, // skip ticks while the previous run is still active
 		OnError: func(cmd *core.Info, err error) {
 			slog.Error("scheduled job failed", "command", cmd.String(), "err", err)
 		},
-	}),
-)
+	},
+})
 ```
 
 When `web`, `grpc`, and `cron` are attached together, `app.Run()` runs them concurrently and drains in-flight jobs on shutdown.

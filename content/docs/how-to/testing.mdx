@@ -52,15 +52,14 @@ func TestCreateTodoHTTP(t *testing.T) {
 
 ## Test CLI commands with in-memory streams
 
-Pass `bytes.Buffer` streams to `cli.Config` and call `app.Exec(ctx, args...)`.
+Pass `bytes.Buffer` streams in `cli.Config` and call `app.Exec(ctx, args...)`.
 
 ```go
 func TestGreetCLI(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	app := core.New(core.App{}, cli.New(cli.Config{
-		Out: &stdout,
-		Err: &stderr,
-	}))
+	app := origo.New(core.App{}, origo.Config{
+		CLI: &cli.Config{Out: &stdout, Err: &stderr},
+	})
 	app.CLI("greet").Command(Greet)
 
 	if err := app.Exec(t.Context(), "greet", "--name", "Ada"); err != nil {

@@ -12,10 +12,10 @@ description: Multiplex typed commands over a single RFC 6455 WebSocket connectio
 Attach `ws.New(...)` alongside `web` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
 
 ```go
-app := core.New(core.App{},
-	web.New(web.Config{Addr: ":8080"}),
-	ws.New(ws.Config{}),
-)
+app := origo.New(core.App{}, origo.Config{
+	HTTP: &web.Config{Addr: ":8080"},
+	WS:   &ws.Config{},
+})
 
 todos := app.WS("todo").Branch()
 todos.WS("create").Command(createTodo) // method "todo.create"

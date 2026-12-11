@@ -7,7 +7,7 @@ An extension is a struct that embeds `core.Ext[S]`. It can add chain methods suc
 
 ## What type does `app` have?
 
-`core.New` returns a pointer to your own struct:
+`origo.New` (and `core.New` underneath it) returns a pointer to your own struct:
 
 ```go
 type App struct {
@@ -15,7 +15,7 @@ type App struct {
 	Auth[App]
 }
 
-app := core.New(App{}, web.New(web.Config{})) // app is *App
+app := origo.New(App{}, origo.Config{HTTP: &web.Config{}}) // app is *App
 ```
 
 `S` is your app type, so the chain methods of `core.Core[S]` (`HTTP`, `CLI`, `With`, `Before`, ...) return `*S`, which here is `*App`. Extension methods and core methods can therefore follow each other in one chain:
@@ -65,7 +65,7 @@ func (a *Auth[S]) Setup(app *core.App) error {
 ```
 
 ```go
-app := core.New(App{Auth: auth.New[App](auth.Config{Secret: secret})}, channels...)
+app := origo.New(App{Auth: auth.New[App](auth.Config{Secret: secret})}, origo.Config{HTTP: &web.Config{}})
 ```
 
 An error returned from `Setup` is reported by `Build()`.
@@ -130,16 +130,13 @@ type App struct {
 }
 
 func main() {
-	app := core.New(
-		App{Auth: auth.New[App](auth.Config{Secret: os.Getenv("SECRET")})},
-		web.New(web.Config{}),
-		cli.New(cli.Config{}),
-	)
-	app.Public().HTTP("GET /health").Command(health)
-	app.HTTP("GET /me").CLI("whoami").Command(todos.WhoAmI)
-	if err := app.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(core.ExitCode(err))
-	}
+	origo.Main(origo.Options[App]{
+		App:    App{Auth: auth.New[App](auth.Config{Secret: os.Getenv("SECRET")})},
+		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}},
+		Routes: func(app *App) {
+			app.Public().HTTP("GET /health").Command(health)
+			app.HTTP("GET /me").CLI("whoami").Command(todos.WhoAmI)
+		},
+	})
 }
 ```

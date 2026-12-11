@@ -3,14 +3,54 @@ title: Channel configuration
 description: Every channel Config struct and default value in one reference table.
 ---
 
-Pass a `Config` struct when attaching each channel. Omitted fields use the defaults below.
+Configure the whole app in one `origo.Config`. Each channel has its own pointer field: a `nil` field leaves that channel out of the app, and a non-nil one enables it. Omitted fields inside a channel config use the defaults below.
 
 ```go
-app := core.New(core.App{},
-	web.New(web.Config{Addr: ":9000", Title: "Todos", Docs: &web.DocsConfig{}}),
-	cli.New(cli.Config{Name: "todos"}),
-)
+app := origo.New(core.App{}, origo.Config{
+	App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
+	HTTP: &web.Config{Addr: ":9000", Docs: &web.DocsConfig{}},
+	CLI:  &cli.Config{},
+	// MCP, WS and Cron are nil: the app has no such channels.
+})
 ```
+
+## App (`origo.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `App` | zero `origo.AppConfig` | Settings shared by every channel (see below) |
+| `HTTP` | `nil` | `*web.Config`. Non-nil adds the HTTP channel |
+| `CLI` | `nil` | `*cli.Config`. Non-nil adds the command line channel |
+| `MCP` | `nil` | `*mcp.Config`. Non-nil adds the MCP channel |
+| `WS` | `nil` | `*ws.Config`. Non-nil adds the WebSocket channel |
+| `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
+| `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
+
+`origo.New` copies each channel config, so it never changes the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
+
+### Shared settings (`origo.AppConfig`)
+
+Each field fills the matching channel field only when that field is empty, so a value set on the channel always wins.
+
+| Field | Fills |
+| --- | --- |
+| `Name` | `web.Config.Title`, `mcp.Config.Name`, `cli.Config.Name` |
+| `Version` | `web.Config.Version`, `mcp.Config.Version` |
+| `Description` | `web.Config.Description` |
+
+### Bootstrap (`origo.Options`, `origo.Run`, `origo.Main`)
+
+| Field of `origo.Options[S]` | Purpose |
+| --- | --- |
+| `App` | Your app value with its extensions configured, such as `App{Auth: auth.New[App](cfg)}`. The zero value works when no extension needs configuration |
+| `Config` | The `origo.Config` above |
+| `Routes` | `func(*S)` that registers the commands. It may be `nil` |
+
+`origo.Run(opts)` creates the app, calls `Routes`, and runs it with the program arguments. `origo.Main(opts)` does the same, prints any error to stderr, and exits with `core.ExitCode(err)`. See [Organize an app](/docs/how-to/app-structure) for a full layout.
+
+<Callout type="info">
+  <code>core.New(app, channels...)</code> is still available as the low-level form underneath <code>origo.New</code>, for example to pass a channel you built yourself.
+</Callout>
 
 ## HTTP (`web.Config`)
 

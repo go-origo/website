@@ -11,7 +11,7 @@ type CreateTodo struct {
 	Tags  []string `json:"tags,omitempty"`
 }
 
-app := core.New(core.App{}, cli.New(cli.Config{Name: "todos"}))
+app := origo.New(core.App{}, origo.Config{CLI: &cli.Config{Name: "todos"}})
 app.CLI("todo create").
 	Doc(core.Doc{Summary: "Create a todo"}).
 	Command(createTodo)

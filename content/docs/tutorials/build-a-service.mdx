@@ -143,10 +143,11 @@ func logRequest(ctx context.Context, _ core.NoInput, next core.Next) core.NoErro
 }
 
 func newApp(store *Store) (*core.App, *core.Command[CreateTodo, Todo]) {
-	app := core.New(core.App{},
-		web.New(web.Config{Addr: ":8080", Title: "Todos", Docs: &web.DocsConfig{}}),
-		cli.New(cli.Config{Name: "todos"}),
-	)
+	app := origo.New(core.App{}, origo.Config{
+		App:  origo.AppConfig{Name: "Todos"},
+		HTTP: &web.Config{Addr: ":8080", Docs: &web.DocsConfig{}},
+		CLI:  &cli.Config{},
+	})
 
 	app.Resolver("user", resolveUser)
 

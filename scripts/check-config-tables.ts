@@ -11,6 +11,7 @@ const page = "content/docs/reference/configuration.mdx";
 
 // Go source file that declares each package's Config struct.
 const sources: Record<string, string> = {
+  origo: "origo.go",
   web: "web/web.go",
   cli: "cli/cli.go",
   mcp: "mcp/mcp.go",
@@ -47,7 +48,8 @@ function docTables(): Map<string, Set<string>> {
       tables.set(pkg, new Set());
       continue;
     }
-    if (line.startsWith("## ")) pkg = undefined;
+    // Any other heading, including ### subsections, ends the table.
+    if (/^#{2,}\s/.test(line)) pkg = undefined;
     if (!pkg || !line.startsWith("|")) continue;
     const first = line.split("|")[1] ?? "";
     for (const m of first.matchAll(/`([A-Z]\w*)`/g)) if (m[1]) tables.get(pkg)!.add(m[1]);
