@@ -108,6 +108,39 @@ To disable the public `/openapi.json` route while keeping `web.Spec(app)` workin
   Never call <code>web.Spec(app)</code>, <code>web.Handler(app)</code>, or <code>app.Build()</code> inside an <code>OnBuild</code> or <code>OnOpenAPI</code> hook — use the argument passed to the hook instead.
 </Callout>
 
+## Override limits and timeouts per command
+
+An upload or an export often needs different limits from the rest of the API. With `web.HTTPOptions[App]` embedded in your `App`, set them on the chain:
+
+```go
+type App struct {
+	core.Core[App]
+	web.HTTPOptions[App]
+}
+
+app.HTTP("POST /imports").
+	MaxBody(50 << 20).                 // instead of Config.MaxBodyBytes
+	HTTPReadTimeout(5 * time.Minute).  // slow uploads
+	Command(importTodos)
+
+app.HTTP("GET /todos/export").
+	HTTPWriteTimeout(30 * time.Second). // bound a long download
+	Command(exportCSV)
+```
+
+The timeouts are applied with `http.ResponseController` once the route matches, so header parsing stays under the server's timeouts. If a `Config.Middleware` wraps the `ResponseWriter` without an `Unwrap` method, the controller cannot reach the connection and the server's timeouts stay in force. All methods and their `Set` keys are in the [configuration reference](/docs/reference/configuration#per-command-overrides).
+
+## Hide a command from OpenAPI
+
+`Undocumented()` keeps a route working but leaves it out of the OpenAPI document, along with any schema only it uses. On a branch it hides every command in it:
+
+```go
+internal := app.HTTP("/internal").Undocumented().Branch()
+internal.HTTP("GET /stats").Command(stats)
+```
+
+Hidden routes are not part of the public contract, so a generated client never calls them. They still run authentication, validation and middleware like any other command.
+
 ## Mount a raw `http.Handler`
 
 Close an `.HTTP(...)` chain with `.Handler(h)` for health checks, static files, or streaming endpoints. Attached HTTP middleware still runs, and the route is omitted from OpenAPI.
@@ -120,7 +153,7 @@ health := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 app.HTTP("GET /healthz").Handler(health)
 ```
 
-Because `web` does not read the body for raw handlers, cap `r.Body` yourself with `http.MaxBytesReader` if your handler reads it.
+Because `web` does not read the body for raw handlers, `Config.MaxBodyBytes` does not apply to them. Set `MaxBody(n)` on the chain to have `web` wrap `r.Body` with `http.MaxBytesReader`, or cap it yourself.
 
 ## Mount inside an existing router
 

@@ -38,12 +38,35 @@ A single command can still bind `.HTTP(...)`, `.CLI(...)`, and `.Cron(...)` toge
 | Expression | Runs |
 | --- | --- |
 | `@every 15m` | Every 15 minutes by elapsed duration |
-| `0 9 * * 1-5` | Weekdays at 09:00 in `Config.Location` |
+| `0 9 * * 1-5` | Weekdays at 09:00 in `Config.Location`, or the job's `CronLocation` |
 | `*/15 * * * *` | At minutes 00, 15, 30, and 45 |
-| `@hourly`, `@daily`, `@midnight` | Top of the hour or midnight in `Config.Location` |
+| `@hourly`, `@daily`, `@midnight` | Top of the hour or midnight in `Config.Location`, or the job's `CronLocation` |
 | `@weekly`, `@monthly`, `@yearly` | Start of the week, month, or year |
 
 Five-field expressions follow `minute hour day-of-month month day-of-week` (`0` or `7` for Sunday).
+
+## Override timezone and overlap per job
+
+`Config.Location` and `Config.Overlap` apply to every job. With `cron.CronOptions[App]` embedded in your `App`, one job or a branch of jobs can differ:
+
+```go
+type App struct {
+	core.Core[App]
+	cron.CronOptions[App]
+}
+
+rome, err := time.LoadLocation("Europe/Rome")
+if err != nil {
+	return err
+}
+
+app.Cron("0 9 * * *").CronLocation(rome).Command(sendDigest) // 09:00 in Rome, others stay in UTC
+app.Cron("@every 1m").Overlap(true).Command(pollQueue)       // runs may overlap
+```
+
+`CronLocation` changes calendar schedules (five-field expressions and `@daily`, `@weekly`, ...), not `@every` intervals. `Overlap` works in both directions, so `Overlap(false)` keeps one job exclusive under `Config{Overlap: true}`. It also decides when `cron.Trigger` returns `cron.ErrJobRunning`. A `nil` location fails at `Build()`.
+
+Apps built on `core.App` use `Set(cron.Location, rome)` and `Set(cron.Overlap, true)` instead.
 
 ## Trigger a job on demand
 
@@ -52,7 +75,7 @@ Call `cron.Trigger` in tests or admin tools to run a scheduled job immediately t
 ```go
 switch err := cron.Trigger(ctx, app, jobInfo); {
 case errors.Is(err, cron.ErrJobRunning):
-	// Overlap is false and a run is already active
+	// overlap is off for this job and a run is already active
 case err != nil:
 	return err
 }

@@ -51,6 +51,19 @@ grpcurl -plaintext -d '{"id":"42"}' 127.0.0.1:9090 todo.v1.Todos/Get
 
 By default, unknown protobuf fields fail with `InvalidArgument` (matching HTTP and MCP strict decoding). Set `AllowUnknownFields: true` if you need older servers to ignore fields added by newer clients.
 
+To relax or tighten one method instead of the whole server, embed `grpc.GRPCOptions[App]` in your `App`:
+
+```go
+type App struct {
+	core.Core[App]
+	grpc.GRPCOptions[App]
+}
+
+todos.GRPC("Sync").AllowUnknownFields(true).Command(Sync) // the other methods stay strict
+```
+
+On a branch it applies to every method in it. Apps built on `core.App` use `Set(grpc.AllowUnknownFields, true)` instead.
+
 ## Read and write gRPC metadata
 
 ```go
