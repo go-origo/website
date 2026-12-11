@@ -2,6 +2,7 @@
   "title": "Explanation",
   "pages": [
     "architecture",
-    "execution-pipeline"
+    "execution-pipeline",
+    "extensions"
   ]
 }
