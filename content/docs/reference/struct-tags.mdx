@@ -1,6 +1,6 @@
 ---
 title: Struct tags & validation rules
-description: Lookup reference for input/output tags, channel address joining, and all 41 built-in validation rules.
+description: Lookup reference for input/output tags, channel address joining, and all 50 built-in validation rules.
 ---
 
 ## Input struct tags
@@ -40,7 +40,7 @@ Mixing tagged and untagged fields on an output struct fails `Build()`.
 | `.GRPC` | `"todo.v1.Todos"` | `"Create"` | `todo.v1.Todos/Create` |
 | `.Cron` | *(not allowed)* | `"@every 1h"` | `@every 1h` |
 
-## Built-in validation rules (41)
+## Built-in validation rules (50)
 
 All rules compile at `Build()` and traverse nested structs, pointers, slices, and arrays.
 
@@ -48,7 +48,10 @@ All rules compile at `Build()` and traverse nested structs, pointers, slices, an
 | --- | --- | --- |
 | **Presence** | `required`, `omitempty` | `required` rejects zero values; `omitempty` skips remaining rules when zero |
 | **Bounds & length** | `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte` | Numbers, UTF-8 string rune counts, slice/array lengths, and `time.Duration` literals (`min=1s`, `lte=5m`) |
-| **Strings & enums** | `oneof`, `startswith`, `endswith`, `contains`, `excludes`, `alpha`, `alphanum`, `numeric`, `ascii`, `lowercase`, `uppercase`, `regexp` | `oneof` emits JSON Schema `enum`; `regexp` emits `pattern` |
-| **Formats** | `email`, `url`, `uuid`, `ip`, `ipv4`, `ipv6`, `cidr`, `hostname`, `fqdn`, `datetime`, `e164`, `semver`, `hexcolor` | Standard formats emit JSON Schema `format` (`datetime=RFC3339` emits `date-time`) |
+| **Multiples** | `multipleof` | Integers, floats, and `time.Duration` (`multipleof=0.01`, `multipleof=15m`). The argument must be positive. Emits `multipleOf` for numbers; floats are compared with a tolerance so `0.3` is a multiple of `0.1` |
+| **Strings & enums** | `oneof`, `startswith`, `endswith`, `contains`, `excludes`, `alpha`, `alphanum`, `numeric`, `digits`, `ascii`, `lowercase`, `uppercase`, `regexp` | `oneof` emits JSON Schema `enum`; `regexp` emits `pattern`. `digits=N` accepts exactly N ASCII digits on a string, such as a PIN, and emits `pattern` unless `regexp` sets one |
+| **Formats** | `email`, `url`, `uuid`, `ulid`, `ip`, `ipv4`, `ipv6`, `cidr`, `mac`, `hostname`, `fqdn`, `datetime`, `timezone`, `e164`, `semver`, `hexcolor` | Standard formats emit JSON Schema `format` (`datetime=RFC3339` emits `date-time`); `ulid` emits `pattern`. `timezone` accepts IANA names (`Europe/Rome`) but not `Local`, and depends on the host's zoneinfo unless the app imports `time/tzdata` |
+| **Encodings** | `base64`, `json` | `base64` is canonical padded standard base64 and emits `contentEncoding: base64`; `json` is valid I-JSON (no duplicate keys) and emits `contentMediaType: application/json` |
+| **Dates** | `before`, `after` | On `time.Time`: `now`, `now+24h`, `now-1h`, an RFC 3339 time, or a `2006-01-02` date. `before=now` reads *must be in the past*. Documented in the schema `description`, since JSON Schema has no keyword for date bounds |
 | **Collections** | `unique` | Enforces unique slice/array elements and emits `uniqueItems: true` |
 | **Cross-field** | `eqfield`, `nefield`, `gtfield`, `gtefield`, `ltfield`, `ltefield` | Compares sibling fields by Go field name |
