@@ -41,6 +41,41 @@ app.MCP("todo_create").
 
 Tools returning an object automatically advertise `outputSchema` in `tools/list` and include parsed JSON in `structuredContent` on every call.
 
+## Annotate tools
+
+MCP clients read tool annotations to decide, for example, whether to ask the user before a call. With `mcp.MCPOptions[App]` embedded in your `App`, set them on the chain:
+
+```go
+type App struct {
+	core.Core[App]
+	mcp.MCPOptions[App]
+}
+
+app.MCP("todo_list").
+	ToolAnnotations(mcp.ToolAnnotations{Title: "List todos", ReadOnlyHint: new(true)}).
+	Command(listTodos)
+
+app.MCP("todo_update").
+	ToolAnnotations(mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: new(true)}).
+	Command(updateTodo)
+```
+
+| Field | Spec default when unset |
+| --- | --- |
+| `Title` | none |
+| `ReadOnlyHint` | `false` |
+| `DestructiveHint` | `true` (only meaningful when not read-only) |
+| `IdempotentHint` | `false` |
+| `OpenWorldHint` | `true` |
+
+The hints are `*bool` because some spec defaults are `true`: a `nil` hint is left out of `tools/list` and the client applies the default, while `new(false)` states it explicitly. An empty `ToolAnnotations{}`, or a tool both read-only and destructive, fails at `Build()`. On a branch, the value applies to every tool in it, and a tool's own value replaces it whole.
+
+<Callout type="warn">
+  Annotations are hints for clients, not a security boundary. A tool marked read-only still needs its own authorization.
+</Callout>
+
+Apps built on `core.App` use `Set(mcp.Annotations, mcp.ToolAnnotations{...})` instead.
+
 ## Add authentication headers
 
 Tag auth inputs with `mcp:"header=..."` to read HTTP headers on Streamable HTTP. On stdio, header-tagged inputs are not exposed as tool arguments so callers cannot spoof them.

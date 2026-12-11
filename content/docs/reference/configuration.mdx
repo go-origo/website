@@ -19,10 +19,10 @@ app := core.New(core.App{},
 | `Addr` | `"127.0.0.1:8080"` | Listen address (loopback by default; use `":8080"` to listen on all interfaces) |
 | `Title`, `Version` | `"API"`, `"0.0.0"` | OpenAPI `info` block and startup banner title |
 | `Description` | `""` | OpenAPI `info.description` |
-| `MaxBodyBytes` | `1 MiB` | JSON command body limit (raw handlers must cap `r.Body` themselves) |
+| `MaxBodyBytes` | `1 MiB` | JSON command body limit. Raw handlers read the body without limit unless the command sets `MaxBody`. Override per command with [`MaxBody`](#per-command-overrides) |
 | `ReadHeaderTimeout` | `5s` | `http.Server` header read timeout |
-| `ReadTimeout` | `30s` | `http.Server` read timeout (`web.NoTimeout` disables it) |
-| `WriteTimeout` | `0` (no limit) | `http.Server` write timeout. No limit by default so streams and WebSockets stay open |
+| `ReadTimeout` | `30s` | `http.Server` read timeout (`web.NoTimeout` disables it). Override per command with [`HTTPReadTimeout`](#per-command-overrides) |
+| `WriteTimeout` | `0` (no limit) | `http.Server` write timeout. No limit by default so streams and WebSockets stay open. Override per command with [`HTTPWriteTimeout`](#per-command-overrides) |
 | `IdleTimeout` | `60s` | `http.Server` idle keep-alive timeout (`web.NoTimeout` disables it) |
 | `MaxHeaderBytes` | `0` (net/http's 1 MiB) | `http.Server` request header size limit |
 | `ShutdownTimeout` | `10s` | Drain window before in-flight contexts are cancelled |
@@ -78,7 +78,7 @@ app := core.New(core.App{},
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Addr` | `"127.0.0.1:9090"` | TCP listen address (loopback by default) |
-| `AllowUnknownFields` | `false` | Ignore unknown protobuf fields instead of returning `InvalidArgument` |
+| `AllowUnknownFields` | `false` | Ignore unknown protobuf fields instead of returning `InvalidArgument`. Override per method with [`AllowUnknownFields`](#per-command-overrides) |
 | `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
 | `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
 | `MaxConcurrentStreams` | `250` | Maximum concurrent streams (RPCs) per connection |
@@ -92,6 +92,61 @@ app := core.New(core.App{},
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Location` | `time.UTC` | Timezone for 5-field cron expressions |
-| `Overlap` | `false` | Allow overlapping runs (`false` skips busy ticks and makes `cron.Trigger` return `cron.ErrJobRunning`) |
+| `Location` | `time.UTC` | Timezone for 5-field cron expressions. Override per job with [`CronLocation`](#per-command-overrides) |
+| `Overlap` | `false` | Allow overlapping runs (`false` skips busy ticks and makes `cron.Trigger` return `cron.ErrJobRunning`). Override per job with [`Overlap`](#per-command-overrides) |
 | `OnError` | `slog.ErrorContext` | Handler called when a scheduled job fails |
+
+## Per-command overrides
+
+Some defaults can be changed for one command, or for every command in a branch. Embed the channel's options extension next to `core.Core` to get them as chain methods:
+
+```go
+type App struct {
+	core.Core[App]
+	web.HTTPOptions[App]
+	mcp.MCPOptions[App]
+	cron.CronOptions[App]
+	grpc.GRPCOptions[App] // from the grpc module
+}
+
+app := core.New(App{}, web.New(web.Config{}), mcp.New(mcp.Config{}), cron.New(cron.Config{}))
+
+app.HTTP("POST /imports").MaxBody(50 << 20).HTTPReadTimeout(5 * time.Minute).Command(importTodos)
+app.Cron("0 9 * * *").CronLocation(rome).Command(sendDigest)
+
+internal := app.HTTP("/internal").Undocumented().Branch() // applies to every command in the branch
+```
+
+| Extension | Method | Overrides | Accepts |
+| --- | --- | --- | --- |
+| `web.HTTPOptions` | `MaxBody(bytes int64)` | `web.Config.MaxBodyBytes` | positive byte count; also caps the body of a raw `Handler` |
+| `web.HTTPOptions` | `HTTPReadTimeout(d time.Duration)` | `web.Config.ReadTimeout` | positive duration or `web.NoTimeout` |
+| `web.HTTPOptions` | `HTTPWriteTimeout(d time.Duration)` | `web.Config.WriteTimeout` | positive duration or `web.NoTimeout` |
+| `web.HTTPOptions` | `Undocumented()` | | leaves the command out of OpenAPI |
+| `mcp.MCPOptions` | `ToolAnnotations(a mcp.ToolAnnotations)` | | MCP tool hints in `tools/list` |
+| `cron.CronOptions` | `CronLocation(loc *time.Location)` | `cron.Config.Location` | non-nil location |
+| `cron.CronOptions` | `Overlap(allow bool)` | `cron.Config.Overlap` | `true` or `false` |
+| `grpc.GRPCOptions` | `AllowUnknownFields(allow bool)` | `grpc.Config.AllowUnknownFields` | `true` or `false` |
+
+- A value on a branch applies to every command in it. A value on the command wins over the branch.
+- Types are checked by the compiler. Values such as `MaxBody(0)` or `CronLocation(nil)` fail at `Build()`, with the `file:line` of the call.
+- The method names carry a prefix where a bare name would be too generic (`HTTPReadTimeout`, `CronLocation`). Extension methods share one namespace on `App`, and two methods with the same name make the call ambiguous (see [method name collisions](/docs/explanation/extensions#method-name-collisions-between-extensions)).
+
+### Without an App type
+
+Apps built on `core.App` cannot embed extensions. They set the same values with `Set` and the exported keys, and the type is then checked at `Build()` instead of at compile time:
+
+```go
+app := core.New(core.App{}, web.New(web.Config{}))
+app.HTTP("POST /imports").Set(web.MaxBody, 50<<20).Set(web.ReadTimeout, 5*time.Minute).Command(importTodos)
+```
+
+| Key | Value type |
+| --- | --- |
+| `web.MaxBody` | `int64` (an untyped constant such as `50<<20` works) |
+| `web.ReadTimeout`, `web.WriteTimeout` | `time.Duration` (a bare `30` is rejected, it would mean 30ns) |
+| `web.Undocumented` | `bool` |
+| `mcp.Annotations` | `mcp.ToolAnnotations` |
+| `cron.Location` | `*time.Location` |
+| `cron.Overlap` | `bool` |
+| `grpc.AllowUnknownFields` | `bool` |
