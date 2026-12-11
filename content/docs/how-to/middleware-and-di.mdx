@@ -93,6 +93,12 @@ app.CLI("version").Command(Version)
 For per-call values (like the authenticated user), register a resolver function. Each resolver runs at most once per call and can declare its own input tags and errors:
 
 ```go
+type User struct{ ID, Name string }
+
+type Unauthorized struct {
+	core.Unauthenticated[Unauthorized]
+}
+
 type TokenInput struct {
 	Token string `http:"header=Authorization" cli:"flag=token"`
 }
@@ -107,6 +113,49 @@ func resolveUser(ctx context.Context, in TokenInput) (User, core.Err[Unauthorize
 
 app.Resolver("auth", resolveUser)
 ```
+
+### Consume the resolved value
+
+A command asks for the value with a field tagged `ext:"auth"` of the resolver's output type. A middleware or `Before` hook asks for it the same way. The resolver runs once per call, even when both the middleware and the command read the value.
+
+```go
+type WhoAmIInput struct {
+	User User `ext:"auth"`
+}
+
+func WhoAmI(_ context.Context, in WhoAmIInput) (string, core.NoErrors) {
+	return "hello " + in.User.Name, nil
+}
+
+type AuditInput struct {
+	User User `ext:"auth"`
+}
+
+func audit(ctx context.Context, in AuditInput, next core.Next) core.NoErrors {
+	slog.InfoContext(ctx, "call", "user", in.User.ID)
+	return next(ctx)
+}
+
+app.Resolver("auth", resolveUser)
+app.HTTP("GET /me").CLI("whoami").With(audit).Command(WhoAmI)
+```
+
+`GET /me` with a valid `Authorization` header greets the user returned by `lookupToken`. Without one, `resolveUser` returns `Unauthorized`, so neither `audit` nor `WhoAmI` runs and the client gets a `401`. The resolver's declared errors become part of every command that uses it, so `WhoAmI` can keep `core.NoErrors`.
+
+The client cannot set the `User` field: values provided by a resolver may not appear as client fields anywhere in an input tree (see [Execution pipeline](/docs/explanation/execution-pipeline)).
+
+### Naming & collisions
+
+A value is identified by its **name and Go type** together, not by the name alone.
+
+- **Same name and type registered twice** (with `Resolver` or `Decorate`, for example by two libraries): `Build()` fails with `only one can give ext:"auth" of type User: already registered at file:line`.
+- **Same name, different type** is allowed: `ext:"db"` can be a `*sql.DB` in one command and a `*pgxpool.Pool` in another.
+- **No provider**: a field whose name and type match no resolver or decorator fails at `Build()` with `no resolver gives ext:"auth" of type User`.
+- **Resolvers and decorators are app-wide.** Calling `Resolver` or `Decorate` on a branch does not limit them to that branch: every command in the app can use them.
+
+<Callout type="info">
+  If you write a library that registers resolvers, prefix the names with the package name (<code>"mylib.db"</code>) and export them as constants (<code>const DBExt = "mylib.db"</code>). This avoids collisions with other libraries and lets users write <code>ext:"mylib.db"</code> without guessing.
+</Callout>
 
 ## Lazy-initialize expensive resources
 
