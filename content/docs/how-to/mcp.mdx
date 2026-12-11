@@ -90,38 +90,40 @@ Auth middleware and resolvers run before tool argument validation, so unauthenti
 Configure `Resources` and `Prompts` in `mcp.Config` to enable `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`:
 
 ```go
-mcp.New(mcp.Config{
-	Path: "/mcp",
-	Name: "todos",
-	Resources: []mcp.Resource{
-		{
-			URI:      "todo://guide",
-			Name:     "Usage guide",
-			MIMEType: "text/plain",
-			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
-				return []mcp.ResourceContent{
-					{URI: "todo://guide", MIMEType: "text/plain", Text: "Use todo_create to add items."},
-				}, nil
+origo.Config{
+	MCP: &mcp.Config{
+		Path: "/mcp",
+		Name: "todos",
+		Resources: []mcp.Resource{
+			{
+				URI:      "todo://guide",
+				Name:     "Usage guide",
+				MIMEType: "text/plain",
+				Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
+					return []mcp.ResourceContent{
+						{URI: "todo://guide", MIMEType: "text/plain", Text: "Use todo_create to add items."},
+					}, nil
+				},
 			},
 		},
-	},
-	Prompts: []mcp.Prompt{
-		{
-			Name:        "plan_day",
-			Description: "Summarize open todos into a daily plan",
-			Get: func(ctx context.Context, args map[string]string) (*mcp.PromptResult, error) {
-				return &mcp.PromptResult{
-					Messages: []mcp.PromptMessage{
-						{
-							Role:    "user",
-							Content: mcp.PromptContent{Type: "text", Text: "List my todos and prioritize the top three."},
+		Prompts: []mcp.Prompt{
+			{
+				Name:        "plan_day",
+				Description: "Summarize open todos into a daily plan",
+				Get: func(ctx context.Context, args map[string]string) (*mcp.PromptResult, error) {
+					return &mcp.PromptResult{
+						Messages: []mcp.PromptMessage{
+							{
+								Role:    "user",
+								Content: mcp.PromptContent{Type: "text", Text: "List my todos and prioritize the top three."},
+							},
 						},
-					},
-				}, nil
+					}, nil
+				},
 			},
 		},
 	},
-})
+}
 ```
 
 ## Standalone HTTP handler & sessions

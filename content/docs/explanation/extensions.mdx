@@ -7,7 +7,7 @@ An extension is a struct that embeds `core.Ext[S]`. It can add chain methods suc
 
 ## What type does `app` have?
 
-`origo.New` (and `core.New` underneath it) returns a pointer to your own struct:
+`origo.New` returns a pointer to your own struct:
 
 ```go
 type App struct {
@@ -71,7 +71,7 @@ app := origo.New(App{Auth: auth.New[App](auth.Config{Secret: secret})}, origo.Co
 An error returned from `Setup` is reported by `Build()`.
 
 <Callout type="warn">
-  The chain copies extensions by value. <code>core.New</code> rejects an extension that holds a <code>sync.Mutex</code>, <code>sync.WaitGroup</code>, atomic value or other non-copyable state by value (<code>contains mu (sync.Mutex) by value: keep locks and non-copyable state behind pointers</code>). Keep such state behind a pointer, for example <code>store *Store</code>.
+  The chain copies extensions by value. <code>origo.New</code> rejects an extension that holds a <code>sync.Mutex</code>, <code>sync.WaitGroup</code>, atomic value or other non-copyable state by value (<code>contains mu (sync.Mutex) by value: keep locks and non-copyable state behind pointers</code>). Keep such state behind a pointer, for example <code>store *Store</code>.
 </Callout>
 
 ## How does a reusable module register its own commands?

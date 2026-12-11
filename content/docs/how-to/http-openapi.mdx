@@ -73,26 +73,30 @@ To set headers dynamically from middleware or commands (including on error repli
 OpenAPI 3.1.0 is served automatically at `GET /openapi.json`. Turn on interactive Swagger UI at `/docs` by setting `Docs`:
 
 ```go
-web.New(web.Config{
-	Title: "Todos",
-	Docs:  &web.DocsConfig{}, // serves Swagger UI at /docs
-})
+origo.Config{
+	HTTP: &web.Config{
+		Title: "Todos",
+		Docs:  &web.DocsConfig{}, // serves Swagger UI at /docs
+	},
+}
 ```
 
 Customize the path, assets, or render your own docs UI with a custom `DocsRenderer`:
 
 ```go
-web.New(web.Config{
-	Title: "Todos",
-	Docs: &web.DocsConfig{
-		Path: "/swagger",
-		Renderer: web.SwaggerUI(web.SwaggerConfig{
-			Title:     "Todos Console",
-			BundleURL: "/assets/swagger-ui-bundle.js",
-			CSSURL:    "/assets/swagger-ui.css",
-		}),
+origo.Config{
+	HTTP: &web.Config{
+		Title: "Todos",
+		Docs: &web.DocsConfig{
+			Path: "/swagger",
+			Renderer: web.SwaggerUI(web.SwaggerConfig{
+				Title:     "Todos Console",
+				BundleURL: "/assets/swagger-ui-bundle.js",
+				CSSURL:    "/assets/swagger-ui.css",
+			}),
+		},
 	},
-})
+}
 ```
 
 To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or contract tests) without starting a server:

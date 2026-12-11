@@ -108,16 +108,18 @@ Built-in help (`--help`, `-h`, `help <group>`) renders styled boxes on interacti
 Override any colors with `ColorScheme`. The `ld` helper chooses between light and dark terminal palettes:
 
 ```go
-cli.New(cli.Config{
-	Name: "todos",
-	ColorScheme: func(ld cli.LightDarkFunc) cli.ColorScheme {
-		return cli.ColorScheme{
-			Title:   "#69D7E4",
-			Command: ld("27", "39"), // light bg, dark bg
-			Flag:    "#5FD7AF",
-		}
+origo.Config{
+	CLI: &cli.Config{
+		Name: "todos",
+		ColorScheme: func(ld cli.LightDarkFunc) cli.ColorScheme {
+			return cli.ColorScheme{
+				Title:   "#69D7E4",
+				Command: ld("27", "39"), // light bg, dark bg
+				Flag:    "#5FD7AF",
+			}
+		},
 	},
-})
+}
 ```
 
 Each `cli.Color` accepts hex (`"#69D7E4"`), ANSI 256 indices (`"39"`), or a single SGR sequence (`"\x1b[1;35m"`). Start from `cli.DefaultColorScheme(ld)` to tweak only specific fields:
