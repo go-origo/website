@@ -28,6 +28,23 @@ app.HTTP("GET /todos/{id}").Command(Read)
 
 Path parameters support standard Go patterns including wildcards (`GET /files/{rest...}`). See [web.Config](/docs/reference/configuration#http-webconfig) for timeouts, body limits, and middleware options.
 
+## Describe operations
+
+`Doc` fills the command's OpenAPI operation. `Summary` and `Description` also show up in CLI help, MCP tool descriptions, and WebSocket `$methods`:
+
+```go
+app.HTTP("GET /todos/{id}").
+	Doc(core.Doc{
+		Summary:     "Read a todo",
+		Description: "Returns one todo by ID.",
+		OperationID: "readTodo",
+		Tags:        []string{"todos"},
+	}).
+	Command(Read)
+```
+
+OpenAPI client generators use `OperationID` to name functions and `Tags` to group them, for example one file per tag. Empty or repeated tags fail at `Build()`. `Doc` describes a single command: calling it before `.Branch()` fails at `Build()`.
+
 ## Customize status codes, headers, and cookies
 
 Tag output struct fields to control HTTP status codes, headers, cookies, or raw payloads (`result:"*"`):
