@@ -151,6 +151,8 @@ todo, err := create.Call(ctx, CreateTodo{Title: "Write docs"})
 
 Embed `core.Ext[S]` to add custom chain methods to your `App`, enforce startup rules with `OnBuild`, and enrich OpenAPI with `OnOpenAPI`.
 
+For the model behind it (what type `app` has, how an extension gets configuration, how it registers its own commands, and method collisions), see [How extensions work](/docs/explanation/extensions).
+
 ```go
 type publicKey struct{}
 
