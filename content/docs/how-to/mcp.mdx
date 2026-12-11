@@ -98,6 +98,11 @@ mcp.New(mcp.Config{
 - Streamable HTTP manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
 - Set `RequireInitialize: true` to reject tool/resource calls before the client completes the `initialize` handshake.
 
-For a non-loopback deployment, set `mcp.Config.AllowedHosts` to the exact HTTP host and port the server receives, such as `[]string{"api.example.com:8443"}`. The host check also applies to clients that omit `Origin`. Use `AllowedOrigins` for additional trusted browser origins.
+Streamable HTTP checks `Host` and `Origin` with the same rules as the [WebSocket channel](/docs/how-to/websocket#configure-a-public-endpoint) and answers `403 host or origin not allowed` on failure:
+
+- The request `Host` must be loopback or match an entry in `mcp.Config.AllowedHosts` exactly, including the port when present, such as `[]string{"api.example.com:8443"}`. This applies to clients that omit `Origin` too.
+- A request without `Origin` is then accepted. A request with one `Origin` is accepted when it is same-origin with the `Host`, when both are loopback, or when the origin is listed in `AllowedOrigins`.
+
+Clients that send no `Origin` (most MCP clients) are not stopped by the origin check, so protect a public endpoint with authentication in a resolver or middleware.
 
 See [mcp.Config](/docs/reference/configuration#mcp-mcpconfig) for every option.
