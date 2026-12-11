@@ -16,20 +16,23 @@ app := core.New(core.App{},
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Addr` | `":8080"` | Listen address |
+| `Addr` | `"127.0.0.1:8080"` | Listen address (loopback by default; use `":8080"` to listen on all interfaces) |
 | `Title`, `Version` | `"API"`, `"0.0.0"` | OpenAPI `info` block and startup banner title |
 | `Description` | `""` | OpenAPI `info.description` |
 | `MaxBodyBytes` | `1 MiB` | JSON command body limit (raw handlers must cap `r.Body` themselves) |
 | `ReadHeaderTimeout` | `5s` | `http.Server` header read timeout |
-| `ReadTimeout` | `30s` | `http.Server` read timeout |
-| `IdleTimeout` | `60s` | `http.Server` idle keep-alive timeout |
+| `ReadTimeout` | `30s` | `http.Server` read timeout (`web.NoTimeout` disables it) |
+| `WriteTimeout` | `0` (no limit) | `http.Server` write timeout. No limit by default so streams and WebSockets stay open |
+| `IdleTimeout` | `60s` | `http.Server` idle keep-alive timeout (`web.NoTimeout` disables it) |
+| `MaxHeaderBytes` | `0` (net/http's 1 MiB) | `http.Server` request header size limit |
 | `ShutdownTimeout` | `10s` | Drain window before in-flight contexts are cancelled |
-| `OpenAPIPath` | `"/openapi.json"` | Route serving OpenAPI 3.1.0 (`"-"` disables the route) |
-| `DisableOpenAPI` | `false` | Disable the OpenAPI route (`web.Spec(app)` still works) |
+| `OpenAPIPath` | `"/openapi.json"` | Route serving OpenAPI 3.1.0 (`"-"` disables the route; `web.Spec(app)` still works) |
 | `Docs` | `nil` | `&web.DocsConfig{}` serves Swagger UI at `/docs` |
 | `DisableStartupMessage` | `false` | Replace the startup banner with a single `slog` line |
 | `StartupOutput` | `os.Stderr` | Writer for the startup banner |
+| `Mounts` | `nil` | `[]web.Mount{{Path, Handler}}`: plain `http.Handler`s on exact paths (`/metrics`) or subtree prefixes ending in `/` (`/assets/`), for all HTTP methods |
 | `Middleware` | `nil` | `[]func(http.Handler) http.Handler`, `[0]` outermost |
+| `CrossOrigin` | `nil` | `*http.CrossOriginProtection` that rejects cross-origin unsafe requests (CSRF) before any `Middleware` runs |
 | `OnReady` | `nil` | Callback invoked with the bound address once listening |
 
 ## Command Line (`cli.Config`)
@@ -48,7 +51,7 @@ app := core.New(core.App{},
 | --- | --- | --- |
 | `In`, `Out` | `os.Stdin`, `os.Stdout` | Streams for stdio transport (`<app> mcp`) |
 | `Path` | `""` | Mount Streamable HTTP on `web` (e.g. `"/mcp"`) |
-| `Name`, `Version` | `"origo"`, `"0.4.0"` | `serverInfo` reported during initialization |
+| `Name`, `Version` | `"origo"`, main module version | `serverInfo` reported during initialization. `Version` comes from `debug.ReadBuildInfo`, or `"0.0.0"` when unavailable or `(devel)` |
 | `AllowedHosts` | `nil` | Extra allowed HTTP hosts beyond loopback. Include the port if present in the request. |
 | `AllowedOrigins` | `nil` | Additional trusted browser origins. The request host must also be allowed. |
 | `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
@@ -74,10 +77,11 @@ app := core.New(core.App{},
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Addr` | `":9090"` | TCP listen address |
+| `Addr` | `"127.0.0.1:9090"` | TCP listen address (loopback by default) |
 | `AllowUnknownFields` | `false` | Ignore unknown protobuf fields instead of returning `InvalidArgument` |
 | `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
 | `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
+| `MaxConcurrentStreams` | `250` | Maximum concurrent streams (RPCs) per connection |
 | `ShutdownTimeout` | `10s` | Drain window before active RPCs are cancelled |
 | `ServerOptions` | `nil` | Extra `grpc-go` options (interceptors, credentials) |
 | `TLS` | `nil` | Server TLS config (takes precedence over `ServerOptions` credentials) |
