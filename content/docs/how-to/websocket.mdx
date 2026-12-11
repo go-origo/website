@@ -86,7 +86,21 @@ Handshake values remain bound for the lifetime of the connection.
 
 ## Configure a public endpoint
 
-Only loopback hosts are allowed by default. Set `ws.Config.AllowedHosts` to the exact HTTP host the server receives, including the port if present. The host check also applies to clients that omit `Origin`. Use `AllowedOrigins` when the browser app runs on a separate origin.
+Every handshake goes through two checks before the upgrade. A request that fails either one gets `403 host or origin not allowed`.
+
+1. **Host.** The request `Host` must be a loopback host (`localhost`, `127.0.0.1`, `[::1]`, ...) or match an entry in `ws.Config.AllowedHosts` exactly, ignoring case. Include the port when the client sends one (`"api.example.com:8443"`). This check applies to every client, with or without `Origin`.
+2. **Origin.** If the request has no `Origin` header, it is accepted. With exactly one `Origin` (an `http`/`https` URL with no path, query or credentials), the request is accepted when one of these is true:
+   - the origin's host and port equal the request `Host` (same origin)
+   - both the origin and the request `Host` are loopback
+   - the origin is listed in `AllowedOrigins`
+
+   More than one `Origin` header is rejected.
+
+Use `AllowedOrigins` when the browser app runs on a separate origin, such as `https://app.example.com` calling `api.example.com`.
+
+<Callout type="warn">
+The origin check protects browsers against cross-site WebSocket hijacking. It does not authenticate anyone: non-browser clients usually send no `Origin` header, so they pass it whenever the `Host` is allowed. Authenticate calls with a [resolver](/docs/how-to/middleware-and-di) (for example from a `ws:"cookie=session"` value).
+</Callout>
 
 ## Enable subprotocols & compression
 

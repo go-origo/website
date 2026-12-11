@@ -53,7 +53,7 @@ app := core.New(core.App{},
 | `Path` | `""` | Mount Streamable HTTP on `web` (e.g. `"/mcp"`) |
 | `Name`, `Version` | `"origo"`, main module version | `serverInfo` reported during initialization. `Version` comes from `debug.ReadBuildInfo`, or `"0.0.0"` when unavailable or `(devel)` |
 | `AllowedHosts` | `nil` | Extra allowed HTTP hosts beyond loopback. Include the port if present in the request. |
-| `AllowedOrigins` | `nil` | Additional trusted browser origins. The request host must also be allowed. |
+| `AllowedOrigins` | `nil` | Extra browser origins accepted besides same-origin and loopback-to-loopback. The request host must also be allowed. Requests without `Origin` skip this check. |
 | `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
 | `SessionTTL` | `30m` | Sliding expiration for Streamable HTTP sessions |
 | `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
@@ -64,7 +64,7 @@ app := core.New(core.App{},
 | --- | --- | --- |
 | `Path` | `"/ws"` | Route on `web` (`"-"` disables auto-mounting) |
 | `AllowedHosts` | `nil` | Extra allowed HTTP hosts beyond loopback. Include the port if present in the request. |
-| `AllowedOrigins` | `nil` | Additional trusted browser origins. The request host must also be allowed. |
+| `AllowedOrigins` | `nil` | Extra browser origins accepted besides same-origin and loopback-to-loopback. The request host must also be allowed. Requests without `Origin` skip this check. |
 | `MaxMessageBytes` | `1 MiB` | Largest message across fragments, after decompression |
 | `MaxInFlight` | `16` | Max concurrent calls per connection |
 | `IdleTimeout` | `60s` | Close silent connections (server pings every half interval) |
