@@ -3,6 +3,10 @@ title: Serve WebSocket calls
 description: Multiplex typed commands over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
 ---
 
+<Callout type="info">
+  The WebSocket channel is <strong>request/response only</strong>: the client sends a call and gets exactly one reply. The server never sends unsolicited messages, and there are no streams or subscriptions. Use it to run commands over one long-lived connection, not as a pub/sub or event stream.
+</Callout>
+
 ## Register WebSocket methods
 
 Attach `ws.New(...)` alongside `web` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
@@ -30,7 +34,9 @@ mux.Handle("/socket", h)
 
 ## Send and receive JSON calls
 
-Every text or binary message is one JSON call with a caller-chosen `id` (string or number). Calls execute concurrently up to `MaxInFlight` (default `16`) and responses echo the matching `id`.
+Every text or binary message is one JSON call with a caller-chosen `id` (string or number). Calls execute concurrently up to `MaxInFlight` (default `16`) and responses echo the matching `id`. The reply uses the same frame type (text or binary) as the call.
+
+Because calls run concurrently, **replies can arrive in a different order** than the calls were sent. Always match a reply to its call by `id`, and use a different `id` for each call in flight. A call without `id` still runs, but its reply carries `"id": null`, so the client cannot tell it apart from other calls.
 
 ```json
 → {"id": 1, "method": "todo.create", "input": {"title": "Milk"}}
@@ -82,7 +88,49 @@ type SessionInput struct {
 }
 ```
 
-Handshake values remain bound for the lifetime of the connection.
+`ws:` tags accept only `header` and `cookie`; there is no `query` source. Since `new WebSocket(...)` in a browser cannot set headers, use a cookie for browser clients. Handshake values remain bound for the lifetime of the connection: the server reads them from the upgrade request, so a cookie set after the connection opens is not seen until the client reconnects.
+
+### How authentication works over a connection
+
+Resolvers run **for each call**, not at upgrade time. There is no hook to reject the handshake itself, so an unauthenticated client can open the connection, and each call that needs a user then fails. A complete example:
+
+```go
+type Unauthorized struct {
+	core.Unauthenticated[Unauthorized]
+}
+
+type SessionInput struct {
+	Session string `ws:"cookie=session" http:"cookie=session"`
+}
+
+func resolveUser(ctx context.Context, in SessionInput) (User, core.Err[Unauthorized]) {
+	u, ok := sessions.Lookup(ctx, in.Session)
+	if !ok {
+		return User{}, Unauthorized{}
+	}
+	return u, nil
+}
+
+type MeInput struct {
+	User User `ext:"auth"`
+}
+
+func Me(_ context.Context, in MeInput) (string, core.NoErrors) {
+	return in.User.Name, nil
+}
+
+app.Resolver("auth", resolveUser)
+app.WS("me").HTTP("GET /me").Command(Me)
+```
+
+A client with a valid `session` cookie gets the output. An anonymous client still connects, and gets an error for every call to `me`:
+
+```json
+→ {"id": 1, "method": "me"}
+← {"id": 1, "error": {"category": "unauthenticated", "code": "unauthorized", "message": "unauthorized", "data": {}}}
+```
+
+The `Origin` check is not authentication either: clients that send no `Origin` header (most non-browser clients) are never blocked by it. Protect every method that needs a user with a resolver like the one above.
 
 ## Configure a public endpoint
 
@@ -116,5 +164,86 @@ ws.New(ws.Config{
 ## Graceful shutdown
 
 When `web` shuts down, `ws` stops accepting new handshakes (`503`), rejects new messages with `unavailable` / `shutting_down`, waits up to `web.Config.ShutdownTimeout` for active calls to reply, and closes connections with code `1001`.
+
+## Protocol errors
+
+These errors are returned without running any command or middleware:
+
+| `code` | `category` | When |
+| --- | --- | --- |
+| `bad_request` | `invalid` | The message is not valid JSON, has unknown keys, has an `id` that is not a string or number, or has no `method` |
+| `unknown_method` | `not_found` | No command is registered under `method` |
+| `busy` | `limited` | The connection already has `MaxInFlight` calls running |
+| `shutting_down` | `unavailable` | The server is draining |
+
+When the message cannot be parsed, or its `id` has the wrong type, the reply has `"id": null`. A message without `method` but with a valid `id` gets a reply with that `id`.
+
+The connection itself closes with these codes:
+
+| Close code | Reason |
+| --- | --- |
+| `1001` | Server shutdown, or no frame (pongs included) within `IdleTimeout` |
+| `1002` | Protocol violation (unknown opcode, bad fragmentation, reserved bits) |
+| `1007` | Text message that is not valid UTF-8, or invalid compressed data |
+| `1009` | Message larger than `MaxMessageBytes`, or too many fragments |
+
+Handshake failures are plain HTTP responses: `403` when the host or origin is not allowed, `405` for a non-`GET` request, `426` for a request without valid upgrade headers, `503` while the server is shutting down.
+
+## Write a client
+
+A browser client that matches replies by `id`, separates `output` from `error`, and reconnects after the server closes the connection:
+
+```ts
+type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+
+class OrigoSocket {
+  private ws!: WebSocket;
+  private ready!: Promise<void>;
+  private nextId = 1;
+  private pending = new Map<number, Pending>();
+
+  constructor(private url: string) {
+    this.connect();
+  }
+
+  private connect() {
+    this.ws = new WebSocket(this.url); // the browser sends cookies for this origin
+    this.ready = new Promise((resolve) => this.ws.addEventListener("open", () => resolve(), { once: true }));
+    this.ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      const p = this.pending.get(msg.id);
+      if (!p) return; // "id": null or an unknown id
+      this.pending.delete(msg.id);
+      if ("error" in msg) p.reject(msg.error); // { category, code, message, data? }
+      else p.resolve(msg.output);
+    };
+    this.ws.onclose = (e) => {
+      for (const p of this.pending.values()) p.reject({ code: "disconnected" });
+      this.pending.clear();
+      // 1001: server shutdown or idle timeout. Reconnect after a short delay.
+      if (e.code === 1001 || e.code === 1006) setTimeout(() => this.connect(), 1000);
+    };
+  }
+
+  async call<T>(method: string, input?: unknown): Promise<T> {
+    await this.ready; // sending before "open" throws
+    if (this.ws.readyState !== WebSocket.OPEN) throw { code: "disconnected" };
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.ws.send(JSON.stringify({ id, method, input }));
+    });
+  }
+}
+
+const api = new OrigoSocket("wss://api.example.com/ws");
+try {
+  const todo = await api.call("todo.create", { title: "Milk" });
+} catch (err) {
+  // err.category === "unauthenticated" → send the user to the login page
+}
+```
+
+Calls that fail with `busy` or `shutting_down` are safe to retry later, because the command did not run.
 
 See [ws.Config](/docs/reference/configuration#websocket-wsconfig) for all limits and timeouts.
