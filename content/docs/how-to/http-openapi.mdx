@@ -85,7 +85,7 @@ To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or con
 specBytes, err := web.Spec(app)
 ```
 
-To disable the public `/openapi.json` route while keeping `web.Spec(app)` working, set `DisableOpenAPI: true` or `OpenAPIPath: "-"`.
+To disable the public `/openapi.json` route while keeping `web.Spec(app)` working, set `OpenAPIPath: "-"`.
 
 <Callout type="warn">
   Never call <code>web.Spec(app)</code>, <code>web.Handler(app)</code>, or <code>app.Build()</code> inside an <code>OnBuild</code> or <code>OnOpenAPI</code> hook — use the argument passed to the hook instead.
