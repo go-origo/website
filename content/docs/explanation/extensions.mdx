@@ -1,13 +1,13 @@
 ---
 title: How extensions work
-description: The Ext[S] model — what type your app has, who depends on it, how extensions get configuration, register commands, and avoid method collisions.
+description: The Ext[S] model. What type your app has, who depends on it, and how extensions get configuration, register commands and avoid method collisions.
 ---
 
-An extension is a struct that embeds `core.Ext[S]`. It can add chain methods (`app.Public()`), register resolvers and commands, and check every command at `Build()`. This page explains the model behind it. For a short recipe, see [Build a reusable extension](/docs/how-to/middleware-and-di#build-a-reusable-extension-exts).
+An extension is a struct that embeds `core.Ext[S]`. It can add chain methods such as `app.Public()`, register resolvers and commands, and check every command at `Build()`. For a short recipe, see [Build a reusable extension](/docs/how-to/middleware-and-di#build-a-reusable-extension-exts).
 
 ## What type does `app` have?
 
-`core.New` returns a pointer to **your** struct:
+`core.New` returns a pointer to your own struct:
 
 ```go
 type App struct {
@@ -18,7 +18,7 @@ type App struct {
 app := core.New(App{}, web.New(web.Config{})) // app is *App
 ```
 
-`S` is your app type, so the chain methods of `core.Core[S]` (`HTTP`, `CLI`, `With`, `Before`, ...) return `*S`, which here is `*App`. That is why extension methods and core methods mix freely in one chain:
+`S` is your app type, so the chain methods of `core.Core[S]` (`HTTP`, `CLI`, `With`, `Before`, ...) return `*S`, which here is `*App`. Extension methods and core methods can therefore follow each other in one chain:
 
 ```go
 app.Public().HTTP("GET /health").With(logCall).Command(health)
@@ -29,15 +29,15 @@ If you need no extensions, use `core.App`, which is `struct{ core.Core[App] }`.
 
 ## Who depends on `App`?
 
-A struct that passes itself as a type parameter (`core.Core[App]`) looks like it ties everything to `App`. It does not:
+A struct that passes itself as a type parameter (`core.Core[App]`) can make it look as if all code depends on `App`. In practice only the wiring code does:
 
-- **Domain commands** are plain functions such as `func(ctx, in) (out, core.Err[...])`. They never import `App` or `core.Core`.
-- **Only the composition root** knows `App`: `main`, or the function that wires routes, such as `routes(a *app.App, ...)`.
-- **Extensions are generic over `S`** (`Auth[S any]`). They do not depend on any specific app and can live in their own package or module.
+- Domain commands are plain functions such as `func(ctx, in) (out, core.Err[...])`. They never import `App` or `core.Core`.
+- Only the composition root knows `App`: `main`, or the function that wires routes, such as `routes(a *app.App, ...)`.
+- Extensions are generic over `S` (`Auth[S any]`), so they work with any app and can live in their own package or module.
 
 The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) follows this layout: `app/app.go` declares `App`, `main.go` wires the routes, and `todos/` holds commands that know nothing about either.
 
-Every field of `App` must be exported and must be either `core.Core[App]` or an extension, embedded by value. Configuration therefore lives inside the extensions, not as loose fields on `App`.
+Every field of `App` must be exported and must be either `core.Core[App]` or an extension, embedded by value. Configuration therefore goes inside the extensions.
 
 ## How does an extension get its configuration?
 
@@ -93,7 +93,7 @@ func (a *Admin[S]) Setup(app *core.App) error {
 The other approaches do not work:
 
 - A generic helper `func Register[S any](c *core.Core[S])` cannot close a chain. `c.CLI("x")` returns `*S`, and Go does not know any methods on `*S` inside generic code, so `c.CLI("x").Command(ping)` does not compile (`*S is pointer to type parameter`).
-- An extension chain method that calls `Chain` cannot close the chain either. `Chain` is for adding several steps (middleware, metadata) at once, and closing is left to the user:
+- An extension chain method that calls `Chain` cannot close the chain either. `Chain` adds several steps (middleware, metadata) at once, and the user closes the chain:
 
   ```go
   func (a *Admin[S]) Bad() *S {
@@ -102,11 +102,11 @@ The other approaches do not work:
   // Build(): Chain can't close the chain: the user does it, with Command or Branch
   ```
 
-**So a package that ships its own commands must be an extension and register them in `Setup`.** Chain methods on extensions (`Public()`, `WithAuth()`) only add steps, and the user always closes the chain with `Command`, `Branch` or `Handler`.
+**A package that ships its own commands must be an extension and register them in `Setup`.** Chain methods on extensions (`Public()`, `WithAuth()`) only add steps, and the user always closes the chain with `Command`, `Branch` or `Handler`.
 
 ## Method name collisions between extensions
 
-Extensions are embedded fields, so normal Go promotion rules apply. If two extensions at the same depth both define `Public()`, Go reports `ambiguous selector app.Public` where you call it (compiling only fails at the call site). Call the method through the field instead:
+Extensions are embedded fields, so normal Go promotion rules apply. If two extensions at the same depth both define `Public()`, Go reports `ambiguous selector app.Public`, but only where you call it. Call the method through the field:
 
 ```go
 type App struct {
@@ -120,7 +120,7 @@ app.Auth.Public().HTTP("GET /health").Command(health)
 
 The same applies to the core chain methods: an extension method named `HTTP`, `CLI`, `With`, ... makes `app.HTTP(...)` ambiguous too. Give extension methods names that the core does not use.
 
-## Putting it together
+## Full example
 
 ```go
 type App struct {
