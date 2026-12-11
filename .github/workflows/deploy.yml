@@ -41,6 +41,17 @@ jobs:
       - name: Type-check
         run: bun run types:check
 
+      - name: Checkout origo
+        uses: actions/checkout@v4
+        with:
+          repository: go-origo/origo
+          path: .origo
+
+      - name: Check configuration tables against origo
+        env:
+          ORIGO_DIR: .origo
+        run: bun run check:config
+
       - name: Build static site
         env:
           DOCS_BASE: ${{ steps.pages.outputs.base_path }}
