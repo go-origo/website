@@ -23,7 +23,7 @@ Validation failures include structured field violations on every channel: `error
 ## Error code naming & reserved names
 
 - Custom `code:"..."` values must match `^[a-z][a-z0-9_]*$` and be unique per command view.
-- Built-in reserved error codes cannot be reused: `invalid_input`, `internal`, `invalid_args`, `unknown_command`, `invalid_body`, `body_too_large`, `unsupported_body`.
+- Built-in reserved error codes cannot be reused: `invalid_input`, `internal`, `invalid_args`, `unknown_command`, `invalid_body`, `body_too_large`, `unsupported_body`, `aborted`, `bad_request`, `unknown_method`, `shutting_down`, `busy`.
 - HTTP error structs cannot declare top-level JSON fields named `type`, `title`, `status`, `code`, `detail`, `errors`, or `instance` (reserved by RFC 9457).
 
 ## Generic wrapper note (Go 1.27)

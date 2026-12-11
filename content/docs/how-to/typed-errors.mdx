@@ -59,6 +59,82 @@ type RateLimited struct {
 }
 ```
 
+## Report field-level validation errors
+
+When a check spans several fields, return `core.ValidationErrors` from the input's `Validate(context.Context) error` method. Each `core.FieldError` names a field (by its JSON name) and a message. Field names are mapped to each channel's parameter or flag name.
+
+```go
+func (in *WindowInput) Validate(context.Context) error {
+	if in.End <= in.Start {
+		return core.ValidationErrors(core.FieldError{Field: "end", Message: "must be after start"})
+	}
+	return nil
+}
+```
+
+Clients get the same shape as the built-in validation errors, with category `invalid` and code `invalid_input`:
+
+```json
+{
+  "title": "Bad Request",
+  "status": 400,
+  "code": "invalid_input",
+  "detail": "the input is not valid",
+  "errors": [{ "field": "end", "message": "must be after start" }]
+}
+```
+
+See [Inputs & validation](/docs/how-to/inputs-and-validation#validate-across-multiple-fields).
+
+## What you can and can't customize
+
+**Categories are a closed set.** A client-visible error must embed exactly one of the 8 categories: `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable` or `Timeout`. You cannot add a category: `core.Failure` has an unexported method, so only these types satisfy it, and `core.Err[...]` accepts only types that implement `core.Failure` (anything else does not compile).
+
+**Any other error is never shown to clients.** A plain `error` (such as `errors.New("db down")`), an error that the command did not declare, or a panic is logged and sent as `500` / `internal` with the message `internal error`. A direct `.Call(...)` in Go still returns the original value.
+
+You **can** customize, per error type:
+
+| What | How |
+| --- | --- |
+| Machine-readable code | `code:"..."` on the embedded category (default: snake_case of the type name) |
+| Human-readable message | `message:"..."` on the embedded category, or your own `Error()` method |
+| HTTP status | `http:"status=..."` on the embedded category: one status between 400 and 599 |
+| Response headers | Fields tagged `http:"header=..."` |
+| Extra body fields | Exported fields tagged `json:"..."` (problem details on HTTP, `data` on WebSocket) |
+
+You **can't** customize:
+
+- the set of categories, or the gRPC status and CLI exit code each category maps to (see the [error mapping reference](/docs/reference/error-mapping))
+- the response envelope: RFC 9457 `application/problem+json` on HTTP, the `error` object on WebSocket, a tool result with `isError: true` and the message as text on MCP, the status code and details on gRPC
+
+### Cases that don't fit a category
+
+Pick the closest category and override the HTTP status. For example, "payment required" is a `Forbidden` with status `402`:
+
+```go
+type NoCredit struct {
+	core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
+	Balance int `json:"balance"`
+}
+```
+
+```json
+{"title": "Payment Required", "status": 402, "code": "no_credit", "detail": "no credit left", "balance": 3}
+```
+
+Other channels still use the category: gRPC returns `PermissionDenied` and the CLI uses the `Forbidden` exit code. Use `code` to tell clients exactly what happened.
+
+### Rules checked at `Build()`
+
+An error type that breaks one of these rules makes `Build()` fail with a message that names the type:
+
+- It must be a struct (not a pointer or an interface) and embed exactly one category, by value.
+- The code uses only `a-z`, `0-9` and `_`, and starts with a letter: `main.BadCode has the code "Bad-Code": use only a-z, 0-9 and _`.
+- The code is not one of the reserved built-in codes: `internal`, `invalid_input`, `invalid_args`, `invalid_body`, `body_too_large`, `unsupported_body`, `unknown_command`, `aborted`, `bad_request`, `unknown_method`, `shutting_down`, `busy`.
+- `http:"status=..."` is between 400 and 599: `http:"status=302": wrong status "302"`.
+- Body field names do not repeat (`main.Dup has duplicate error body field "x"`), and do not use the RFC 9457 member names `type`, `title`, `status`, `code`, `detail`, `errors` or `instance`.
+- Every exported field has either a `json` tag or a channel tag such as `http:"header=..."`.
+
 ## Map errors to CLI exit codes
 
 In `main()`, pass the error returned by `app.Run()` to `core.ExitCode(err)`:
