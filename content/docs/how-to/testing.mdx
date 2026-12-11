@@ -1,21 +1,16 @@
 ---
 title: Test your app & check wiring
-description: Unit-test commands via Call, httptest, CLI buffers, and cron.Trigger, and catch registration bugs with origo-check.
+description: Unit-test commands as plain Go functions, and catch registration bugs with origo-check.
 ---
 
-## Test a command directly with `Call`
+## Test a command directly
 
-Call `app.Build()` once, then invoke the typed command handle. Use `core.WithInput` to pass middleware or resolver inputs.
+A command is a plain Go function or method, so a unit test calls it like any other function. Pass resolved values such as the current user yourself:
 
 ```go
 func TestCreateTodo(t *testing.T) {
-	app, create := newApp()
-	if err := app.Build(); err != nil {
-		t.Fatal(err)
-	}
-
-	ctx := core.WithInput(t.Context(), TokenInput{Token: "secret-ada"})
-	out, err := create.Call(ctx, CreateTodo{Title: "Buy milk"})
+	store := &Store{}
+	out, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: User{Name: "ada"}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -25,76 +20,20 @@ func TestCreateTodo(t *testing.T) {
 }
 ```
 
-## Test HTTP routes without opening a port
-
-`web.Handler(app)` builds the app and returns its `http.Handler` for `net/http/httptest`.
+Typed failures are ordinary errors, so check them with `errors.Is` or `errors.AsType`:
 
 ```go
-func TestCreateTodoHTTP(t *testing.T) {
-	app, _ := newApp()
-	h, err := web.Handler(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	req := httptest.NewRequest("POST", "/v1/todos", strings.NewReader(`{"title":"Buy milk"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "secret-ada")
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("got status %d: %s", rec.Code, rec.Body.String())
-	}
+_, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: ada})
+if _, ok := errors.AsType[TitleTaken](err); !ok {
+	t.Fatalf("expected TitleTaken, got %v", err)
 }
 ```
 
-## Test CLI commands with in-memory streams
+## Test through a channel
 
-Pass `bytes.Buffer` streams in `cli.Config` and call `app.Exec(ctx, args...)`.
-
-```go
-func TestGreetCLI(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	app := origo.New(core.App{}, origo.Config{
-		CLI: &cli.Config{Out: &stdout, Err: &stderr},
-	})
-	app.CLI("greet").Command(Greet)
-
-	if err := app.Exec(t.Context(), "greet", "--name", "Ada"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stdout.String(), "Hello, Ada!") {
-		t.Fatalf("unexpected output: %s", stdout.String())
-	}
-}
-```
-
-## Test scheduled jobs deterministically
-
-`cron.Trigger` executes a scheduled command once through the full cron pipeline without waiting for wall-clock ticks.
-
-```go
-func TestPurgeJob(t *testing.T) {
-	app := newApp()
-	if err := app.Build(); err != nil {
-		t.Fatal(err)
-	}
-
-	var purgeInfo *core.Info
-	for _, cmd := range app.Commands() {
-		if cmd.Address("cron") != "" {
-			purgeInfo = cmd
-			break
-		}
-	}
-
-	if err := cron.Trigger(t.Context(), app, purgeInfo); err != nil {
-		t.Fatal(err)
-	}
-}
-```
+<Callout type="info">
+  <code>origo.Run</code> is the only way to create an app, and it runs it. Tests that go through a channel (HTTP status codes and headers with <code>httptest</code>, CLI flags and output, resolvers, validation, <code>cron.Trigger</code>) need a built app that is not running. They use the upcoming testing package, which builds the app from the same <code>origo.Options</code> as <code>main</code> and overrides only what a test needs, such as the CLI output streams.
+</Callout>
 
 ## Catch wiring mistakes with `origo-check`
 

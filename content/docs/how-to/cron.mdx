@@ -6,13 +6,15 @@ description: Run commands on cron schedules or fixed intervals alongside your HT
 ## Attach the cron channel
 
 ```go
-app := origo.New(core.App{}, origo.Config{
-	HTTP: &web.Config{Addr: ":8080"},
-	Cron: &cron.Config{
-		Location: time.UTC,
-		Overlap:  false, // skip ticks while the previous run is still active
-		OnError: func(cmd *core.Info, err error) {
-			slog.Error("scheduled job failed", "command", cmd.String(), "err", err)
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP: &web.Config{Addr: ":8080"},
+		Cron: &cron.Config{
+			Location: time.UTC,
+			Overlap:  false, // skip ticks while the previous run is still active
+			OnError: func(cmd *core.Info, err error) {
+				slog.Error("scheduled job failed", "command", cmd.String(), "err", err)
+			},
 		},
 	},
 })

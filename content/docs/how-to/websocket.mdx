@@ -12,14 +12,17 @@ description: Multiplex typed commands over a single RFC 6455 WebSocket connectio
 Set `WS` next to `HTTP` in `origo.Config` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
 
 ```go
-app := origo.New(core.App{}, origo.Config{
-	HTTP: &web.Config{Addr: ":8080"},
-	WS:   &ws.Config{},
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP: &web.Config{Addr: ":8080"},
+		WS:   &ws.Config{},
+	},
+	Routes: func(app *core.App) {
+		todos := app.WS("todo").Branch()
+		todos.WS("create").Command(createTodo) // method "todo.create"
+		todos.WS("list").Command(listTodos)    // method "todo.list"
+	},
 })
-
-todos := app.WS("todo").Branch()
-todos.WS("create").Command(createTodo) // method "todo.create"
-todos.WS("list").Command(listTodos)    // method "todo.list"
 ```
 
 To mount on your own `http.ServeMux` instead of `web`:

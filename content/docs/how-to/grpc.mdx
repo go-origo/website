@@ -16,12 +16,14 @@ gRPC is a separate module, so `origo.Config` has no `GRPC` field. Add the channe
 ```go
 import "github.com/go-origo/origo/grpc"
 
-app := origo.New(core.App{}, origo.Config{
-	Channels: []core.Channel{grpc.New(grpc.Config{
-		Addr:       "127.0.0.1:9090",
-		Reflection: true,
-		Health:     true,
-	})},
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		Channels: []core.Channel{grpc.New(grpc.Config{
+			Addr:       "127.0.0.1:9090",
+			Reflection: true,
+			Health:     true,
+		})},
+	},
 })
 ```
 

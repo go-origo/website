@@ -11,10 +11,14 @@ type CreateTodo struct {
 	Tags  []string `json:"tags,omitempty"`
 }
 
-app := origo.New(core.App{}, origo.Config{CLI: &cli.Config{Name: "todos"}})
-app.CLI("todo create").
-	Doc(core.Doc{Summary: "Create a todo"}).
-	Command(createTodo)
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{CLI: &cli.Config{Name: "todos"}},
+	Routes: func(app *core.App) {
+		app.CLI("todo create").
+			Doc(core.Doc{Summary: "Create a todo"}).
+			Command(createTodo)
+	},
+})
 ```
 
 Run it with named flags, positional arguments, repeatable slices, or `--`:

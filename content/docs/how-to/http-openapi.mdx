@@ -19,10 +19,14 @@ func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
 	return Todo{ID: in.ID, Title: "Buy milk"}, nil
 }
 
-app := origo.New(core.App{}, origo.Config{
-	HTTP: &web.Config{Addr: ":8080", Title: "Todos"},
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP: &web.Config{Addr: ":8080", Title: "Todos"},
+	},
+	Routes: func(app *core.App) {
+		app.HTTP("GET /todos/{id}").Command(Read)
+	},
 })
-app.HTTP("GET /todos/{id}").Command(Read)
 ```
 
 Path parameters support standard Go patterns including wildcards (`GET /files/{rest...}`). See [web.Config](/docs/reference/configuration#http-webconfig) for timeouts, body limits, and middleware options.

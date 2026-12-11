@@ -142,21 +142,25 @@ func logRequest(ctx context.Context, _ core.NoInput, next core.Next) core.NoErro
 	return next(ctx)
 }
 
-func newApp(store *Store) (*core.App, *core.Command[CreateTodo, Todo]) {
-	app := origo.New(core.App{}, origo.Config{
-		App:  origo.AppConfig{Name: "Todos"},
-		HTTP: &web.Config{Addr: ":8080", Docs: &web.DocsConfig{}},
-		CLI:  &cli.Config{},
+func routes(store *Store) func(*core.App) {
+	return func(app *core.App) {
+		app.Resolver("user", resolveUser)
+
+		v1 := app.HTTP("/v1").CLI("todo").With(logRequest).Branch()
+		v1.HTTP("POST /todos").CLI("create").Command(store.Create)
+		v1.HTTP("GET /todos/{id}").CLI("get").Command(store.Get)
+	}
+}
+
+func main() {
+	origo.Run(origo.Options[core.App]{
+		Config: origo.Config{
+			App:  origo.AppConfig{Name: "Todos"},
+			HTTP: &web.Config{Addr: ":8080", Docs: &web.DocsConfig{}},
+			CLI:  &cli.Config{},
+		},
+		Routes: routes(&Store{}),
 	})
-
-	app.Resolver("user", resolveUser)
-
-	v1 := app.HTTP("/v1").CLI("todo").With(logRequest).Branch()
-
-	create := v1.HTTP("POST /todos").CLI("create").Command(store.Create)
-	v1.HTTP("GET /todos/{id}").CLI("get").Command(store.Get)
-
-	return app, create
 }
 ```
 </Step>
@@ -190,27 +194,25 @@ Open `http://localhost:8080/docs` in your browser to inspect the auto-generated 
 <Step>
 ### Write a unit test
 
-Test directly through `Call` (with `core.WithInput` for resolver inputs) or over HTTP using `web.Handler(app)`.
+Commands are plain Go functions, so test them directly. Pass the resolved `User` yourself:
 
 ```go title="main_test.go"
 func TestCreateDuplicateTitle(t *testing.T) {
-	app, create := newApp(&Store{})
-	if err := app.Build(); err != nil {
-		t.Fatal(err)
-	}
+	store := &Store{}
+	ada := User{Name: "ada"}
 
-	ctx := core.WithInput(t.Context(), authInput{Token: "secret-ada"})
-	if _, err := create.Call(ctx, CreateTodo{Title: "Buy milk"}); err != nil {
+	if _, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: ada}); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
 
-	ctx = core.WithInput(t.Context(), authInput{Token: "secret-ada"})
-	_, err := create.Call(ctx, CreateTodo{Title: "Buy milk"})
+	_, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: ada})
 	if _, ok := errors.AsType[TitleTaken](err); !ok {
 		t.Fatalf("expected TitleTaken, got %v", err)
 	}
 }
 ```
+
+Tests that go through a channel (HTTP status codes, CLI flags, resolvers, validation) need a built app. They will use the upcoming testing package, which builds the app from the same `origo.Options` as `main`.
 </Step>
 </Steps>
 

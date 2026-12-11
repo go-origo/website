@@ -137,13 +137,6 @@ An error type that breaks one of these rules makes `Build()` fail with a message
 
 ## Map errors to CLI exit codes
 
-In `main()`, pass the error returned by `app.Run()` to `core.ExitCode(err)`:
-
-```go
-if err := app.Run(); err != nil {
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(core.ExitCode(err))
-}
-```
+`origo.Run` does this for you: when the command or a server fails, it prints the error to stderr and exits with `core.ExitCode(err)`, so a typed failure such as `NotFound` gives the same exit code on every run.
 
 See the [error mapping reference](/docs/reference/error-mapping) for the complete status and exit code table across all channels.

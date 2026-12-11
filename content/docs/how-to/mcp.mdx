@@ -8,14 +8,17 @@ description: Serve commands as Model Context Protocol (2025-03-26) tools over st
 Set `MCP` in `origo.Config` to expose commands over both stdio (`<app> mcp`) and Streamable HTTP (mounted on `web` when `Path` is set).
 
 ```go
-app := origo.New(core.App{}, origo.Config{
-	HTTP: &web.Config{Addr: ":8080"},
-	MCP:  &mcp.Config{Path: "/mcp", Name: "todos"},
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP: &web.Config{Addr: ":8080"},
+		MCP:  &mcp.Config{Path: "/mcp", Name: "todos"},
+	},
+	Routes: func(app *core.App) {
+		app.MCP("todo_create").
+			Doc(core.Doc{Summary: "Create a todo"}).
+			Command(createTodo)
+	},
 })
-
-app.MCP("todo_create").
-	Doc(core.Doc{Summary: "Create a todo"}).
-	Command(createTodo)
 ```
 
 <Tabs items={['Stdio (<app> mcp)', 'Streamable HTTP']}>

@@ -7,7 +7,7 @@ An extension is a struct that embeds `core.Ext[S]`. It can add chain methods suc
 
 ## What type does `app` have?
 
-`origo.New` returns a pointer to your own struct:
+`origo.Run` builds a pointer to your own struct and hands it to `Routes`:
 
 ```go
 type App struct {
@@ -15,7 +15,12 @@ type App struct {
 	Auth[App]
 }
 
-app := origo.New(App{}, origo.Config{HTTP: &web.Config{}}) // app is *App
+origo.Run(origo.Options[App]{
+	Config: origo.Config{HTTP: &web.Config{}},
+	Routes: func(app *App) { // app is *App
+		app.Public().HTTP("GET /health").Command(health)
+	},
+})
 ```
 
 `S` is your app type, so the chain methods of `core.Core[S]` (`HTTP`, `CLI`, `With`, `Before`, ...) return `*S`, which here is `*App`. Extension methods and core methods can therefore follow each other in one chain:
@@ -35,7 +40,7 @@ A struct that passes itself as a type parameter (`core.Core[App]`) can make it l
 - Only the composition root knows `App`: `main`, or the function that wires routes, such as `routes(a *app.App, ...)`.
 - Extensions are generic over `S` (`Auth[S any]`), so they work with any app and can live in their own package or module.
 
-The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) follows this layout: `app/app.go` declares `App`, `main.go` wires the routes, and `todos/` holds commands that know nothing about either.
+The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) follows this layout: `app/app.go` declares `App`, `bootstrap/` passes it with its configured extensions to `origo.Run`, `routes/` registers the commands, and `todos/` holds commands that know nothing about any of them.
 
 Every field of `App` must be exported and must be either `core.Core[App]` or an extension, embedded by value. Configuration therefore goes inside the extensions.
 
@@ -65,13 +70,17 @@ func (a *Auth[S]) Setup(app *core.App) error {
 ```
 
 ```go
-app := origo.New(App{Auth: auth.New[App](auth.Config{Secret: secret})}, origo.Config{HTTP: &web.Config{}})
+origo.Run(origo.Options[App]{
+	App:    App{Auth: auth.New[App](auth.Config{Secret: secret})},
+	Config: origo.Config{HTTP: &web.Config{}},
+	Routes: routes,
+})
 ```
 
 An error returned from `Setup` is reported by `Build()`.
 
 <Callout type="warn">
-  The chain copies extensions by value. <code>origo.New</code> rejects an extension that holds a <code>sync.Mutex</code>, <code>sync.WaitGroup</code>, atomic value or other non-copyable state by value (<code>contains mu (sync.Mutex) by value: keep locks and non-copyable state behind pointers</code>). Keep such state behind a pointer, for example <code>store *Store</code>.
+  The chain copies extensions by value. <code>origo.Run</code> rejects an extension that holds a <code>sync.Mutex</code>, <code>sync.WaitGroup</code>, atomic value or other non-copyable state by value (<code>contains mu (sync.Mutex) by value: keep locks and non-copyable state behind pointers</code>). Keep such state behind a pointer, for example <code>store *Store</code>.
 </Callout>
 
 ## How does a reusable module register its own commands?
@@ -130,7 +139,7 @@ type App struct {
 }
 
 func main() {
-	origo.Main(origo.Options[App]{
+	origo.Run(origo.Options[App]{
 		App:    App{Auth: auth.New[App](auth.Config{Secret: os.Getenv("SECRET")})},
 		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}},
 		Routes: func(app *App) {

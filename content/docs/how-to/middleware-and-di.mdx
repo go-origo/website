@@ -234,6 +234,10 @@ type App struct {
 	Auth[App]
 }
 
-app := origo.New(App{}, origo.Config{HTTP: &web.Config{}})
-app.Public().HTTP("GET /health").Command(health)
+origo.Run(origo.Options[App]{
+	Config: origo.Config{HTTP: &web.Config{}},
+	Routes: func(app *App) {
+		app.Public().HTTP("GET /health").Command(health)
+	},
+})
 ```
