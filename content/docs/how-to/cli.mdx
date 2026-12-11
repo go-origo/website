@@ -1,6 +1,6 @@
 ---
 title: Build a CLI & customize help
-description: Expose commands with flags, positional arguments, confirmation prompts, custom output formatting, and themed help.
+description: Expose commands with flags, positional arguments, confirmation prompts, custom output formatting, themed help, and a listing of every command.
 ---
 
 ## Register subcommands
@@ -67,6 +67,39 @@ func (list TodoList) CLIFormat(w io.Writer) error {
 	return nil
 }
 ```
+
+## List every command
+
+The built-in `commands` subcommand prints every command reachable through an attached channel, with its address on each one. It includes HTTP-only and MCP-only commands, so it shows the whole surface of the app, not just the CLI:
+
+```bash
+$ ./todos commands
+HTTP                 CLI          MCP          SUMMARY
+POST /todos          todo create  todo_create  Create a todo
+DELETE /admin/users  admin ban    -
+-                    -            search
+```
+
+- Columns are the attached channels only. Commands reachable only through `Call` are not listed.
+- The table is plain text with no color, so it is safe to pipe into `grep` or `column`.
+- `--json` prints the same rows with each command's registration site, for scripts and CI checks:
+
+```bash
+$ ./todos commands --json
+[
+	{
+		"summary": "Create a todo",
+		"at": "main.go:23",
+		"bindings": {
+			"cli": "todo create",
+			"http": "POST /todos",
+			"mcp": "todo_create"
+		}
+	}
+]
+```
+
+`help`, `commands`, and (when the MCP channel is attached) `mcp` are reserved: a `CLI("commands ...")` command fails at `Build()`.
 
 ## Customize help & color themes
 
