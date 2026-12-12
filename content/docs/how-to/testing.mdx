@@ -31,7 +31,9 @@ if _, ok := errors.AsType[TitleTaken](err); !ok {
 
 ## Build an app in tests with `origo.New`
 
-`origo.New` takes the same `origo.Options` as `origo.Run`, registers the routes, runs `Build()`, and returns `(*S, error)` without starting any server. Wiring errors come back as the returned `error`.
+`origo.New` takes the same `origo.Options` as `origo.Run`, registers the routes, runs `Build()`, and returns `(*S, error)` without starting any server. Wiring and environment errors come back as the returned `error`.
+
+Pass `opts.Env = origo.NewEnv(nil)` (or a `map[string]string` of test overrides) so tests stay isolated from `.env` and the host process environment.
 
 ### Test HTTP routes without opening a port
 
@@ -39,7 +41,9 @@ if _, ok := errors.AsType[TitleTaken](err); !ok {
 
 ```go
 func TestCreateTodoHTTP(t *testing.T) {
-	app, err := origo.New(bootstrap.Options())
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(nil)
+	app, err := origo.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
