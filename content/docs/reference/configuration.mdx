@@ -46,9 +46,12 @@ Each field fills the matching channel field only when that field is empty, so a 
 | --- | --- |
 | `App` | Your app value with its extensions configured, such as `App{Auth: auth.New[App](cfg)}`. The zero value works when no extension needs configuration |
 | `Config` | The `origo.Config` above |
+| `Env` | `*origo.Env` supplying environment overrides and passed to `Configure`. When `nil`, `New` and `Run` read the process environment overlaid on `.env` in the working directory (process variables win). Pass `origo.NewEnv(nil)` in tests to ignore both |
+| `EnvPrefix` | Optional prefix prepended to every built-in variable name applied to `Config` (for example `"TODOAPP_"` reads `TODOAPP_HTTP_ADDR`) |
+| `Configure` | `func(cfg *origo.Config, env *origo.Env)` called after built-in environment overrides run, receiving the same `*origo.Env`. Errors recorded on `env` (such as from `env.Require`) fail `New` and `Run` |
 | `Routes` | `func(*S)` that registers the commands. It may be `nil` |
 
-- `origo.New(opts)` creates the app, calls `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup (`defer db.Close()`), or when mounting `web.Handler(app)` in an existing `http.Server`.
+- `origo.New(opts)` resolves environment overrides, calls `Configure` and `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup (`defer db.Close()`), or when mounting `web.Handler(app)` in an existing `http.Server`.
 - `origo.Run(opts)` calls `origo.New(opts)` and then `app.Run()` with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On failure it prints the error to stderr and exits with `core.ExitCode(err)`.
 
 See [Organize an app](/docs/how-to/app-structure) for a full layout.
@@ -140,6 +143,88 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `Location` | `time.UTC` | Timezone for 5-field cron expressions. Override per job with [`CronLocation`](#per-command-overrides) |
 | `Overlap` | `false` | Allow overlapping runs (`false` skips busy ticks and makes `cron.Trigger` return `cron.ErrJobRunning`). Override per job with [`Overlap`](#per-command-overrides) |
 | `OnError` | `slog.ErrorContext` | Handler called when a scheduled job fails |
+
+## Environment variables & `.env`
+
+When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:
+
+1. Process environment (`os.Environ()`)
+2. `.env` file
+3. Defaults set in `origo.Config`
+
+Rules:
+
+- **Only enabled channels.** `HTTP_ADDR` does nothing when `Config.HTTP` is `nil`. Environment variables never turn on a disabled channel.
+- **Fail closed.** Invalid integers, booleans, durations, timezones, non-positive limits, or malformed `.env` lines fail `New` and `Run` with the variable name (or file and line number).
+- **No mutation.** `New` and `Run` shallow-copy `Config` and each enabled channel struct before applying overrides or calling `Configure`.
+
+```dotenv title=".env"
+APP_NAME=Todos
+HTTP_ADDR=0.0.0.0:8080
+HTTP_SHUTDOWN_TIMEOUT=30s
+HTTP_READ_TIMEOUT=none
+MCP_ALLOWED_HOSTS=api.example.com,internal.local:8080
+CRON_LOCATION=Europe/Rome
+```
+
+### Built-in variables
+
+Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every name below.
+
+| Variable | Field | Accepts |
+| --- | --- | --- |
+| `APP_NAME` | `AppConfig.Name` | string |
+| `APP_VERSION` | `AppConfig.Version` | string |
+| `APP_DESCRIPTION` | `AppConfig.Description` | string |
+| `HTTP_ADDR` | `web.Config.Addr` | listen address (`":8080"`, `"0.0.0.0:8080"`) |
+| `HTTP_MAX_BODY_BYTES` | `web.Config.MaxBodyBytes` | positive integer (bytes) |
+| `HTTP_READ_HEADER_TIMEOUT` | `web.Config.ReadHeaderTimeout` | positive Go duration (`"5s"`) |
+| `HTTP_READ_TIMEOUT` | `web.Config.ReadTimeout` | positive Go duration, or `"none"` / `"off"` (`web.NoTimeout`) |
+| `HTTP_WRITE_TIMEOUT` | `web.Config.WriteTimeout` | positive Go duration, or `"none"` / `"off"` (`web.NoTimeout`) |
+| `HTTP_IDLE_TIMEOUT` | `web.Config.IdleTimeout` | positive Go duration, or `"none"` / `"off"` (`web.NoTimeout`) |
+| `HTTP_SHUTDOWN_TIMEOUT` | `web.Config.ShutdownTimeout` | positive Go duration (`"30s"`) |
+| `HTTP_OPENAPI_PATH` | `web.Config.OpenAPIPath` | path or `"-"` to disable |
+| `HTTP_DISABLE_STARTUP_MESSAGE` | `web.Config.DisableStartupMessage` | boolean (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`) |
+| `CLI_YES` | `cli.Config.Yes` | boolean |
+| `CLI_NO_COLOR` | `cli.Config.NoColor` | boolean |
+| `MCP_PATH` | `mcp.Config.Path` | path or `"-"` |
+| `MCP_ALLOWED_HOSTS` | `mcp.Config.AllowedHosts` | comma-separated hosts |
+| `MCP_ALLOWED_ORIGINS` | `mcp.Config.AllowedOrigins` | comma-separated origins |
+| `MCP_SESSION_TTL` | `mcp.Config.SessionTTL` | positive Go duration (`"30m"`) |
+| `MCP_REQUIRE_INITIALIZE` | `mcp.Config.RequireInitialize` | boolean |
+| `WS_PATH` | `ws.Config.Path` | path or `"-"` |
+| `WS_ALLOWED_HOSTS` | `ws.Config.AllowedHosts` | comma-separated hosts |
+| `WS_ALLOWED_ORIGINS` | `ws.Config.AllowedOrigins` | comma-separated origins |
+| `WS_MAX_MESSAGE_BYTES` | `ws.Config.MaxMessageBytes` | positive integer (bytes) |
+| `WS_MAX_IN_FLIGHT` | `ws.Config.MaxInFlight` | positive integer |
+| `WS_IDLE_TIMEOUT` | `ws.Config.IdleTimeout` | positive Go duration, or `"none"` / `"off"` (`ws.NoTimeout`) |
+| `WS_WRITE_TIMEOUT` | `ws.Config.WriteTimeout` | positive Go duration, or `"none"` / `"off"` (`ws.NoTimeout`) |
+| `CRON_LOCATION` | `cron.Config.Location` | IANA timezone (`"UTC"`, `"Europe/Rome"`) |
+| `CRON_OVERLAP` | `cron.Config.Overlap` | boolean |
+
+### Reading custom settings (`origo.Env` & `Configure`)
+
+Use `Options.Configure` to read custom settings from the same `*origo.Env`:
+
+```go
+origo.Run(origo.Options[core.App]{
+	Config:    origo.Config{HTTP: &web.Config{Addr: "127.0.0.1:8080"}},
+	EnvPrefix: "TODOAPP_",
+	Configure: func(cfg *origo.Config, env *origo.Env) {
+		cfg.App.Version = env.String("RELEASE_SHA", "dev")
+		_ = env.Require("DATABASE_URL") // fails startup if unset
+	},
+	Routes: registerRoutes,
+})
+```
+
+`origo.Env` constructors and helpers:
+
+- `origo.NewEnv(vars)` builds an isolated `*origo.Env` from a map (no process env, no `.env`). Pass `origo.NewEnv(nil)` in tests.
+- `origo.ReadEnv(dir)` loads `.env` from `dir` (missing file ignored) and overlays `os.Environ()`.
+- `origo.ReadEnvFile(path)` loads a specific file (missing file fails closed) and overlays `os.Environ()`.
+- Typed readers: `Lookup`, `String`, `Require`, `Int`, `Int64`, `Bool`, `Duration`, `List`.
+- Composition and export: `With(vars)` returns an overlaid copy, `WithPrefix(prefix)` returns a prefixed view sharing the error sink, `Export()` copies `.env` keys into `os.Setenv` without overwriting existing process variables, and `Err()` returns all collected errors.
 
 ## Per-command overrides
 
