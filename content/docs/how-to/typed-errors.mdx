@@ -86,6 +86,22 @@ Clients get the same shape as the built-in validation errors, with category `inv
 
 See [Inputs & validation](/docs/how-to/inputs-and-validation#validate-across-multiple-fields).
 
+## Find the log entry for a 500 response
+
+Add `RequestID` from `github.com/go-origo/origo/web/middleware` to your HTTP configuration.
+
+```go
+cfg := origo.Config{
+	HTTP: &web.Config{
+		Middleware: []func(http.Handler) http.Handler{
+			middleware.RequestID(),
+		},
+	},
+}
+```
+
+When a command returns an internal error, the client sees `internal error` and an `X-Request-Id` response header. Search your server logs for the same value in `request_id` to find the original error.
+
 ## What you can and can't customize
 
 **Categories are a closed set.** A client-visible error must embed exactly one of the 8 categories: `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable` or `Timeout`. You cannot add a category: `core.Failure` has an unexported method, so only these types satisfy it, and `core.Err[...]` accepts only types that implement `core.Failure` (anything else does not compile).

@@ -44,6 +44,8 @@ Mixing tagged and untagged fields on an output struct fails `Build()`.
 
 All rules compile at `Build()` and traverse nested structs, pointers, slices, and arrays.
 
+On a [`core.Sometimes[T]` field](/docs/how-to/inputs-and-validation#update-only-the-fields-a-client-sends), rules apply to `T` only when the field is present. Use `json:"done,omitzero"` on an output field to omit an absent value and keep an explicit `false`.
+
 | Category | Rules | Notes |
 | --- | --- | --- |
 | **Presence** | `required`, `omitempty` | `required` rejects zero values; `omitempty` skips remaining rules when zero |

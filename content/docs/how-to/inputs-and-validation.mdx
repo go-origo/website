@@ -20,6 +20,32 @@ type UpdateTodo struct {
 
 See the [struct tags reference](/docs/reference/struct-tags) for every supported tag and rule.
 
+## Update only the fields a client sends
+
+For a PATCH request, leaving out `done` should keep its current value. Sending `{"done": false}` should reopen the todo. Wrap the field in `core.Sometimes[T]` to tell the two cases apart.
+
+```go
+type EditTodo struct {
+	Title core.Sometimes[string]  `json:"title" validate:"required,max=100"`
+	Done  core.Sometimes[bool]    `json:"done"`
+	Note  core.Sometimes[*string] `json:"note"`
+}
+
+func (in EditTodo) Apply(todo *Todo) {
+	todo.Title = in.Title.Or(todo.Title)
+	todo.Done = in.Done.Or(todo.Done)
+	if note, ok := in.Note.Get(); ok {
+		todo.Note = note
+	}
+}
+```
+
+`Or` uses the fallback only when the field is absent. `Get` returns the value and whether the client sent it. With `Sometimes[*string]`, sending `{"note": null}` clears the note because `Get` returns `nil, true`.
+
+An omitted field skips validation. Here, `{}` leaves the todo unchanged, while `{"title": ""}` fails `required`. The generated schema marks `title` as optional.
+
+For a direct `Call` or a test, use `EditTodo{Done: core.Some(false)}` to reopen a todo or `EditTodo{Note: core.Some[*string](nil)}` to clear its note.
+
 ## Normalize input before validation
 
 Implement `InTransform(context.Context) error` on a pointer receiver to clean values before validation runs.
