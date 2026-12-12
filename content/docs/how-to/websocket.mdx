@@ -89,7 +89,7 @@ WebSocket connections also support server push alongside normal request/response
 - `core.Event[T]("todo.created")` is an unkeyed event.
 - `core.KeyedEvent[T]("todo.updated")` is a keyed event scoped to a key returned by the authorizer (published on the broker under `<name>/<key>`).
 
-Any command (HTTP, CLI, MCP, cron, gRPC, or direct `Call`) dispatches events through `*core.Events` (`app.Events()`) without importing `ws`:
+Pass the command context to `Dispatch`. Origo looks up the current application automatically, including inside listeners and nested `Call` invocations. Domain packages need no reference to the app or the WebSocket channel.
 
 - **Backend listeners** register with `app.On(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
 - **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `origo.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
@@ -109,15 +109,12 @@ origo.Run(origo.Options[core.App]{
 		Broker: hub,
 	},
 	Routes: func(app *core.App) {
-		app.Decorate("events", app.Events())
-
 		app.HTTP("POST /todos").WS("todo.create").Command(func(ctx context.Context, in struct {
-			Title  string       `json:"title" validate:"required"`
-			Events *core.Events `ext:"events"`
+			Title string `json:"title" validate:"required"`
 		}) (Todo, core.NoErrors) {
 			todo := store.Create(in.Title)
-			_ = TodoCreated.Dispatch(ctx, in.Events, todo)
-			_ = TodoUpdated.Dispatch(ctx, in.Events, strconv.Itoa(todo.ID), todo)
+			_ = TodoCreated.Dispatch(ctx, todo)
+			_ = TodoUpdated.Dispatch(ctx, strconv.Itoa(todo.ID), todo)
 			return todo, nil
 		})
 
@@ -156,7 +153,19 @@ cfg := origo.Config{
 }
 ```
 
-A WS subscription already enables publication for that event. Listing an event in `Broadcast` alone never allows a client to subscribe. Other events stay local and skip JSON encoding. A standalone worker can also use `events, err := core.NewEvents(hub, TodoUpdated)`. Check the error before dispatching.
+A WS subscription already enables publication for that event. Listing an event in `Broadcast` alone never allows a client to subscribe. Other events stay local and skip JSON encoding.
+Outside an Origo invocation, bind a dispatcher once to a parent context. For an existing app, use `ctx := core.WithEvents(parent, app.Events())`. A standalone worker can create its own dispatcher.
+
+```go
+events, err := core.NewEvents(hub, TodoUpdated)
+if err != nil {
+    return err
+}
+ctx := core.WithEvents(parent, events)
+return TodoUpdated.Dispatch(ctx, strconv.Itoa(todo.ID), todo)
+```
+
+`Dispatch` returns an error if the context has no dispatcher. Inside a command, the current application's dispatcher takes precedence over any dispatcher bound to the parent context.
 
 `Dispatch` runs local listeners in order and then attempts publication for enabled events, even when a listener fails. It returns joined errors from listeners, encoding and publication. A retry can repeat successful side effects.
 
