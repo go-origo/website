@@ -180,8 +180,10 @@ If `$unsubscribe` removes the subscription while the broker is setting it up, th
 
 ### Brokers, `Fanout`, and slow consumers
 
-- `core.NewMemoryBroker()` works out of the box for single-node processes. Its subscriber table uses copy-on-write via `atomic.Pointer`, so `Publish` takes no lock and unsubscribing inside a callback cannot deadlock.
-- Separate processes need a shared broker. [Issue #44](https://github.com/go-origo/origo/issues/44) tracks official remote adapters. You can wrap a remote `core.Broker` with `core.Fanout(remote)`. `Fanout` keeps one remote subscription per topic per process and fans messages out locally, canceling the remote subscription when the last local client leaves.
+- `core.NewMemoryBroker()` delivers events within one process. Each `Publish` calls subscribers synchronously in registration order. Concurrent publishes can overlap, and a callback can unsubscribe itself.
+- Separate processes need a shared broker. [Issue #44](https://github.com/go-origo/origo/issues/44) tracks official remote adapters. Reuse one `core.Fanout(remote)` instance across local subscribers. Each instance shares one remote subscription per exact topic and releases it when the last local subscriber leaves.
+- When calling `Broker.Subscribe` directly, always call the returned unsubscribe function after successful setup, even if the context is later canceled. Repeated and concurrent calls are safe. Callbacks can overlap, start before setup returns, or finish after unsubscribe returns. Copy the read-only payload if you need to keep it.
+- A successful `Publish` means the broker accepted the event, even if nobody was subscribed. Ordering, retries and durability depend on the broker.
 - Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and outbound pushes to `MaxPending` (default `64`). When the outbound queue fills up, the server cancels the connection and closes it with code `1013` (`slow consumer`). All active broker subscriptions are unsubscribed on disconnect or server drain.
 
 ## Authenticate during the handshake
