@@ -94,7 +94,7 @@ func Origo() origo.Config {
 }
 ```
 
-Keep local defaults in Go. At deploy time, environment variables or a `.env` file override any enabled channel setting automatically (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
+Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on enabled channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
 </Step>
 
 <Step>
@@ -147,6 +147,14 @@ func Options() origo.Options[app.App] {
 
 ## Test with the same config
 
-Commands are plain functions, so unit tests call them directly. Tests that go through a channel build the app from the same `bootstrap.Options()` with `origo.New`, pass `Env: origo.NewEnv(nil)` to stay isolated from the host environment and `.env`, override only what a test needs (such as CLI output streams), and call `web.Handler(app)`, `mcp.Handler(app)`, or `app.Exec(...)`. See [Test your app](/docs/how-to/testing).
+Call a command directly for a unit test. To go through HTTP, CLI, or MCP, pass the same options you use in `main` to `origotest.New` from `github.com/go-origo/origo/testing`.
+
+```go
+opts := bootstrap.Options()
+opts.Env = origo.NewEnv(nil)
+c := origotest.New(t, opts)
+```
+
+Setting `Env` keeps the test independent of the host environment and the local `.env` file. See [Test your app](/docs/how-to/testing) for requests and assertions.
 
 The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) uses this layout.
