@@ -31,17 +31,22 @@ if _, ok := errors.AsType[TitleTaken](err); !ok {
 
 ## Cross-channel tests with `origo/testing`
 
-Import `github.com/go-origo/origo/testing` (`package origotest`) to run commands through HTTP (`httptest`), CLI buffers, and MCP Streamable HTTP from the same `origo.Options` as `main`, with chained assertions and automatic parity checks.
+Use `origotest.New` to exercise the routes you registered in `bootstrap.Options()`. Set `opts.Env` to `origo.NewEnv(nil)` to ignore the host environment and `.env`, or pass a map to `origo.NewEnv` to test specific overrides.
 
 ```go
 import (
 	"testing"
 
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
 	origotest "github.com/go-origo/origo/testing"
+	"myapp/bootstrap"
 )
 
 func TestCreateTodoAcrossChannels(t *testing.T) {
-	c := origotest.New(t, bootstrap.Options())
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(nil)
+	c := origotest.New(t, opts)
 
 	c.HTTP("POST /v1/todos",
 		origotest.JSON(map[string]any{"title": "Buy milk"}),
@@ -98,12 +103,12 @@ if taken.Name != "Buy milk" {
 `origotest.Parity` takes a typed `*core.Command[I, O]` and input, runs it through `Call`, and encodes the same input for every enabled channel the command is bound to (HTTP path/query/body/headers/cookies, CLI flags, MCP arguments/headers). Pass middleware or resolver inputs with `origotest.With`:
 
 ```go
-origotest.Parity(t, c, createCmd, CreateTodo{Title: "Buy milk"},
+origotest.Parity(t, c, createCmd, CreateTodo{Title: ""},
 	origotest.With(auth.TokenInput{Token: "ada"}),
 )
 ```
 
-Each channel's result is normalized to `{error category, code, validation fields, JSON body}` and compared against `Call`.
+This example checks validation with an empty title. `Parity` runs the command once per channel and compares the error category, code, validation fields and JSON output with `Call`. For a command that writes to a store, use a repeatable case like this one or reset the store between calls.
 
 ## Low-level channel testing with `origo.New`
 
@@ -111,7 +116,9 @@ When you need direct access to `web.Handler`, `mcp.Handler`, `app.Exec`, or `cro
 
 ```go
 func TestPurgeJob(t *testing.T) {
-	app, err := origo.New(bootstrap.Options())
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(nil)
+	app, err := origo.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

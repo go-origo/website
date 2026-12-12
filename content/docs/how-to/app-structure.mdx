@@ -78,9 +78,6 @@ func main() { origo.Run(bootstrap.Options()) }
 package config
 
 import (
-	"cmp"
-	"os"
-
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/mcp"
@@ -90,12 +87,14 @@ import (
 func Origo() origo.Config {
 	return origo.Config{
 		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
-		HTTP: &web.Config{Addr: cmp.Or(os.Getenv("ADDR"), "127.0.0.1:8080"), Docs: &web.DocsConfig{}},
+		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
 		CLI:  &cli.Config{},
 		MCP:  &mcp.Config{Path: "/mcp"},
 	}
 }
 ```
+
+Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on enabled channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
 </Step>
 
 <Step>
@@ -148,6 +147,14 @@ func Options() origo.Options[app.App] {
 
 ## Test with the same config
 
-Commands are plain functions, so unit tests call them directly. Tests that go through HTTP, CLI, or MCP pass the same `bootstrap.Options()` straight to `origotest.New(t, bootstrap.Options())` from `github.com/go-origo/origo/testing`, which captures CLI buffers, mounts handlers without opening a port, and runs parity checks against `Call`. See [Test your app](/docs/how-to/testing).
+Call a command directly for a unit test. To go through HTTP, CLI, or MCP, pass the same options you use in `main` to `origotest.New` from `github.com/go-origo/origo/testing`.
+
+```go
+opts := bootstrap.Options()
+opts.Env = origo.NewEnv(nil)
+c := origotest.New(t, opts)
+```
+
+Setting `Env` keeps the test independent of the host environment and the local `.env` file. See [Test your app](/docs/how-to/testing) for requests and assertions.
 
 The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) uses this layout.
