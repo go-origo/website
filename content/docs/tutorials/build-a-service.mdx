@@ -212,7 +212,7 @@ func TestCreateDuplicateTitle(t *testing.T) {
 }
 ```
 
-To test through a channel (HTTP status codes with `httptest`, CLI flags, resolvers, validation), build the app with `origo.New` using the same `origo.Options` as `main`. See [Test your app](/docs/how-to/testing).
+To test through HTTP, CLI, and MCP with the same `origo.Options` as `main`, pass it to `origotest.New(t, opts)` from `github.com/go-origo/origo/testing` (or call `origo.New` directly). See [Test your app](/docs/how-to/testing).
 </Step>
 </Steps>
 

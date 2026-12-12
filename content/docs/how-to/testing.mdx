@@ -1,6 +1,6 @@
 ---
 title: Test your app & check wiring
-description: Unit-test commands directly or through HTTP, CLI, Call, and cron with origo.New, and catch registration bugs with origo-check.
+description: Test commands directly or across HTTP, CLI, MCP, and Call with github.com/go-origo/origo/testing, and catch registration bugs with origo-check.
 ---
 
 ## Test a command directly
@@ -29,95 +29,85 @@ if _, ok := errors.AsType[TitleTaken](err); !ok {
 }
 ```
 
-## Build an app in tests with `origo.New`
+## Cross-channel tests with `origo/testing`
 
-`origo.New` takes the same `origo.Options` as `origo.Run`, registers the routes, runs `Build()`, and returns `(*S, error)` without starting any server. Wiring errors come back as the returned `error`.
-
-### Test HTTP routes without opening a port
-
-`web.Handler(app)` returns the app's `http.Handler` for `net/http/httptest`:
+Import `github.com/go-origo/origo/testing` (`package origotest`) to run commands through HTTP (`httptest`), CLI buffers, and MCP Streamable HTTP from the same `origo.Options` as `main`, with chained assertions and automatic parity checks.
 
 ```go
-func TestCreateTodoHTTP(t *testing.T) {
-	app, err := origo.New(bootstrap.Options())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := web.Handler(app)
-	if err != nil {
-		t.Fatal(err)
-	}
+import (
+	"testing"
 
-	req := httptest.NewRequest("POST", "/v1/todos", strings.NewReader(`{"title":"Buy milk"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "secret-ada")
+	origotest "github.com/go-origo/origo/testing"
+)
 
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+func TestCreateTodoAcrossChannels(t *testing.T) {
+	c := origotest.New(t, bootstrap.Options())
 
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("got status %d: %s", rec.Code, rec.Body.String())
-	}
+	c.HTTP("POST /v1/todos",
+		origotest.JSON(map[string]any{"title": "Buy milk"}),
+		origotest.Header("Authorization", "ada"),
+	).OK().Status(201).Header("Location", "/v1/todos/1").JSON("title", "Buy milk")
+
+	c.CLI("todo", "create", "Buy bread", "--authorization", "ada").
+		OK().JSON("title", "Buy bread")
+
+	c.MCP("todo_create", map[string]any{"title": "Buy eggs"},
+		origotest.Header("Authorization", "ada"),
+	).OK().JSON("title", "Buy eggs")
+
+	c.HTTP("POST /v1/todos",
+		origotest.JSON(map[string]any{}),
+		origotest.Header("Authorization", "ada"),
+	).Category(core.CategoryInvalid).Field("title", "is required")
 }
 ```
 
-### Test CLI commands with in-memory streams
+`origotest.New` clones `Config`, redirects `CLI.Out` and `CLI.Err` to in-memory buffers, mounts `web.Handler` and `mcp.Handler` without opening a port, and runs the MCP `initialize` plus `Mcp-Session-Id` handshake automatically. Pass `origotest.WithConfig`, `WithHTTP`, `WithCLI`, or `WithMCP` to adjust channel settings for a single test without mutating the shared config.
 
-Override `CLI.Out` and `CLI.Err` with `bytes.Buffer` streams and invoke `app.Exec(ctx, args...)`:
+### Assertions on `*origotest.Result`
+
+Each call returns a `*origotest.Result` (`Channel`, `StatusCode`, `Headers`, `Body`, `Stderr`, `Err`) with chainable assertions that call `t.Helper()` and `t.Errorf`:
+
+| Method | Checks |
+| --- | --- |
+| `OK()` | no error (2xx on HTTP, status 0 on CLI/MCP) |
+| `Status(n)` | HTTP status code, CLI exit code, or MCP status (`0` / `1`) |
+| `JSON(path, want)` | value at a dotted path (`items.0.title`) equals `want` after JSON round-trip |
+| `JSONEq(want)` | entire JSON body, ignoring key order and whitespace |
+| `Category(c)` / `Code(s)` | error category or code |
+| `Field(name, msg)` | validation error contains `name` (and `msg` substring, if given) |
+| `Header(k, v)` | HTTP response header value |
+| `Decode(&v)` | unmarshal `Body` with Origo's JSON codec (preserving `time.Duration`) |
+
+To assert a specific declared failure type and inspect its extra JSON fields, use `origotest.ErrorIs[T]`:
 
 ```go
-func TestGreetCLI(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	app, err := origo.New(origo.Options[core.App]{
-		Config: origo.Config{
-			CLI: &cli.Config{Out: &stdout, Err: &stderr},
-		},
-		Routes: func(app *core.App) {
-			app.CLI("greet").Command(Greet)
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+dup := c.HTTP("POST /v1/todos",
+	origotest.JSON(map[string]any{"title": "Buy milk"}),
+	origotest.Header("Authorization", "ada"),
+).Category(core.CategoryConflict).Code("title_taken")
 
-	if err := app.Exec(t.Context(), "greet", "--name", "Ada"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stdout.String(), "Hello, Ada!") {
-		t.Fatalf("unexpected output: %s", stdout.String())
-	}
+taken := origotest.ErrorIs[TitleTaken](t, dup)
+if taken.Name != "Buy milk" {
+	t.Fatalf("got %q", taken.Name)
 }
 ```
 
-### Test through the full pipeline with `Call`
+### Cross-channel parity checks
 
-Keep the typed command handle returned in `Routes`, then invoke `cmd.Call` with `core.WithInput` for middleware or resolver inputs:
+`origotest.Parity` takes a typed `*core.Command[I, O]` and input, runs it through `Call`, and encodes the same input for every enabled channel the command is bound to (HTTP path/query/body/headers/cookies, CLI flags, MCP arguments/headers). Pass middleware or resolver inputs with `origotest.With`:
 
 ```go
-func TestCreateTodoCall(t *testing.T) {
-	var create *core.Command[CreateTodo, Todo]
-	opts := bootstrap.Options()
-	opts.Routes = func(a *app.App) {
-		create = a.WithAuth().HTTP("POST /v1/todos").Command(store.Create)
-	}
-	if _, err := origo.New(opts); err != nil {
-		t.Fatal(err)
-	}
-
-	ctx := core.WithInput(t.Context(), TokenInput{Token: "secret-ada"})
-	out, err := create.Call(ctx, CreateTodo{Title: "Buy milk"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if out.Title != "Buy milk" {
-		t.Fatalf("got %q, want %q", out.Title, "Buy milk")
-	}
-}
+origotest.Parity(t, c, createCmd, CreateTodo{Title: "Buy milk"},
+	origotest.With(auth.TokenInput{Token: "ada"}),
+)
 ```
 
-### Test scheduled jobs deterministically
+Each channel's result is normalized to `{error category, code, validation fields, JSON body}` and compared against `Call`.
 
-`cron.Trigger` executes a scheduled command once through the full cron pipeline without waiting for wall-clock ticks:
+## Low-level channel testing with `origo.New`
+
+When you need direct access to `web.Handler`, `mcp.Handler`, `app.Exec`, or `cron.Trigger`, build the app directly with `origo.New`:
 
 ```go
 func TestPurgeJob(t *testing.T) {
@@ -139,10 +129,6 @@ func TestPurgeJob(t *testing.T) {
 	}
 }
 ```
-
-<Callout type="info">
-  A higher-level <code>origotest</code> package is planned for concise assertions and one-line cross-channel parity checks built on top of the same <code>origo.Options</code>.
-</Callout>
 
 ## Catch wiring mistakes with `origo-check`
 

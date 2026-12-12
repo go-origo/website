@@ -148,6 +148,6 @@ func Options() origo.Options[app.App] {
 
 ## Test with the same config
 
-Commands are plain functions, so unit tests call them directly. Tests that go through a channel build the app from the same `bootstrap.Options()` with `origo.New`, overriding only what a test needs (such as the CLI output streams), and call `web.Handler(app)`, `mcp.Handler(app)`, or `app.Exec(...)`. See [Test your app](/docs/how-to/testing).
+Commands are plain functions, so unit tests call them directly. Tests that go through HTTP, CLI, or MCP pass the same `bootstrap.Options()` straight to `origotest.New(t, bootstrap.Options())` from `github.com/go-origo/origo/testing`, which captures CLI buffers, mounts handlers without opening a port, and runs parity checks against `Call`. See [Test your app](/docs/how-to/testing).
 
 The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) uses this layout.
