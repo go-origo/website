@@ -82,19 +82,22 @@ origo.Config{
 }
 ```
 
-## Push events with typed topics
+## Push events with `core.Event` and `Subscribe`
 
-WebSocket connections also support server push alongside normal request/response calls. Declare topics in `core` so any command (HTTP, CLI, MCP, cron, gRPC, or direct `Call`) can publish without importing `ws`:
+WebSocket connections also support server push alongside normal request/response calls. Events are declared once in `core` and stay **private to the backend by default**:
 
-- `core.Topic[T]("todo.created")` is an unkeyed topic (every subscriber receives every event).
-- `core.KeyedTopic[T]("todo.updated")` is a keyed topic scoped to a key returned by the authorizer (published under `<name>/<key>`).
+- `core.Event[T]("todo.created")` is an unkeyed event.
+- `core.KeyedEvent[T]("todo.updated")` is a keyed event scoped to a key returned by the authorizer (published on the broker under `<name>/<key>`).
 
-Provide a `core.Broker` in `ws.Config.Broker` and register each topic with `.WS(...).Subscribe(topic, authorizer)`. An unkeyed topic requires an authorizer returning `core.NoOutput`; a keyed topic requires `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
+Any command (HTTP, CLI, MCP, cron, gRPC, or direct `Call`) dispatches events through `*core.Events` (`app.Events()`) without importing `ws`:
+
+- **Backend listeners** register with `app.On(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
+- **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `ws.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
 
 ```go
 var (
-	TodoCreated = core.Topic[Todo]("todo.created")
-	TodoUpdated = core.KeyedTopic[Todo]("todo.updated")
+	TodoCreated = core.Event[Todo]("todo.created")
+	TodoUpdated = core.KeyedEvent[Todo]("todo.updated")
 )
 
 hub := core.NewMemoryBroker()
@@ -105,18 +108,22 @@ origo.Run(origo.Options[core.App]{
 		WS:   &ws.Config{Broker: hub},
 	},
 	Routes: func(app *core.App) {
-		app.Decorate("broker", core.Broker(hub))
+		app.Decorate("events", app.Events())
 
 		app.HTTP("POST /todos").WS("todo.create").Command(func(ctx context.Context, in struct {
-			Title  string      `json:"title" validate:"required"`
-			Broker core.Broker `ext:"broker"`
+			Title  string       `json:"title" validate:"required"`
+			Events *core.Events `ext:"events"`
 		}) (Todo, core.NoErrors) {
 			todo := store.Create(in.Title)
-			_ = TodoCreated.Publish(ctx, in.Broker, todo)
-			_ = TodoUpdated.Publish(ctx, in.Broker, strconv.Itoa(todo.ID), todo)
+			_ = TodoCreated.Dispatch(ctx, in.Events, todo)
+			_ = TodoUpdated.Dispatch(ctx, in.Events, strconv.Itoa(todo.ID), todo)
 			return todo, nil
 		})
 
+		// Backend listener (in-process, typed command).
+		app.On(TodoCreated).Command(SendWelcomeMail)
+
+		// Client push (opt-in, authorized per connection).
 		app.WS("todo.created").Subscribe(TodoCreated, func(_ context.Context, in struct {
 			User User `ext:"auth"`
 		}) (core.NoOutput, core.NoErrors) {

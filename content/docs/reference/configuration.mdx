@@ -117,7 +117,7 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
 | `Compression` | `false` | Negotiate `permessage-deflate` when offered |
 | `DisableMethods` | `false` | Disable the built-in `$methods` and `$topics` discovery calls |
-| `Broker` | `nil` | `core.Broker` backing server push; required at `Build()` when any topic is subscribed |
+| `Broker` | `nil` | `core.Broker` backing server push; required at `Build()` when any event is subscribed on WS |
 | `MaxPending` | `64` | Bounded outbound push queue per connection; overflow closes with code `1013` |
 | `MaxSubscriptions` | `32` | Max active subscriptions per connection |
 
