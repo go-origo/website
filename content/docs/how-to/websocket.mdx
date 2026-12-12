@@ -9,17 +9,20 @@ description: Multiplex typed commands over a single RFC 6455 WebSocket connectio
 
 ## Register WebSocket methods
 
-Attach `ws.New(...)` alongside `web` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
+Set `WS` next to `HTTP` in `origo.Config` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
 
 ```go
-app := core.New(core.App{},
-	web.New(web.Config{Addr: ":8080"}),
-	ws.New(ws.Config{}),
-)
-
-todos := app.WS("todo").Branch()
-todos.WS("create").Command(createTodo) // method "todo.create"
-todos.WS("list").Command(listTodos)    // method "todo.list"
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP: &web.Config{Addr: ":8080"},
+		WS:   &ws.Config{},
+	},
+	Routes: func(app *core.App) {
+		todos := app.WS("todo").Branch()
+		todos.WS("create").Command(createTodo) // method "todo.create"
+		todos.WS("list").Command(listTodos)    // method "todo.list"
+	},
+})
 ```
 
 To mount on your own `http.ServeMux` instead of `web`:
@@ -75,7 +78,9 @@ Clients can call the built-in `$methods` method to list all registered methods w
 `$methods` responds before middleware runs. Disable it when you don't want public discovery:
 
 ```go
-ws.New(ws.Config{DisableMethods: true})
+origo.Config{
+	WS: &ws.Config{DisableMethods: true},
+}
 ```
 
 ## Authenticate during the handshake
@@ -153,12 +158,14 @@ The origin check protects browsers against cross-site WebSocket hijacking. It do
 ## Enable subprotocols & compression
 
 ```go
-ws.New(ws.Config{
-	Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
-	Compression:    true,                           // negotiate permessage-deflate
-	AllowedHosts:   []string{"api.example.com"},
-	AllowedOrigins: []string{"https://app.example.com"},
-})
+origo.Config{
+	WS: &ws.Config{
+		Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
+		Compression:    true,                           // negotiate permessage-deflate
+		AllowedHosts:   []string{"api.example.com"},
+		AllowedOrigins: []string{"https://app.example.com"},
+	},
+}
 ```
 
 ## Graceful shutdown

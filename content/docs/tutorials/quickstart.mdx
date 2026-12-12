@@ -26,9 +26,8 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"os"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/mcp"
@@ -48,22 +47,21 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 }
 
 func main() {
-	app := core.New(core.App{},
-		web.New(web.Config{Addr: ":8080", Title: "Greetings"}),
-		cli.New(cli.Config{Name: "hello"}),
-		mcp.New(mcp.Config{Name: "greetings"}),
-	)
-
-	app.HTTP("POST /greet").
-		CLI("greet").
-		MCP("greet").
-		Doc(core.Doc{Summary: "Greet someone by name"}).
-		Command(Greet)
-
-	if err := app.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(core.ExitCode(err))
-	}
+	origo.Run(origo.Options[core.App]{
+		Config: origo.Config{
+			App:  origo.AppConfig{Name: "Greetings"},
+			HTTP: &web.Config{Addr: ":8080"},
+			CLI:  &cli.Config{},
+			MCP:  &mcp.Config{},
+		},
+		Routes: func(app *core.App) {
+			app.HTTP("POST /greet").
+				CLI("greet").
+				MCP("greet").
+				Doc(core.Doc{Summary: "Greet someone by name"}).
+				Command(Greet)
+		},
+	})
 }
 ```
 </Step>

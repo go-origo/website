@@ -3,14 +3,59 @@ title: Channel configuration
 description: Every channel Config struct and default value in one reference table.
 ---
 
-Pass a `Config` struct when attaching each channel. Omitted fields use the defaults below.
+Configure the whole app in one `origo.Config`, passed to `origo.New` or `origo.Run`. Each channel has its own pointer field: a `nil` field leaves that channel out of the app, and a non-nil one enables it. Omitted fields inside a channel config use the defaults below.
 
 ```go
-app := core.New(core.App{},
-	web.New(web.Config{Addr: ":9000", Title: "Todos", Docs: &web.DocsConfig{}}),
-	cli.New(cli.Config{Name: "todos"}),
-)
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
+		HTTP: &web.Config{Addr: ":9000", Docs: &web.DocsConfig{}},
+		CLI:  &cli.Config{},
+		// MCP, WS and Cron are nil: the app has no such channels.
+	},
+})
 ```
+
+## App (`origo.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `App` | zero `origo.AppConfig` | Settings shared by every channel (see below) |
+| `HTTP` | `nil` | `*web.Config`. Non-nil adds the HTTP channel |
+| `CLI` | `nil` | `*cli.Config`. Non-nil adds the command line channel |
+| `MCP` | `nil` | `*mcp.Config`. Non-nil adds the MCP channel |
+| `WS` | `nil` | `*ws.Config`. Non-nil adds the WebSocket channel |
+| `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
+| `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
+
+`origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
+
+### Shared settings (`origo.AppConfig`)
+
+Each field fills the matching channel field only when that field is empty, so a value set on the channel always wins.
+
+| Field | Fills |
+| --- | --- |
+| `Name` | `web.Config.Title`, `mcp.Config.Name`, `cli.Config.Name` |
+| `Version` | `web.Config.Version`, `mcp.Config.Version` |
+| `Description` | `web.Config.Description` |
+
+### Bootstrap (`origo.Options`, `origo.New`, `origo.Run`)
+
+| Field of `origo.Options[S]` | Purpose |
+| --- | --- |
+| `App` | Your app value with its extensions configured, such as `App{Auth: auth.New[App](cfg)}`. The zero value works when no extension needs configuration |
+| `Config` | The `origo.Config` above |
+| `Routes` | `func(*S)` that registers the commands. It may be `nil` |
+
+- `origo.New(opts)` creates the app, calls `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup (`defer db.Close()`), or when mounting `web.Handler(app)` in an existing `http.Server`.
+- `origo.Run(opts)` calls `origo.New(opts)` and then `app.Run()` with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On failure it prints the error to stderr and exits with `core.ExitCode(err)`.
+
+See [Organize an app](/docs/how-to/app-structure) for a full layout.
+
+<Callout type="info">
+  <code>origo.Config</code> is the only way to configure channels. The built-in ones (<code>web</code>, <code>cli</code>, <code>mcp</code>, <code>ws</code>, <code>cron</code>) can only be set through their own field: passing <code>web.New(...)</code> in <code>Channels</code> fails at <code>Build()</code> with <code>origo: the http channel is configured with Config.HTTP, not Config.Channels</code>.
+</Callout>
 
 ## HTTP (`web.Config`)
 
@@ -109,12 +154,15 @@ type App struct {
 	grpc.GRPCOptions[App] // from the grpc module
 }
 
-app := core.New(App{}, web.New(web.Config{}), mcp.New(mcp.Config{}), cron.New(cron.Config{}))
+origo.Run(origo.Options[App]{
+	Config: origo.Config{HTTP: &web.Config{}, MCP: &mcp.Config{}, Cron: &cron.Config{}},
+	Routes: func(app *App) {
+		app.HTTP("POST /imports").MaxBody(50 << 20).HTTPReadTimeout(5 * time.Minute).Command(importTodos)
+		app.Cron("0 9 * * *").CronLocation(rome).Command(sendDigest)
 
-app.HTTP("POST /imports").MaxBody(50 << 20).HTTPReadTimeout(5 * time.Minute).Command(importTodos)
-app.Cron("0 9 * * *").CronLocation(rome).Command(sendDigest)
-
-internal := app.HTTP("/internal").Undocumented().Branch() // applies to every command in the branch
+		internal := app.HTTP("/internal").Undocumented().Branch() // applies to every command in the branch
+	},
+})
 ```
 
 | Extension | Method | Overrides | Accepts |
@@ -137,8 +185,12 @@ internal := app.HTTP("/internal").Undocumented().Branch() // applies to every co
 Apps built on `core.App` cannot embed extensions. They set the same values with `Set` and the exported keys, and the type is then checked at `Build()` instead of at compile time:
 
 ```go
-app := core.New(core.App{}, web.New(web.Config{}))
-app.HTTP("POST /imports").Set(web.MaxBody, 50<<20).Set(web.ReadTimeout, 5*time.Minute).Command(importTodos)
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{HTTP: &web.Config{}},
+	Routes: func(app *core.App) {
+		app.HTTP("POST /imports").Set(web.MaxBody, 50<<20).Set(web.ReadTimeout, 5*time.Minute).Command(importTodos)
+	},
+})
 ```
 
 | Key | Value type |

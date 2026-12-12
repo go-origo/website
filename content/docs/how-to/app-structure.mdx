@@ -1,0 +1,153 @@
+---
+title: Organize an app
+description: Start the app with origo.Run, configure every channel in one origo.Config, and split a larger app into bootstrap, config and routes packages, Laravel style.
+---
+
+## Configure channels in one place
+
+`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its `origo.Config`, and the `Routes` that register the commands. `origo.Config` has one pointer field per channel. A `nil` field leaves the channel out of the app. `&web.Config{}` enables it with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
+
+```go
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
+		HTTP: &web.Config{Addr: ":8080"},
+		CLI:  &cli.Config{},
+		MCP:  &mcp.Config{Path: "/mcp"},
+		// WS and Cron are nil: no WebSocket or cron channel.
+	},
+	Routes: func(app *core.App) {
+		app.HTTP("GET /todos").CLI("todo list").MCP("todo_list").Command(listTodos)
+	},
+})
+```
+
+`App.Name`, `App.Version` and `App.Description` are set once. They fill the OpenAPI `info` block, the MCP `serverInfo` and the CLI help title, unless a channel sets its own value. See the [configuration reference](/docs/reference/configuration#app-origoconfig) for every field.
+
+<Callout type="info">
+  Turning a channel off is a one-line change. If a command is still bound to it, for example <code>.CLI("todo list")</code> with <code>CLI: nil</code>, <code>Build()</code> fails and names the missing channel, so nothing is silently left unreachable.
+</Callout>
+
+## Add gRPC and other channels
+
+Channels from other modules go in `Channels`. They are added after the built-in ones. The built-in channels can only be set through their own field: `web.New(...)` in `Channels` fails at `Build()`.
+
+```go
+origo.Config{
+	HTTP:     &web.Config{},
+	Channels: []core.Channel{grpc.New(grpc.Config{Reflection: true})},
+}
+```
+
+## Split a larger app
+
+For more than a handful of commands, keep `main.go` to one line and give each concern its own package:
+
+```text
+myapp/
+├── main.go            origo.Run(bootstrap.Options())
+├── bootstrap/app.go   builds origo.Options: app, config, routes
+├── config/origo.go    origo.Config, reads env vars
+├── routes/routes.go   registers commands on the app
+├── app/app.go         the App type and its extensions
+└── todos/             domain commands, no transport imports
+```
+
+<Steps>
+<Step>
+### `main.go`
+
+```go title="main.go"
+package main
+
+import (
+	"github.com/go-origo/origo"
+	"example.com/myapp/bootstrap"
+)
+
+func main() { origo.Run(bootstrap.Options()) }
+```
+
+`origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. If `main` needs deferred cleanup (such as `defer db.Close()`), call `origo.New(bootstrap.Options())` and run `app.Run()` yourself.
+</Step>
+
+<Step>
+### `config/origo.go`
+
+```go title="config/origo.go"
+package config
+
+import (
+	"cmp"
+	"os"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/mcp"
+	"github.com/go-origo/origo/web"
+)
+
+func Origo() origo.Config {
+	return origo.Config{
+		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
+		HTTP: &web.Config{Addr: cmp.Or(os.Getenv("ADDR"), "127.0.0.1:8080"), Docs: &web.DocsConfig{}},
+		CLI:  &cli.Config{},
+		MCP:  &mcp.Config{Path: "/mcp"},
+	}
+}
+```
+</Step>
+
+<Step>
+### `routes/routes.go`
+
+```go title="routes/routes.go"
+package routes
+
+import (
+	"example.com/myapp/app"
+	"example.com/myapp/todos"
+)
+
+func Register(a *app.App) {
+	v1 := a.HTTP("/v1").CLI("todo").Branch()
+	v1.HTTP("POST /todos").CLI("create").MCP("todo_create").Command(todos.Create)
+	v1.HTTP("GET /todos").CLI("list").MCP("todo_list").Command(todos.List)
+}
+```
+</Step>
+
+<Step>
+### `bootstrap/app.go`
+
+```go title="bootstrap/app.go"
+package bootstrap
+
+import (
+	"os"
+
+	"github.com/go-origo/origo"
+	"example.com/myapp/app"
+	"example.com/myapp/auth"
+	"example.com/myapp/config"
+	"example.com/myapp/routes"
+)
+
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		App:    app.App{Auth: auth.New[app.App](auth.Config{Secret: os.Getenv("SECRET")})},
+		Config: config.Origo(),
+		Routes: routes.Register,
+	}
+}
+```
+
+`App` holds the app value with its [extensions](/docs/explanation/extensions) configured. Leave it as the zero value when no extension needs configuration.
+</Step>
+</Steps>
+
+## Test with the same config
+
+Commands are plain functions, so unit tests call them directly. Tests that go through a channel build the app from the same `bootstrap.Options()` with `origo.New`, overriding only what a test needs (such as the CLI output streams), and call `web.Handler(app)`, `mcp.Handler(app)`, or `app.Exec(...)`. See [Test your app](/docs/how-to/testing).
+
+The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) uses this layout.

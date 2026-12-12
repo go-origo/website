@@ -11,14 +11,20 @@ The gRPC channel lives in its own Go module so `grpc-go` stays out of the root m
 go get github.com/go-origo/origo/grpc
 ```
 
+gRPC is a separate module, so `origo.Config` has no `GRPC` field. Add the channel through `Channels`:
+
 ```go
 import "github.com/go-origo/origo/grpc"
 
-app := core.New(core.App{}, grpc.New(grpc.Config{
-	Addr:       "127.0.0.1:9090",
-	Reflection: true,
-	Health:     true,
-}))
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		Channels: []core.Channel{grpc.New(grpc.Config{
+			Addr:       "127.0.0.1:9090",
+			Reflection: true,
+			Health:     true,
+		})},
+	},
+})
 ```
 
 ## Register RPC methods
