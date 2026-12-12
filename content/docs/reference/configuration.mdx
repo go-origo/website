@@ -157,6 +157,7 @@ Rules:
 - **Only enabled channels.** `HTTP_ADDR` does nothing when `Config.HTTP` is `nil`. Environment variables never turn on a disabled channel.
 - **Fail closed.** Invalid integers, booleans, durations, timezones, non-positive limits, or malformed `.env` lines fail `New` and `Run` with the variable name (or file and line number).
 - **No mutation.** `New` and `Run` shallow-copy `Config` and each enabled channel struct before applying overrides or calling `Configure`.
+- **`.env` format (`godotenv`).** Blank lines and `#` comment lines are ignored; UTF-8 BOM and CRLF/CR are normalized. Keys match `[A-Za-z0-9_.-]` with an optional `export` prefix and `=` or `:` separator. Single-quoted values stay literal across lines (no escape or variable expansion). Double-quoted values span lines and expand `\n`, `\r`, `\\`, `\"`, `\$`, plus `$VAR` / `${VAR}`. Unquoted values trim surrounding horizontal whitespace, strip inline `#` comments preceded by whitespace (including `FOO= # comment` → `""`, while `COLOR=#38bdf8` stays intact), and expand `$VAR` / `${VAR}` from previously parsed keys first, then the process environment. Syntax errors, NUL bytes, and files over 1 MiB fail closed with `file:line`.
 
 ```dotenv title=".env"
 APP_NAME=Todos
