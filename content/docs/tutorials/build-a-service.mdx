@@ -212,7 +212,7 @@ func TestCreateDuplicateTitle(t *testing.T) {
 }
 ```
 
-Tests that go through a channel (HTTP status codes, CLI flags, resolvers, validation) need a built app. They will use the upcoming testing package, which builds the app from the same `origo.Options` as `main`.
+To test through a channel (HTTP status codes with `httptest`, CLI flags, resolvers, validation), build the app with `origo.New` using the same `origo.Options` as `main`. See [Test your app](/docs/how-to/testing).
 </Step>
 </Steps>
 

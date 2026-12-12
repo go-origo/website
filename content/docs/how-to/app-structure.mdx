@@ -5,7 +5,7 @@ description: Start the app with origo.Run, configure every channel in one origo.
 
 ## Configure channels in one place
 
-`origo.Run` is the only way to create and start an app. It takes `origo.Options`: your app value, its `origo.Config`, and the `Routes` that register the commands. `origo.Config` has one pointer field per channel. A `nil` field leaves the channel out of the app. `&web.Config{}` enables it with its defaults.
+`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its `origo.Config`, and the `Routes` that register the commands. `origo.Config` has one pointer field per channel. A `nil` field leaves the channel out of the app. `&web.Config{}` enables it with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
 
 ```go
 origo.Run(origo.Options[core.App]{
@@ -68,7 +68,7 @@ import (
 func main() { origo.Run(bootstrap.Options()) }
 ```
 
-`origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`.
+`origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. If `main` needs deferred cleanup (such as `defer db.Close()`), call `origo.New(bootstrap.Options())` and run `app.Run()` yourself.
 </Step>
 
 <Step>
@@ -148,6 +148,6 @@ func Options() origo.Options[app.App] {
 
 ## Test with the same config
 
-Commands are plain functions, so unit tests call them directly. Tests that go through a channel will build the app from the same `bootstrap.Options()` with the upcoming testing package, overriding only what a test needs, such as the CLI output streams. See [Test your app](/docs/how-to/testing).
+Commands are plain functions, so unit tests call them directly. Tests that go through a channel build the app from the same `bootstrap.Options()` with `origo.New`, overriding only what a test needs (such as the CLI output streams), and call `web.Handler(app)`, `mcp.Handler(app)`, or `app.Exec(...)`. See [Test your app](/docs/how-to/testing).
 
 The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) uses this layout.

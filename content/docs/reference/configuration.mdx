@@ -3,7 +3,7 @@ title: Channel configuration
 description: Every channel Config struct and default value in one reference table.
 ---
 
-Configure the whole app in one `origo.Config`, passed to `origo.Run`, the only way to create and start an app. Each channel has its own pointer field: a `nil` field leaves that channel out of the app, and a non-nil one enables it. Omitted fields inside a channel config use the defaults below.
+Configure the whole app in one `origo.Config`, passed to `origo.New` or `origo.Run`. Each channel has its own pointer field: a `nil` field leaves that channel out of the app, and a non-nil one enables it. Omitted fields inside a channel config use the defaults below.
 
 ```go
 origo.Run(origo.Options[core.App]{
@@ -28,7 +28,7 @@ origo.Run(origo.Options[core.App]{
 | `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
 | `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
 
-`origo.Run` copies each channel config, so it never changes the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
+`origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
 
 ### Shared settings (`origo.AppConfig`)
 
@@ -40,7 +40,7 @@ Each field fills the matching channel field only when that field is empty, so a 
 | `Version` | `web.Config.Version`, `mcp.Config.Version` |
 | `Description` | `web.Config.Description` |
 
-### Bootstrap (`origo.Options`, `origo.Run`)
+### Bootstrap (`origo.Options`, `origo.New`, `origo.Run`)
 
 | Field of `origo.Options[S]` | Purpose |
 | --- | --- |
@@ -48,7 +48,10 @@ Each field fills the matching channel field only when that field is empty, so a 
 | `Config` | The `origo.Config` above |
 | `Routes` | `func(*S)` that registers the commands. It may be `nil` |
 
-`origo.Run(opts)` creates the app, calls `Routes`, and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On failure it prints the error to stderr and exits with `core.ExitCode(err)`. There is no other public constructor. See [Organize an app](/docs/how-to/app-structure) for a full layout.
+- `origo.New(opts)` creates the app, calls `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup (`defer db.Close()`), or when mounting `web.Handler(app)` in an existing `http.Server`.
+- `origo.Run(opts)` calls `origo.New(opts)` and then `app.Run()` with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On failure it prints the error to stderr and exits with `core.ExitCode(err)`.
+
+See [Organize an app](/docs/how-to/app-structure) for a full layout.
 
 <Callout type="info">
   <code>origo.Config</code> is the only way to configure channels. The built-in ones (<code>web</code>, <code>cli</code>, <code>mcp</code>, <code>ws</code>, <code>cron</code>) can only be set through their own field: passing <code>web.New(...)</code> in <code>Channels</code> fails at <code>Build()</code> with <code>origo: the http channel is configured with Config.HTTP, not Config.Channels</code>.

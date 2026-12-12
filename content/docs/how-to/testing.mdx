@@ -1,6 +1,6 @@
 ---
 title: Test your app & check wiring
-description: Unit-test commands as plain Go functions, and catch registration bugs with origo-check.
+description: Unit-test commands directly or through HTTP, CLI, Call, and cron with origo.New, and catch registration bugs with origo-check.
 ---
 
 ## Test a command directly
@@ -29,10 +29,119 @@ if _, ok := errors.AsType[TitleTaken](err); !ok {
 }
 ```
 
-## Test through a channel
+## Build an app in tests with `origo.New`
+
+`origo.New` takes the same `origo.Options` as `origo.Run`, registers the routes, runs `Build()`, and returns `(*S, error)` without starting any server. Wiring errors come back as the returned `error`.
+
+### Test HTTP routes without opening a port
+
+`web.Handler(app)` returns the app's `http.Handler` for `net/http/httptest`:
+
+```go
+func TestCreateTodoHTTP(t *testing.T) {
+	app, err := origo.New(bootstrap.Options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("POST", "/v1/todos", strings.NewReader(`{"title":"Buy milk"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "secret-ada")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("got status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+```
+
+### Test CLI commands with in-memory streams
+
+Override `CLI.Out` and `CLI.Err` with `bytes.Buffer` streams and invoke `app.Exec(ctx, args...)`:
+
+```go
+func TestGreetCLI(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app, err := origo.New(origo.Options[core.App]{
+		Config: origo.Config{
+			CLI: &cli.Config{Out: &stdout, Err: &stderr},
+		},
+		Routes: func(app *core.App) {
+			app.CLI("greet").Command(Greet)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.Exec(t.Context(), "greet", "--name", "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "Hello, Ada!") {
+		t.Fatalf("unexpected output: %s", stdout.String())
+	}
+}
+```
+
+### Test through the full pipeline with `Call`
+
+Keep the typed command handle returned in `Routes`, then invoke `cmd.Call` with `core.WithInput` for middleware or resolver inputs:
+
+```go
+func TestCreateTodoCall(t *testing.T) {
+	var create *core.Command[CreateTodo, Todo]
+	opts := bootstrap.Options()
+	opts.Routes = func(a *app.App) {
+		create = a.WithAuth().HTTP("POST /v1/todos").Command(store.Create)
+	}
+	if _, err := origo.New(opts); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := core.WithInput(t.Context(), TokenInput{Token: "secret-ada"})
+	out, err := create.Call(ctx, CreateTodo{Title: "Buy milk"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Title != "Buy milk" {
+		t.Fatalf("got %q, want %q", out.Title, "Buy milk")
+	}
+}
+```
+
+### Test scheduled jobs deterministically
+
+`cron.Trigger` executes a scheduled command once through the full cron pipeline without waiting for wall-clock ticks:
+
+```go
+func TestPurgeJob(t *testing.T) {
+	app, err := origo.New(bootstrap.Options())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var purgeInfo *core.Info
+	for _, cmd := range app.Commands() {
+		if cmd.Address("cron") != "" {
+			purgeInfo = cmd
+			break
+		}
+	}
+
+	if err := cron.Trigger(t.Context(), app, purgeInfo); err != nil {
+		t.Fatal(err)
+	}
+}
+```
 
 <Callout type="info">
-  <code>origo.Run</code> is the only way to create an app, and it runs it. Tests that go through a channel (HTTP status codes and headers with <code>httptest</code>, CLI flags and output, resolvers, validation, <code>cron.Trigger</code>) need a built app that is not running. They use the upcoming testing package, which builds the app from the same <code>origo.Options</code> as <code>main</code> and overrides only what a test needs, such as the CLI output streams.
+  A higher-level <code>origotest</code> package is planned for concise assertions and one-line cross-channel parity checks built on top of the same <code>origo.Options</code>.
 </Callout>
 
 ## Catch wiring mistakes with `origo-check`
