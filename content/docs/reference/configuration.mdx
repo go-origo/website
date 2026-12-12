@@ -116,7 +116,10 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `WriteTimeout` | `10s` | Per-frame write deadline |
 | `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
 | `Compression` | `false` | Negotiate `permessage-deflate` when offered |
-| `DisableMethods` | `false` | Disable the built-in `$methods` discovery call |
+| `DisableMethods` | `false` | Disable the built-in `$methods` and `$topics` discovery calls |
+| `Broker` | `nil` | `core.Broker` backing server push; required at `Build()` when any topic is subscribed |
+| `MaxPending` | `64` | Bounded outbound push queue per connection; overflow closes with code `1013` |
+| `MaxSubscriptions` | `32` | Max active subscriptions per connection |
 
 ## gRPC (`grpc.Config`)
 

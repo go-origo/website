@@ -1,11 +1,7 @@
 ---
 title: Serve WebSocket calls
-description: Multiplex typed commands over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
+description: Multiplex typed commands and server-pushed topic events over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
 ---
-
-<Callout type="info">
-  The WebSocket channel is <strong>request/response only</strong>: the client sends a call and gets exactly one reply. The server never sends unsolicited messages, and there are no streams or subscriptions. Use it to run commands over one long-lived connection, not as a pub/sub or event stream.
-</Callout>
 
 ## Register WebSocket methods
 
@@ -66,22 +62,101 @@ Typed errors return the same category, code, and structured payload under `error
 }
 ```
 
-## Discover methods with `$methods`
+## Discover methods and topics with `$methods` and `$topics`
 
-Clients can call the built-in `$methods` method to list all registered methods with JSON Schemas for their inputs and outputs:
+Clients can call `$methods` to list all registered methods (with input and output JSON Schemas) and `$topics` to list all subscribed topics (with `inputSchema` and `payloadSchema`):
 
 ```json
 → {"id": 1, "method": "$methods"}
 ← {"id": 1, "output": [{"method": "todo.create", "summary": "Create a todo", "inputSchema": {...}}]}
+
+→ {"id": 2, "method": "$topics"}
+← {"id": 2, "output": [{"topic": "todo.updated", "keyed": true, "inputSchema": {...}, "payloadSchema": {...}}]}
 ```
 
-`$methods` responds before middleware runs. Disable it when you don't want public discovery:
+Both discovery calls respond before middleware runs. Disable them together when you do not want public discovery:
 
 ```go
 origo.Config{
 	WS: &ws.Config{DisableMethods: true},
 }
 ```
+
+## Push events with typed topics
+
+WebSocket connections also support server push alongside normal request/response calls. Declare topics in `core` so any command (HTTP, CLI, MCP, cron, gRPC, or direct `Call`) can publish without importing `ws`:
+
+- `core.Topic[T]("todo.created")` is an unkeyed topic (every subscriber receives every event).
+- `core.KeyedTopic[T]("todo.updated")` is a keyed topic scoped to a key returned by the authorizer (published under `<name>/<key>`).
+
+Provide a `core.Broker` in `ws.Config.Broker` and register each topic with `.WS(...).Subscribe(topic, authorizer)`. An unkeyed topic requires an authorizer returning `core.NoOutput`; a keyed topic requires `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
+
+```go
+var (
+	TodoCreated = core.Topic[Todo]("todo.created")
+	TodoUpdated = core.KeyedTopic[Todo]("todo.updated")
+)
+
+hub := core.NewMemoryBroker()
+
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP: &web.Config{Addr: ":8080"},
+		WS:   &ws.Config{Broker: hub},
+	},
+	Routes: func(app *core.App) {
+		app.Decorate("broker", core.Broker(hub))
+
+		app.HTTP("POST /todos").WS("todo.create").Command(func(ctx context.Context, in struct {
+			Title  string      `json:"title" validate:"required"`
+			Broker core.Broker `ext:"broker"`
+		}) (Todo, core.NoErrors) {
+			todo := store.Create(in.Title)
+			_ = TodoCreated.Publish(ctx, in.Broker, todo)
+			_ = TodoUpdated.Publish(ctx, in.Broker, strconv.Itoa(todo.ID), todo)
+			return todo, nil
+		})
+
+		app.WS("todo.created").Subscribe(TodoCreated, func(_ context.Context, in struct {
+			User User `ext:"auth"`
+		}) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+
+		app.WS("todo.updated").Subscribe(TodoUpdated, func(_ context.Context, in struct {
+			ID   int  `json:"id" validate:"min=1"`
+			User User `ext:"auth"`
+		}) (string, core.Err[Forbidden]) {
+			if !store.CanView(in.User, in.ID) {
+				return "", Forbidden{}
+			}
+			return strconv.Itoa(in.ID), nil
+		})
+	},
+})
+```
+
+### Wire protocol for `$subscribe` and `$unsubscribe`
+
+Clients subscribe and unsubscribe using normal calls with an `id`. Pushed messages have **no `id` field**, so a client can tell them apart from replies by checking `"id" in msg`:
+
+```json
+→ {"id": 1, "method": "$subscribe", "input": {"topic": "todo.updated", "input": {"id": 7}}}
+← {"id": 1, "output": {"topic": "todo.updated", "key": "7"}}
+
+← {"topic": "todo.updated", "key": "7", "data": {"id": 7, "title": "Milk"}}
+
+→ {"id": 2, "method": "$unsubscribe", "input": {"topic": "todo.updated", "key": "7"}}
+← {"id": 2, "output": {"topic": "todo.updated", "key": "7"}}
+```
+
+For unkeyed topics, omit `"key"` on `$unsubscribe` (and `"input"` on `$subscribe` if the authorizer takes `core.NoInput`). Subscribing twice to the same topic and key on the same connection is idempotent.
+
+### Brokers, `Fanout`, and slow consumers
+
+- `core.NewMemoryBroker()` works out of the box for single-node processes. Its subscriber table uses copy-on-write via `atomic.Pointer`, so `Publish` takes no lock and unsubscribing inside a callback cannot deadlock.
+- For multi-node deployments (Redis, NATS, PostgreSQL `LISTEN`), implement the two-method `core.Broker` interface and wrap it with `core.Fanout(remote)`. `Fanout` keeps one remote subscription per topic per process and fans messages out locally, canceling the remote subscription when the last local client leaves.
+- Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and outbound pushes to `MaxPending` (default `64`). When the outbound queue fills up, the server cancels the connection and closes it with code `1013` (`slow consumer`). All active broker subscriptions are unsubscribed on disconnect or server drain.
 
 ## Authenticate during the handshake
 
@@ -178,10 +253,13 @@ These errors are returned without running any command or middleware:
 
 | `code` | `category` | When |
 | --- | --- | --- |
-| `bad_request` | `invalid` | The message is not valid JSON, has unknown keys, has an `id` that is not a string or number, or has no `method` |
+| `bad_request` | `invalid` | The message is not valid JSON, has unknown keys, has an `id` that is not a string or number, has no `method`, or passes invalid `$subscribe`/`$unsubscribe` input |
 | `unknown_method` | `not_found` | No command is registered under `method` |
+| `unknown_topic` | `not_found` | No topic is registered under the requested name |
 | `busy` | `limited` | The connection already has `MaxInFlight` calls running |
+| `too_many_subscriptions` | `limited` | The connection already has `MaxSubscriptions` active subscriptions |
 | `shutting_down` | `unavailable` | The server is draining |
+| `broker_unavailable` | `unavailable` | `Broker.Subscribe` returned an error |
 
 When the message cannot be parsed, or its `id` has the wrong type, the reply has `"id": null`. A message without `method` but with a valid `id` gets a reply with that `id`.
 
@@ -193,6 +271,7 @@ The connection itself closes with these codes:
 | `1002` | Protocol violation (unknown opcode, bad fragmentation, reserved bits) |
 | `1007` | Text message that is not valid UTF-8, or invalid compressed data |
 | `1009` | Message larger than `MaxMessageBytes`, or too many fragments |
+| `1013` | Slow consumer (`MaxPending` outbound push queue overflow) |
 
 Handshake failures are plain HTTP responses: `403` when the host or origin is not allowed, `405` for a non-`GET` request, `426` for a request without valid upgrade headers, `503` while the server is shutting down.
 
@@ -209,6 +288,8 @@ class OrigoSocket {
   private nextId = 1;
   private pending = new Map<number, Pending>();
 
+  onPush?: (msg: { topic: string; key?: string; data: unknown }) => void;
+
   constructor(private url: string) {
     this.connect();
   }
@@ -218,6 +299,11 @@ class OrigoSocket {
     this.ready = new Promise((resolve) => this.ws.addEventListener("open", () => resolve(), { once: true }));
     this.ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
+      if (!("id" in msg)) {
+        // Server push: { topic, key?, data }
+        this.onPush?.(msg);
+        return;
+      }
       const p = this.pending.get(msg.id);
       if (!p) return; // "id": null or an unknown id
       this.pending.delete(msg.id);
@@ -227,8 +313,8 @@ class OrigoSocket {
     this.ws.onclose = (e) => {
       for (const p of this.pending.values()) p.reject({ code: "disconnected" });
       this.pending.clear();
-      // 1001: server shutdown or idle timeout. Reconnect after a short delay.
-      if (e.code === 1001 || e.code === 1006) setTimeout(() => this.connect(), 1000);
+      // 1001: server shutdown or idle timeout. 1013: slow consumer. Reconnect and re-subscribe.
+      if (e.code === 1001 || e.code === 1006 || e.code === 1013) setTimeout(() => this.connect(), 1000);
     };
   }
 
