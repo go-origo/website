@@ -92,7 +92,7 @@ WebSocket connections also support server push alongside normal request/response
 Any command (HTTP, CLI, MCP, cron, gRPC, or direct `Call`) dispatches events through `*core.Events` (`app.Events()`) without importing `ws`:
 
 - **Backend listeners** register with `app.On(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
-- **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `ws.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
+- **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `origo.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
 
 ```go
 var (
@@ -104,8 +104,9 @@ hub := core.NewMemoryBroker()
 
 origo.Run(origo.Options[core.App]{
 	Config: origo.Config{
-		HTTP: &web.Config{Addr: ":8080"},
-		WS:   &ws.Config{Broker: hub},
+		HTTP:   &web.Config{Addr: ":8080"},
+		WS:     &ws.Config{},
+		Broker: hub,
 	},
 	Routes: func(app *core.App) {
 		app.Decorate("events", app.Events())
@@ -143,6 +144,22 @@ origo.Run(origo.Options[core.App]{
 })
 ```
 
+### Publish from a worker
+
+A CLI or cron worker can publish without enabling WebSocket. List the events it can publish in the application config.
+
+```go
+cfg := origo.Config{
+    Cron:      &cron.Config{},
+    Broker:    hub,
+    Broadcast: []core.EventSpec{TodoUpdated},
+}
+```
+
+A WS subscription already enables publication for that event. Listing an event in `Broadcast` alone never allows a client to subscribe. Other events stay local and skip JSON encoding. A standalone worker can also use `events, err := core.NewEvents(hub, TodoUpdated)`. Check the error before dispatching.
+
+`Dispatch` runs local listeners in order and then attempts publication for enabled events, even when a listener fails. It returns joined errors from listeners, encoding and publication. A retry can repeat successful side effects.
+
 ### Wire protocol for `$subscribe` and `$unsubscribe`
 
 Clients subscribe and unsubscribe using normal calls with an `id`. Pushed messages have **no `id` field**, so a client can tell them apart from replies by checking `"id" in msg`:
@@ -162,7 +179,7 @@ For unkeyed topics, omit `"key"` on `$unsubscribe` (and `"input"` on `$subscribe
 ### Brokers, `Fanout`, and slow consumers
 
 - `core.NewMemoryBroker()` works out of the box for single-node processes. Its subscriber table uses copy-on-write via `atomic.Pointer`, so `Publish` takes no lock and unsubscribing inside a callback cannot deadlock.
-- For multi-node deployments (Redis, NATS, PostgreSQL `LISTEN`), implement the two-method `core.Broker` interface and wrap it with `core.Fanout(remote)`. `Fanout` keeps one remote subscription per topic per process and fans messages out locally, canceling the remote subscription when the last local client leaves.
+- Separate processes need a shared broker. [Issue #44](https://github.com/go-origo/origo/issues/44) tracks official remote adapters. You can wrap a remote `core.Broker` with `core.Fanout(remote)`. `Fanout` keeps one remote subscription per topic per process and fans messages out locally, canceling the remote subscription when the last local client leaves.
 - Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and outbound pushes to `MaxPending` (default `64`). When the outbound queue fills up, the server cancels the connection and closes it with code `1013` (`slow consumer`). All active broker subscriptions are unsubscribed on disconnect or server drain.
 
 ## Authenticate during the handshake

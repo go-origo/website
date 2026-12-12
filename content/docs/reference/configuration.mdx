@@ -26,6 +26,8 @@ origo.Run(origo.Options[core.App]{
 | `MCP` | `nil` | `*mcp.Config`. Non-nil adds the MCP channel |
 | `WS` | `nil` | `*ws.Config`. Non-nil adds the WebSocket channel |
 | `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
+| `Broker` | `nil` | Shared `core.Broker` required for WS subscriptions or a nonempty `Broadcast` list |
+| `Broadcast` | `nil` | `[]core.EventSpec` for publishing events without local WS subscriptions. Grants no client access |
 | `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
 
 `origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
@@ -117,7 +119,6 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
 | `Compression` | `false` | Negotiate `permessage-deflate` when offered |
 | `DisableMethods` | `false` | Disable the built-in `$methods` and `$topics` discovery calls |
-| `Broker` | `nil` | `core.Broker` backing server push; required at `Build()` when any event is subscribed on WS |
 | `MaxPending` | `64` | Bounded outbound push queue per connection; overflow closes with code `1013` |
 | `MaxSubscriptions` | `32` | Max active subscriptions per connection |
 
