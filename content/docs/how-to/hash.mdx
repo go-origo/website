@@ -1,0 +1,187 @@
+---
+title: Hash passwords & encrypt values
+description: Hash and check passwords with argon2id or bcrypt, upgrade old hashes at login, and encrypt small values with AES-256-GCM and key rotation.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/hash
+```
+
+A separate module, so `golang.org/x/crypto` stays out of your `go.mod` unless you use it. Importing the package is all the setup: it registers itself as a module of every app.
+
+## Hash a password
+
+```go
+import "github.com/go-origo/origo/hash"
+
+type SignUp struct {
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required,min=12,max=72"`
+}
+
+func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.Err[EmailTaken]) {
+	hashed, err := hash.Make(ctx, in.Password)
+	if err != nil {
+		return User{}, err
+	}
+	user := User{Email: in.Email, PasswordHash: hashed}
+	// save user...
+	return user, nil
+}
+```
+
+```text
+$argon2id$v=19$m=65536,t=3,p=4$rfyl/R1nM63IMlr3KhIJ4Q$UwCezaVDpFSYYzw64UIb+UTOc5jt2ZWIqobuBWa0Sck
+```
+
+Every call uses a new random salt, so the same password never gives the same hash.
+
+## Check a password at login
+
+```go
+type InvalidCredentials struct {
+	core.Unauthenticated[InvalidCredentials] `message:"invalid email or password"`
+}
+
+func (s *Users) Login(ctx context.Context, in Login) (Session, core.Err[InvalidCredentials]) {
+	user, err := s.byEmail(ctx, in.Email)
+	if err != nil {
+		return Session{}, InvalidCredentials{}
+	}
+	ok, err := hash.Check(ctx, in.Password, user.PasswordHash)
+	if err != nil {
+		return Session{}, err // the stored hash is unreadable
+	}
+	if !ok {
+		return Session{}, InvalidCredentials{}
+	}
+
+	// upgrade hashes made with an old driver or old parameters
+	if stale, _ := hash.NeedsRehash(ctx, user.PasswordHash); stale {
+		if fresh, err := hash.Make(ctx, in.Password); err == nil {
+			_ = s.setPasswordHash(ctx, user.ID, fresh)
+		}
+	}
+	return s.newSession(ctx, user)
+}
+```
+
+`Check` accepts argon2id and bcrypt hashes whatever the configured driver. So you can switch driver, or raise the cost, and stored hashes upgrade at the next login.
+
+## Configure
+
+The defaults are strong: argon2id with the second recommended setting of RFC 9106, or bcrypt cost 12.
+
+```dotenv title=".env"
+HASH_DRIVER=argon2id
+HASH_ARGON2_MEMORY=65536   # KiB
+HASH_ARGON2_TIME=3
+HASH_ARGON2_THREADS=4
+HASH_BCRYPT_COST=12
+```
+
+Or in code, in `Configure`:
+
+```go
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	h := origo.Section[hash.Config](cfg)
+	h.Driver = hash.Bcrypt
+	h.Bcrypt.Cost = 13
+},
+```
+
+Order: defaults, then `HASH_*` variables, then `Configure`. A bad value fails at startup, never at the first call:
+
+```text
+origo: hash: HASH_DRIVER is "md5": use argon2id or bcrypt
+```
+
+All fields are in [Configuration → Hash](/docs/reference/configuration#hash-hashconfig).
+
+<Callout type="info">
+  bcrypt reads at most 72 bytes of a password and fails on longer ones. Cap the input (`max=72`) or use argon2id.
+</Callout>
+
+## Speed up tests
+
+Any value the algorithm supports is accepted, so tests can use cheap settings:
+
+```go
+opts := bootstrap.Options()
+opts.Env = origo.NewEnv(map[string]string{
+	"HASH_ARGON2_MEMORY": "64",
+	"HASH_ARGON2_TIME":   "1",
+	"HASH_ARGON2_THREADS": "1",
+})
+c := origotest.New(t, opts)
+```
+
+## Encrypt a value
+
+`Encrypt` and `Decrypt` use AES-256-GCM with `HASH_KEY`, a base64-encoded 32-byte key:
+
+```bash
+openssl rand -base64 32
+```
+
+```dotenv title=".env"
+# example only: generate your own
+HASH_KEY=Q2DQMN0hHDEqAf9F3DakRppedvdfH1FjpVl6JZuXQ6s=
+```
+
+```go
+func (s *Accounts) SaveIBAN(ctx context.Context, in SaveIBAN) (core.NoOutput, core.NoErrors) {
+	sealed, err := hash.Encrypt(ctx, []byte(in.IBAN))
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	return core.NoOutput{}, s.store(ctx, in.AccountID, sealed) // store as bytea
+}
+
+func (s *Accounts) IBAN(ctx context.Context, accountID int64) (string, error) {
+	sealed, err := s.load(ctx, accountID)
+	if err != nil {
+		return "", err
+	}
+	plain, err := hash.Decrypt(ctx, sealed)
+	if err != nil {
+		return "", err // hash.ErrDecrypt: wrong key or modified value
+	}
+	return string(plain), nil
+}
+```
+
+The result is authenticated: any change to it makes `Decrypt` fail with `hash.ErrDecrypt`. Without `HASH_KEY`, both return `hash.ErrNoKey`; a malformed key fails at startup.
+
+## Rotate the encryption key
+
+Put the new key in `HASH_KEY` and move the old one to `HASH_PREVIOUS_KEYS`:
+
+```dotenv title=".env"
+HASH_KEY=<new key>
+HASH_PREVIOUS_KEYS=<old key>,<older key>
+```
+
+`Encrypt` always uses `HASH_KEY`. `Decrypt` tries `HASH_KEY`, then each previous key. Re-encrypt stored values, then drop the old key.
+
+```go
+plain, err := hash.Decrypt(ctx, sealed)
+if err != nil {
+	return err
+}
+fresh, err := hash.Encrypt(ctx, plain) // now under the new key
+```
+
+## Reference
+
+| Function | Returns |
+| --- | --- |
+| `hash.Make(ctx, password)` | hash string with the configured driver |
+| `hash.Check(ctx, password, hashed)` | `true` if it matches; an error only for an unreadable hash |
+| `hash.NeedsRehash(ctx, hashed)` | `true` if made with another driver or other parameters |
+| `hash.Encrypt(ctx, plaintext)` | sealed bytes (AES-256-GCM, `HASH_KEY`) |
+| `hash.Decrypt(ctx, sealed)` | plaintext, `hash.ErrDecrypt` or `hash.ErrNoKey` |
+
+Every function needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.

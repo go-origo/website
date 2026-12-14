@@ -18,6 +18,16 @@ description: Complete cross-channel mapping for Origo error categories, HTTP sta
 | `Timeout` | `504` | `9` | `DeadlineExceeded` | `timeout` | `isError: true` |
 | `Internal` *(undeclared / panic)* | `500` | `1` | `Internal` | `internal` | `isError: true` |
 
+A [custom error kind](/docs/how-to/typed-errors#define-your-own-error-kind) (`core.ErrKind` + `core.ErrOf`) maps like its `Base`, except where it sets its own value:
+
+| Channel | Custom kind |
+| --- | --- |
+| HTTP | `ErrKind.HTTP` (400–599), else the base's status. `http:"status=..."` on the field still wins |
+| CLI | `ErrKind.Exit` (10–125, never colliding with 1–9), else the base's exit code |
+| gRPC | the base's status |
+| WebSocket | `category` is the kind's name, plus `base` with the built-in category |
+| MCP | `isError: true` |
+
 Validation failures include structured field violations on every channel: `errors` in HTTP RFC 9457 JSON and WebSocket responses, and `google.rpc.BadRequest` status details on gRPC.
 
 ## Database errors

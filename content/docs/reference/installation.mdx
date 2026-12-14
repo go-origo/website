@@ -58,6 +58,16 @@ go get github.com/go-origo/origo/database/migrate   # Goose runner + migrate CLI
 
 See [Connect PostgreSQL](/docs/how-to/database/setup).
 
+### Password hashing & encryption
+
+Installed separately so `golang.org/x/crypto` stays out of your dependency tree unless needed:
+
+```bash
+go get github.com/go-origo/origo/hash
+```
+
+See [Hash passwords & encrypt values](/docs/how-to/hash).
+
 ### Static wiring checker (`origo-check`)
 
 Catches unregistered exported commands, unclosed chains, discarded `.Branch()` results, and, for database code, misspelled model columns and relationships, discarded query builder results, and `db.Raw` SQL that is not a constant:
