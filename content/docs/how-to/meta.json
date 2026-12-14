@@ -6,6 +6,7 @@
     "typed-errors",
     "middleware-and-di",
     "testing",
+    "database",
     "http-openapi",
     "cli",
     "mcp",

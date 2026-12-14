@@ -53,7 +53,8 @@ Each field fills the matching channel field only when that field is empty, so a 
 | `Configure` | `func(cfg *origo.Config, env *origo.Env)` called after built-in environment overrides run, receiving the same `*origo.Env`. Errors recorded on `env` (such as from `env.Require`) fail `New` and `Run` |
 | `Routes` | `func(*S)` that registers the commands. It may be `nil` |
 
-- `origo.New(opts)` resolves environment overrides, calls `Configure` and `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup (`defer db.Close()`), or when mounting `web.Handler(app)` in an existing `http.Server`.
+- `origo.New(opts)` resolves environment overrides, calls `Configure` and `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup, or when mounting `web.Handler(app)` in an existing `http.Server`.
+- `app.Close(ctx)` stops the modules started by `New`, such as the [database](#database-dbconfig) pool, in reverse order. `origo.Run` calls it for you; with `origo.New`, `defer app.Close(ctx)`.
 - `origo.Run(opts)` calls `origo.New(opts)` and then `app.Run()` with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On failure it prints the error to stderr and exits with `core.ExitCode(err)`.
 
 See [Organize an app](/docs/how-to/app-structure) for a full layout.
@@ -148,6 +149,31 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `Overlap` | `false` | Allow overlapping runs (`false` skips busy ticks and makes `cron.Trigger` return `cron.ErrJobRunning`). Override per job with [`Overlap`](#per-command-overrides) |
 | `OnError` | `slog.ErrorContext` | Handler called when a scheduled job fails |
 
+## Database (`db.Config`)
+
+Not a channel: the `database` module reads its section with `origo.Section[db.Config](cfg)` inside `Configure`. See [Connect PostgreSQL](/docs/how-to/database/setup).
+
+```go
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	c := origo.Section[db.Config](cfg)
+	c.Drivers = []db.Driver{postgres.Driver}
+	c.Models = []db.Model{model.Of[User](), model.Of[Post]()}
+},
+```
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `URL` | `""` (env `DATABASE_URL`) | Connection URL; its scheme selects the driver. Empty keeps the module dormant (`db.ErrNotConfigured`) |
+| `Drivers` | `nil` | Drivers the URL may use, such as `postgres.Driver` |
+| `MaxConnections` | `10` | Maximum open connections |
+| `MaxIdleConnections` | `2` | Maximum idle connections (`0` to `MaxConnections`) |
+| `MaxLifetime` | `30m` | Close connections older than this (`0` keeps them) |
+| `MaxIdleTime` | `0` | Close connections idle for longer (`0` keeps them) |
+| `Models` | `nil` | `model.Of[T]()` registrations, checked at startup without connecting |
+| `AfterCommitError` | `slog` | Receives errors of `db.AfterCommit` callbacks and event deliveries after commit |
+| `MaxPageSize` | `1000` | Largest page size for pagination (can only lower `db.MaxPageSize`) |
+| `Now` | `time.Now` | Clock for model timestamps; set a fixed one in tests |
+
 ## Environment variables & `.env`
 
 When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:
@@ -206,6 +232,11 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `WS_WRITE_TIMEOUT` | `ws.Config.WriteTimeout` | positive Go duration, or `"none"` / `"off"` (`ws.NoTimeout`) |
 | `CRON_LOCATION` | `cron.Config.Location` | IANA timezone (`"UTC"`, `"Europe/Rome"`) |
 | `CRON_OVERLAP` | `cron.Config.Overlap` | boolean |
+| `DATABASE_URL` | `db.Config.URL` | connection URL (`postgres://user:pass@host:5432/name`) |
+| `DATABASE_MAX_CONNECTIONS` | `db.Config.MaxConnections` | positive integer |
+| `DATABASE_MAX_IDLE_CONNECTIONS` | `db.Config.MaxIdleConnections` | integer |
+| `DATABASE_MAX_LIFETIME` | `db.Config.MaxLifetime` | Go duration (`"30m"`) |
+| `DATABASE_MAX_IDLE_TIME` | `db.Config.MaxIdleTime` | Go duration (`"5m"`) |
 
 ### Reading custom settings (`origo.Env` & `Configure`)
 

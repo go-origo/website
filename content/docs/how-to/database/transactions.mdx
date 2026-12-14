@@ -1,0 +1,175 @@
+---
+title: Use transactions
+description: Group writes in db.Transaction, join nested commands, retry serialization failures, lock rows, and run work after commit.
+---
+
+## Run writes in a transaction
+
+```go
+err := db.Transaction(ctx, func(tx context.Context) error {
+	post := Post{UserID: uid, Title: in.Title}
+	if err := model.Create(tx, &post); err != nil {
+		return err // rollback
+	}
+	_, err := db.Table("users").Where(db.Eq("id", uid)).Increment(tx, "posts_count", 1)
+	return err // nil: commit
+})
+```
+
+Pass `tx` to every call that should join. Raw SQL, the table builder and models all use it. A panic rolls back and is re-raised.
+
+## Call other commands inside it
+
+The transaction travels in the context, so a nested command joins it with `Call`:
+
+```go
+type Posts struct {
+	Create *core.Command[CreatePost, Post]
+	Tag    *core.Command[TagPost, core.NoOutput]
+}
+
+func (p *Posts) Publish(ctx context.Context, in PublishPost) (Post, core.NoErrors) {
+	var post Post
+	err := db.Transaction(ctx, func(tx context.Context) error {
+		var err error
+		if post, err = p.Create.Call(tx, CreatePost{Title: in.Title}); err != nil {
+			return err
+		}
+		_, err = p.Tag.Call(tx, TagPost{PostID: post.ID, Tags: in.Tags})
+		return err
+	})
+	return post, err
+}
+```
+
+## Nested transactions are savepoints
+
+```go
+err := db.Transaction(ctx, func(tx context.Context) error {
+	if err := model.Create(tx, &order); err != nil {
+		return err
+	}
+	// optional step: its failure rolls back only to the savepoint
+	if err := db.Transaction(tx, func(tx context.Context) error {
+		return model.Create(tx, &Coupon{OrderID: order.ID, Code: in.Coupon})
+	}); err != nil && !errors.Is(err, db.ErrConflict) {
+		return err
+	}
+	return nil // order is committed, with or without the coupon
+})
+```
+
+## Retry serialization failures
+
+```go
+err := db.Transaction(ctx, func(tx context.Context) error {
+	acc, err := model.Find[Account](tx, in.From) // read inside: each attempt starts over
+	if err != nil {
+		return err
+	}
+	if acc.Balance < in.Amount {
+		return InsufficientFunds{}
+	}
+	if err := model.Decrement(tx, &acc, "balance", in.Amount); err != nil {
+		return err
+	}
+	to, err := model.Find[Account](tx, in.To)
+	if err != nil {
+		return err
+	}
+	return model.Increment(tx, &to, "balance", in.Amount)
+}, db.Attempts(3), db.Isolation(sql.LevelSerializable))
+```
+
+`Attempts` retries only when PostgreSQL confirms a serialization failure or deadlock (SQLSTATE `40001`, `40P01`). The default is one attempt.
+
+## Lock rows
+
+```go
+// take the next job; workers never get the same one
+err := db.Transaction(ctx, func(tx context.Context) error {
+	job, err := model.Query[Job]().
+		Where(db.IsNull("done_at")).
+		OrderBy("id").
+		ForUpdate().SkipLocked().
+		First(tx)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil // queue empty
+	}
+	if err != nil {
+		return err
+	}
+	if err := run(tx, job); err != nil {
+		return err
+	}
+	return model.Update(tx, &job, db.Values{"done_at": time.Now()})
+})
+```
+
+`ForUpdate` and `ForShare` need a transaction. `SkipLocked` needs one of them.
+
+## Run work after commit
+
+```go
+err := db.Transaction(ctx, func(tx context.Context) error {
+	if err := model.Create(tx, &user); err != nil {
+		return err
+	}
+	return db.AfterCommit(tx, func(ctx context.Context) error {
+		return mailer.SendWelcome(ctx, user.Email) // only if the commit succeeds
+	})
+})
+```
+
+- Callbacks run after the **outermost** commit. A rollback, or a savepoint rollback, drops them.
+- Outside a transaction, `AfterCommit` runs the callback immediately and returns its error.
+- After the commit, errors go to `db.Config.AfterCommitError` (default: `slog`):
+
+```go
+c := origo.Section[db.Config](cfg)
+c.AfterCommitError = func(ctx context.Context, err error) {
+	slog.ErrorContext(ctx, "after commit", "err", err)
+	metrics.AfterCommitFailures.Add(1)
+}
+```
+
+## Events wait for the commit
+
+Domain events (`core.Event[T]`) dispatched with a transaction context are delivered after the commit, like `AfterCommit`:
+
+```go
+var postCreated = core.Event[PostCreated]("post.created")
+
+err := db.Transaction(ctx, func(tx context.Context) error {
+	post := Post{UserID: uid, Title: in.Title, Published: true}
+	if err := model.Create(tx, &post); err != nil {
+		return err
+	}
+	return postCreated.Dispatch(tx, PostCreated{ID: post.ID}) // queued
+}) // committed: subscribers receive post.created
+```
+
+A rollback discards the event, so subscribers never see a post that doesn't exist.
+
+<Callout type="warn">
+  After-commit work and event delivery are lost if the process dies right after the commit. For work that must not be lost, write a job row in the same transaction.
+</Callout>
+
+## Escape the transaction
+
+`db.Outside` returns a context without the transaction. Statements run on the pool and commit on their own:
+
+```go
+err := db.Transaction(ctx, func(tx context.Context) error {
+	_ = audit.Log(db.Outside(tx), "import started") // kept even if the import rolls back
+	return importRows(tx, rows)
+})
+```
+
+It needs a second free connection in the pool.
+
+## Rules
+
+- Use a transaction from one goroutine at a time; concurrent use fails instead of interleaving.
+- Using `tx` after the callback returns fails with `db.ErrTransactionEnded`.
+- `db.CursorRows` and `model.Query[T]().Cursor` hold the transaction's connection until the loop ends: run no other statement on `tx` inside the loop.

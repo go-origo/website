@@ -1,0 +1,142 @@
+---
+title: Load relationships
+description: Declare belongs_to, has_one, has_many and many-to-many relationships, eager-load them without N+1 queries, filter by them, and link records.
+---
+
+## Declare relationships
+
+Relationships are tagged fields. They load only when you ask, never by reading a field.
+
+```go
+type User struct {
+	ID         int64
+	Name       string
+	Profile    *Profile `model:"has_one"`         // profiles.user_id
+	Posts      []Post   `model:"has_many"`        // posts.user_id
+	Roles      []Role   `model:"belongs_to_many"` // pivot role_user
+	PostsCount int64    `model:"count=posts"`     // filled by WithCount
+}
+
+type Post struct {
+	ID        int64
+	UserID    int64
+	Title     string
+	Published bool
+	DeletedAt model.DeletedAt
+	User      *User     `model:"belongs_to"` // posts.user_id → users.id
+	Comments  []Comment `model:"has_many"`
+}
+```
+
+| Tag | Field type | Default keys |
+| --- | --- | --- |
+| `belongs_to` | `*User` | `user_id` on this model |
+| `has_one` | `*Profile` | `user_id` on `Profile` |
+| `has_many` | `[]Post` | `user_id` on `Post` |
+| `belongs_to_many` | `[]Role` | pivot `role_user` (singular names, alphabetical) with `role_id`, `user_id` |
+
+Override a convention with options:
+
+```go
+Children []Category `model:"has_many,foreign_key=parent_id"`
+Account  *Account   `model:"belongs_to,foreign_key=account_code,owner_key=code"`
+Tags     []Tag      `model:"belongs_to_many,table=post_tags,foreign_pivot_key=post_id,related_pivot_key=tag_id"`
+```
+
+Options: `foreign_key`, `owner_key`, `local_key`, `table`, `foreign_pivot_key`, `related_pivot_key`.
+
+## Eager-load
+
+```go
+posts, err := model.Query[Post]().
+	With("user", "comments.user").
+	OrderByDesc("id").
+	Limit(20).
+	Get(ctx)
+```
+
+One query for the posts, then one per relationship and key batch: 20 posts with users, comments and comment authors take 4 SELECTs, never 1 + N. Paths are checked before any SQL runs.
+
+### Constrain what loads
+
+`WithQuery` takes a query on the related model. Its `Limit` applies **per parent**:
+
+```go
+published := db.Eq("published", true)
+latest := model.Query[Post]().Where(published).OrderByDesc("id").Limit(3)
+
+authors, err := model.Query[User]().
+	WhereHas("posts", published).
+	WithQuery("posts", latest.With("comments")).
+	OrderBy("id").
+	Get(ctx)
+// every author has at most their 3 latest published posts, each with its comments
+```
+
+### Count without loading
+
+```go
+users, err := model.Query[User]().WithCount("posts").OrderByDesc("id").Get(ctx)
+// users[i].PostsCount, computed in the same query
+```
+
+### Load later
+
+```go
+post, err := model.Find[Post](ctx, id)
+err = model.Load(ctx, &post, "user", "comments")          // replace what they hold
+err = model.LoadMissing(ctx, &post, "comments.user")      // only what is still nil
+err = model.LoadMany(ctx, posts, "user")                  // a whole slice, batched
+```
+
+## Filter by relationships
+
+```go
+withPosts, err := model.Query[User]().Has("posts").Get(ctx)
+silent, err := model.Query[User]().DoesntHave("posts").Get(ctx)
+
+popularAuthors, err := model.Query[User]().
+	WhereHas("posts", db.GTE("votes", 100), db.Eq("published", true)).
+	Get(ctx)
+
+// nested path
+commenters, err := model.Query[User]().WhereHas("posts.comments").Get(ctx)
+```
+
+```sql
+-- WhereHas("posts", db.Eq("published", true))
+SELECT "id", "name", ... FROM "users"
+WHERE EXISTS (SELECT 1 FROM "posts" WHERE "posts"."user_id" = "users"."id"
+  AND ("posts"."published" = $1 AND "posts"."deleted_at" IS NULL))
+```
+
+Related models with `DeletedAt` keep their soft-delete filter.
+
+## Link records
+
+```go
+// belongs_to: set the key in memory, then save
+err := model.Associate(&post, "user", &author)
+err = model.Save(ctx, &post)
+
+// has_one / has_many: create a child with the key set
+err = model.CreateRelated(ctx, &post, "comments", &Comment{Body: "Nice!"})
+
+// belongs_to_many: manage pivot rows
+err = model.Attach(ctx, &user, "roles", adminID, editorID) // existing pairs are kept
+err = model.Detach(ctx, &user, "roles", editorID)
+err = model.Sync(ctx, &user, "roles", adminID)             // exactly these, nothing else
+err = model.Sync[User, int64](ctx, &user, "roles")         // remove every link
+```
+
+The pivot table needs a unique constraint on the pair:
+
+```go
+schema.Create(ctx, "role_user", func(t *schema.Blueprint) {
+	t.ForeignID("role_id").Constrained().CascadeOnDelete()
+	t.ForeignID("user_id").Constrained().CascadeOnDelete()
+	t.UniqueIndex("role_id", "user_id")
+})
+```
+
+Writes never touch relationship fields except through these functions.

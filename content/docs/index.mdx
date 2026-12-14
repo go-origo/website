@@ -42,6 +42,18 @@ One function defines your input, output, validation, and errors. Struct tags map
 | Cron | `.Cron("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
 | Direct Go call | `.Command(fn)` → `.Call(ctx, in)` | [Middleware & dependencies](/docs/how-to/middleware-and-di) |
 
+## Use a database
+
+```go
+posts, err := model.Query[Post]().
+	Where(db.Eq("published", true)).
+	With("user").
+	OrderByDesc("id").
+	Get(ctx)
+```
+
+Raw SQL, a query builder and generic models over plain structs, sharing one PostgreSQL pool and transaction per command. Start with [Connect PostgreSQL](/docs/how-to/database/setup).
+
 <Callout type="info" title="Go 1.27+ · Zero dependencies">
-  The core module and built-in channels use only the Go standard library. The optional gRPC channel is installed separately via <code>github.com/go-origo/origo/grpc</code>.
+  The core module and built-in channels use only the Go standard library. The optional gRPC channel (<code>github.com/go-origo/origo/grpc</code>), PostgreSQL driver (<code>.../database/postgres</code>) and migration runner (<code>.../database/migrate</code>) are installed separately.
 </Callout>
