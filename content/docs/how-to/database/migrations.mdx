@@ -119,10 +119,13 @@ With your own app type, embed the extension instead:
 ```go
 type App struct {
 	core.Core[App]
-	Migrations migrate.Commands[App]
+	migrate.Commands[App]
 }
 
-app := App{Migrations: migrate.New[App](migrate.Options{Migrations: migrations.Migrations})}
+origo.Run(origo.Options[App]{
+	App: App{Commands: migrate.New[App](migrate.Options{Migrations: migrations.Migrations})},
+	// ...
+})
 ```
 
 ## Run from the CLI
