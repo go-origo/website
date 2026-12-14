@@ -75,20 +75,23 @@ With a registered `role` resolver and a declared `Forbidden` error, this chain s
 Use `app.Decorate` for static singletons, and `app.Resolver` for values computed per request. Request them in a command, middleware, or hook with `ext:"name"`.
 
 ```go
-type BuildInfo struct{ Revision string }
+type Plans map[string]int // monthly price in cents, by plan
 
-type VersionInput struct {
-	Build BuildInfo `ext:"build_info"`
+type PriceInput struct {
+	Plan  string `json:"plan" validate:"required"`
+	Plans Plans  `ext:"plans"`
 }
 
-func Version(_ context.Context, in VersionInput) (string, core.NoErrors) {
-	return in.Build.Revision, nil
+func Price(_ context.Context, in PriceInput) (int, core.NoErrors) {
+	return in.Plans[in.Plan], nil
 }
 
 // Registration:
-app.Decorate("build_info", BuildInfo{Revision: "abc123"})
-app.CLI("version").Command(Version)
+app.Decorate("plans", Plans{"free": 0, "pro": 1200})
+app.CLI("price").Command(Price)
 ```
+
+For settings, use the bootstrap rather than `Decorate`: commands read the app's name and version with [`origo.AppOf(ctx)`](/docs/reference/configuration#shared-settings-origoappconfig), and a configured service through its [module](/docs/how-to/modules).
 
 For per-call values (like the authenticated user), register a resolver function. Each resolver runs at most once per call and can declare its own input tags and errors:
 

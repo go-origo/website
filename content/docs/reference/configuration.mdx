@@ -28,7 +28,7 @@ origo.Run(origo.Options[core.App]{
 | `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
 | `Broker` | `nil` | Shared `core.Broker` required for WS subscriptions or a nonempty `Broadcast` list |
 | `Broadcast` | `nil` | `[]core.EventSpec` for publishing events without local WS subscriptions. Grants no client access |
-| `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
+| `Channels` | `nil` | `[]core.Channel` for channels that no [module](/docs/how-to/modules) adds, such as a hand-built `grpc.New(...)`. They are added after the channels above, and module channels (such as gRPC from `GRPC_ADDR`) after them |
 
 `origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
 
@@ -42,11 +42,21 @@ Each field fills the matching channel field only when that field is empty, so a 
 | `Version` | `web.Config.Version`, `mcp.Config.Version` |
 | `Description` | `web.Config.Description` |
 
+Commands read the final values, after `APP_*` and `Configure`, with `origo.AppOf(ctx)`, for example to report the app's version without wiring it in. It fails outside a command (`context.Background()`):
+
+```go
+app, err := origo.AppOf(ctx)
+if err != nil {
+	return Summary{}, err
+}
+return Summary{Version: app.Version}, nil
+```
+
 ### Bootstrap (`origo.Options`, `origo.New`, `origo.Run`)
 
 | Field of `origo.Options[S]` | Purpose |
 | --- | --- |
-| `App` | Your app value with its extensions configured, such as `App{Auth: auth.New[App](cfg)}`. The zero value works when no extension needs configuration |
+| `App` | Your app value. Leave it zero: an extension that needs settings takes them from a [module](/docs/how-to/modules#extensions-that-need-settings) through `Configure`, not from a value built here |
 | `Config` | The `origo.Config` above |
 | `Env` | `*origo.Env` supplying environment overrides and passed to `Configure`. When `nil`, `New` and `Run` read the process environment overlaid on `.env` in the working directory (process variables win). Pass `origo.NewEnv(nil)` in tests to ignore both |
 | `EnvPrefix` | Optional prefix prepended to every built-in variable name applied to `Config` (for example `"TODOAPP_"` reads `TODOAPP_HTTP_ADDR`) |
@@ -129,9 +139,11 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 
 ## gRPC (`grpc.Config`)
 
+Importing `origo/grpc` registers the `grpc` module: set `GRPC_ADDR` or `origo.Section[grpc.Config](cfg).Addr` to add the channel (see [gRPC](/docs/how-to/grpc)). Without an address the app has no gRPC channel, and any other option set fails startup. The defaults below apply once the channel exists, or to `grpc.New`.
+
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Addr` | `"127.0.0.1:9090"` | TCP listen address (loopback by default) |
+| `Addr` | `"127.0.0.1:9090"` | TCP listen address (loopback by default). The module needs it set explicitly; `grpc.New` falls back to the default |
 | `AllowUnknownFields` | `false` | Ignore unknown protobuf fields instead of returning `InvalidArgument`. Override per method with [`AllowUnknownFields`](#per-command-overrides) |
 | `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
 | `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
@@ -199,6 +211,13 @@ Rules:
 
 - **Only enabled channels.** `HTTP_ADDR` does nothing when `Config.HTTP` is `nil`. Environment variables never turn on a disabled channel.
 - **Fail closed.** Invalid integers, booleans, durations, timezones, non-positive limits, or malformed `.env` lines fail `New` and `Run` with the variable name (or file and line number).
+- **Unread module variables.** A variable in the `.env` file with a module's prefix (`HASH_`, `DATABASE_`, `GRPC_`, or your own module's) that neither the module nor `Configure` reads fails `New` and `Run`, so a typo never silently falls back to a default:
+
+  ```text
+  origo: .env HASH_BCRYPT_CSOT: the hash module has no such variable (it reads HASH_ARGON2_MEMORY, …, HASH_PREVIOUS_KEYS)
+  ```
+
+  Variables of the process environment are not checked, since other programs share them. Neither are prefixes a module leaves to other libraries, such as grpc-go's `GRPC_GO_*`, `GRPC_EXPERIMENTAL_*` and `GRPC_XDS_*` (see [`Foreign`](/docs/how-to/modules#variables-of-other-programs)).
 - **No mutation.** `New` and `Run` shallow-copy `Config` and each enabled channel struct before applying overrides or calling `Configure`.
 - **`.env` format (`godotenv`).** Blank lines and `#` comment lines are ignored; UTF-8 BOM and CRLF/CR are normalized. Keys match `[A-Za-z0-9_.-]` with an optional `export` prefix and `=` or `:` separator. Single-quoted values stay literal across lines (no escape or variable expansion). Double-quoted values span lines and expand `\n`, `\r`, `\\`, `\"`, `\$`, plus `$VAR` / `${VAR}`. Unquoted values trim surrounding horizontal whitespace, strip inline `#` comments preceded by whitespace (including `FOO= # comment` → `""`, while `COLOR=#38bdf8` stays intact), and expand `$VAR` / `${VAR}` from previously parsed keys first, then the process environment. Syntax errors, NUL bytes, and files over 1 MiB fail closed with `file:line`.
 
@@ -257,6 +276,14 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `HASH_BCRYPT_COST` | `hash.Config.Bcrypt.Cost` | integer |
 | `HASH_KEY` | `hash.Config.Key` | base64 32-byte key (`openssl rand -base64 32`) |
 | `HASH_PREVIOUS_KEYS` | `hash.Config.PreviousKeys` | comma-separated keys |
+| `GRPC_ADDR` | `grpc.Config.Addr` | listen address; adds the gRPC channel |
+| `GRPC_REFLECTION` | `grpc.Config.Reflection` | boolean |
+| `GRPC_HEALTH` | `grpc.Config.Health` | boolean |
+| `GRPC_ALLOW_UNKNOWN_FIELDS` | `grpc.Config.AllowUnknownFields` | boolean |
+| `GRPC_MAX_RECV_MSG_SIZE` | `grpc.Config.MaxRecvMsgSize` | nonnegative integer (bytes) |
+| `GRPC_MAX_SEND_MSG_SIZE` | `grpc.Config.MaxSendMsgSize` | nonnegative integer (bytes) |
+| `GRPC_MAX_CONCURRENT_STREAMS` | `grpc.Config.MaxConcurrentStreams` | integer from 0 to 4294967295 |
+| `GRPC_SHUTDOWN_TIMEOUT` | `grpc.Config.ShutdownTimeout` | Go duration (`"10s"`) |
 
 ### Reading custom settings (`origo.Env` & `Configure`)
 

@@ -11,21 +11,54 @@ The gRPC channel lives in its own Go module so `grpc-go` stays out of the root m
 go get github.com/go-origo/origo/grpc
 ```
 
-gRPC is a separate module, so `origo.Config` has no `GRPC` field. Add the channel through `Channels`:
+Importing the package registers the `grpc` [module](/docs/how-to/modules). The channel joins the app once it has an address, set in `.env`:
+
+```bash title=".env"
+GRPC_ADDR=127.0.0.1:9090
+GRPC_REFLECTION=true
+GRPC_HEALTH=true
+```
+
+or in the bootstrap, through `origo.Section`:
 
 ```go
 import "github.com/go-origo/origo/grpc"
 
 origo.Run(origo.Options[core.App]{
-	Config: origo.Config{
-		Channels: []core.Channel{grpc.New(grpc.Config{
-			Addr:       "127.0.0.1:9090",
-			Reflection: true,
-			Health:     true,
-		})},
+	Configure: func(cfg *origo.Config, _ *origo.Env) {
+		rpc := origo.Section[grpc.Config](cfg)
+		rpc.Addr = cmp.Or(rpc.Addr, "127.0.0.1:9090") // GRPC_ADDR wins
+		rpc.Reflection, rpc.Health = true, true
 	},
+	Routes: routes.Register,
 })
 ```
+
+Without an address the app has no gRPC channel. Setting another option without one fails at startup, since it would do nothing:
+
+```text
+grpc: options are set but Addr is empty; set GRPC_ADDR or Config.Addr to enable the gRPC channel
+```
+
+The module also reads `GRPC_ALLOW_UNKNOWN_FIELDS`, `GRPC_MAX_RECV_MSG_SIZE`, `GRPC_MAX_SEND_MSG_SIZE`, `GRPC_MAX_CONCURRENT_STREAMS` and `GRPC_SHUTDOWN_TIMEOUT` (see [environment variables](/docs/reference/configuration#environment-variables--env)). Options with no variable, such as `TLS` and `ServerOptions`, go through `Section` too. grpc-go's own variables (`GRPC_GO_LOG_SEVERITY_LEVEL`, `GRPC_XDS_BOOTSTRAP`…) can stay in `.env`: the module leaves them to grpc-go.
+
+To serve the channel on a listener of your own, such as a `bufconn` in tests, take it from the built app:
+
+```go
+app, err := origo.New(options())
+if err != nil {
+	t.Fatal(err)
+}
+rpc, err := grpc.ServerOf(app)
+if err != nil {
+	t.Fatal(err)
+}
+go rpc.ServeListener(ctx, listener)
+```
+
+<Callout title="Adding the channel by hand">
+`grpc.New(grpc.Config{...})` in `Config.Channels` still works, for an app that builds the channel itself. Use one way or the other: with `GRPC_ADDR` set as well, the app has two `grpc` channels and fails to build.
+</Callout>
 
 ## Register RPC methods
 
@@ -106,10 +139,10 @@ if err != nil {
 	return err
 }
 
-grpc.New(grpc.Config{
-	TLS:    &tls.Config{Certificates: []tls.Certificate{cert}},
-	Health: true, // serves grpc.health.v1.Health/Check (SERVING → NOT_SERVING on shutdown)
-})
+// in Options.Configure
+rpc := origo.Section[grpc.Config](cfg)
+rpc.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+rpc.Health = true // serves grpc.health.v1.Health/Check (SERVING → NOT_SERVING on shutdown)
 ```
 
 Gzip compression is accepted automatically when a client sends a compressed request.
