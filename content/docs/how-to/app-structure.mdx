@@ -30,14 +30,14 @@ origo.Run(origo.Options[core.App]{
 
 ## Add gRPC and other channels
 
-Channels from other modules go in `Channels`. They are added after the built-in ones. The built-in channels can only be set through their own field: `web.New(...)` in `Channels` fails at `Build()`.
+gRPC is a [module](/docs/how-to/modules#add-a-channel): import `github.com/go-origo/origo/grpc` and give it an address. The channel joins after the built-in ones.
 
-```go
-origo.Config{
-	HTTP:     &web.Config{},
-	Channels: []core.Channel{grpc.New(grpc.Config{Reflection: true})},
-}
+```bash title=".env"
+GRPC_ADDR=127.0.0.1:9090
+GRPC_REFLECTION=true
 ```
+
+A channel that no module adds goes in `Channels`. The built-in channels can only be set through their own field: `web.New(...)` in `Channels` fails at `Build()`.
 
 ## Split a larger app
 
@@ -123,8 +123,6 @@ func Register(a *app.App) {
 package bootstrap
 
 import (
-	"os"
-
 	"github.com/go-origo/origo"
 	"example.com/myapp/app"
 	"example.com/myapp/auth"
@@ -134,14 +132,17 @@ import (
 
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		App:    app.App{Auth: auth.New[app.App](auth.Config{Secret: os.Getenv("SECRET")})},
 		Config: config.Origo(),
+		// Modules take their settings from .env (HASH_*, GRPC_*…) or here.
+		Configure: func(cfg *origo.Config, env *origo.Env) {
+			origo.Section[auth.Config](cfg).Secret = env.Require("SECRET")
+		},
 		Routes: routes.Register,
 	}
 }
 ```
 
-`App` holds the app value with its [extensions](/docs/explanation/extensions) configured. Leave it as the zero value when no extension needs configuration.
+`App` stays the zero value: [extensions](/docs/explanation/extensions) read their settings from a module, set in `Configure` or `.env`, so the bootstrap is the only place that configures anything.
 </Step>
 </Steps>
 

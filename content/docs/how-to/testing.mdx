@@ -149,6 +149,8 @@ go run github.com/go-origo/origo/cmd/origo-check ./...
 
 For database code it also reports model columns and relationship paths that don't exist (with a suggestion), discarded `Where`/`OrderBy` results, and `db.Raw` calls whose SQL is not a constant (opt out with `//origo:ignore raw`).
 
+It also flags `context.Background()` or `context.TODO()` passed straight to a function that reads a [module](/docs/how-to/modules) from `ctx`, such as `hash.Make`: outside a command that call always fails (opt out with `//origo:ignore ctx`).
+
 The checker also flags direct calls to `Build()`, `Commands()`, or `web.Spec` inside inline `OnBuild` and `OnOpenAPI` hooks. The app holds its build lock while these hooks run, so calling back into the same app can deadlock. Use the command info or OpenAPI document passed to the hook. The checker doesn't follow calls through named helpers.
 
 Opt out of an intentional case with a comment on the same line or the line above:
