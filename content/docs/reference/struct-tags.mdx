@@ -40,6 +40,32 @@ Mixing tagged and untagged fields on an output struct fails `Build()`.
 | `.GRPC` | `"todo.v1.Todos"` | `"Create"` | `todo.v1.Todos/Create` |
 | `.Cron` | *(not allowed)* | `"@every 1h"` | `@every 1h` |
 
+## Database model tags
+
+Tags on [model](/docs/how-to/database/models) structs. They are separate from transport tags, so one struct can carry both.
+
+| Tag | Example | Effect |
+| --- | --- | --- |
+| `db:"name"` | `db:"author_id"` | Column name (default: snake_case of the field) |
+| `db:"-"` | `db:"-"` | Not mapped |
+| `db:",pk"` | `Code string` `` `db:",pk"` `` | Primary key instead of `ID` |
+| `db:",default"` | `db:",default"` | Left out of `Create` while zero, so the database default applies |
+| `db:",json"` | `Meta Meta` `` `db:",json"` `` | Stored as one `jsonb` column |
+| `db:",embed"` | `Address Address` `` `db:",embed"` `` | Flatten the struct's fields into this table |
+| `model:"belongs_to"` | `User *User` | Foreign key `user_id` on this model |
+| `model:"has_one"` | `Profile *Profile` | Foreign key `user_id` on `Profile` |
+| `model:"has_many"` | `Posts []Post` | Foreign key `user_id` on `Post` |
+| `model:"belongs_to_many"` | `Roles []Role` | Pivot table `role_user` |
+| `model:"count=rel"` | `PostsCount int64` `` `model:"count=posts"` `` | Filled by `WithCount("posts")` |
+
+Relationship options, after a comma: `foreign_key`, `owner_key` (`belongs_to`), `local_key` (`has_one`, `has_many`), `table`, `foreign_pivot_key`, `related_pivot_key` (`belongs_to_many`).
+
+```go
+Children []Category `model:"has_many,foreign_key=parent_id"`
+```
+
+In a [`model.Patch`](/docs/how-to/database/models#partial-updates) struct, `db:"column"` on a `core.Sometimes` field names the column to write.
+
 ## Built-in validation rules (50)
 
 All rules compile at `Build()` and traverse nested structs, pointers, slices, and arrays.

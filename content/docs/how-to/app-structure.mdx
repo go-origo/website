@@ -68,7 +68,7 @@ import (
 func main() { origo.Run(bootstrap.Options()) }
 ```
 
-`origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. If `main` needs deferred cleanup (such as `defer db.Close()`), call `origo.New(bootstrap.Options())` and run `app.Run()` yourself.
+`origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. `origo.Run` also stops modules such as the database pool on exit. If `main` needs its own deferred cleanup, call `origo.New(bootstrap.Options())`, `defer app.Close(ctx)` and run `app.Run()` yourself.
 </Step>
 
 <Step>

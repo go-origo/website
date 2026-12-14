@@ -1,0 +1,12 @@
+{
+  "title": "Database",
+  "pages": [
+    "setup",
+    "queries",
+    "models",
+    "relationships",
+    "transactions",
+    "migrations",
+    "testing"
+  ]
+}

@@ -30,6 +30,69 @@ func (e NameTaken) Error() string {
 - `http:"status=..."` overrides the default HTTP status for that category.
 - Exported `json` fields become structured fields in HTTP problem details and WebSocket `data`.
 
+## Define your own error kind
+
+When none of the 8 categories names the failure, define a kind. It has its own name, HTTP status and exit code, and a **base** category that channels and clients fall back on.
+
+```go
+var PaymentRequired = core.ErrKind{
+	Name: "payment_required",
+	Base: core.CategoryForbidden, // required: what an unaware client should do
+	HTTP: 402,                    // optional, else Base's status (403)
+	Exit: 10,                     // optional, else Base's exit code (4)
+}
+
+type NoCredit struct {
+	core.ErrOf[NoCredit] `message:"no credit left"`
+	Balance              int `json:"balance"`
+}
+
+func (NoCredit) Kind() core.ErrKind { return PaymentRequired }
+```
+
+Use it like any other failure:
+
+```go
+func Pay(ctx context.Context, in PayInput) (Receipt, core.Err2[NoCredit, OrderNotFound]) {
+	if balance < in.Amount {
+		return Receipt{}, NoCredit{Balance: balance}
+	}
+	// ...
+}
+```
+
+| Channel | Client sees |
+| --- | --- |
+| HTTP | `402` + `{"title":"Payment Required","status":402,"code":"no_credit","detail":"no credit left","balance":3}` |
+| CLI | exit code `10`, message `no credit left` |
+| WebSocket | `{"error":{"base":"forbidden","category":"payment_required","code":"no_credit",...}}` |
+| gRPC | the base category's code: `PermissionDenied` |
+| MCP, `Call`, `origotest` | category `payment_required`, code `no_credit` |
+
+Several failures can share one kind: each one's `Kind()` returns the same `ErrKind` variable.
+
+```go
+type CardDeclined struct {
+	core.ErrOf[CardDeclined] `message:"card declined"`
+}
+
+func (CardDeclined) Kind() core.ErrKind { return PaymentRequired }
+```
+
+An error returned by a channel, such as `app.Exec`, is a `*core.Error`. Read the kind back from it (a direct `Call` returns your `NoCredit` value):
+
+```go
+if e, ok := errors.AsType[*core.Error](err); ok {
+	fmt.Println(e.Category) // payment_required
+	fmt.Println(e.Base())   // forbidden
+	if kind, ok := e.Kind(); ok {
+		fmt.Println(kind.HTTP, kind.Exit) // 402 10
+	}
+}
+```
+
+`Build()` rejects a kind whose `Name` is not `a-z0-9_` or is a built-in category, whose `Base` is not one of the 8 categories, whose `HTTP` is outside 400–599, whose `Exit` is outside 10–125, or a name defined twice with different settings.
+
 ## Declare errors in command signatures
 
 List the error types a command can return with `core.NoErrors`, `core.Err[A]`, or `core.Err2[A, B]` through `core.Err8[...]`.
@@ -104,7 +167,7 @@ When a command returns an internal error, the client sees `internal error` and a
 
 ## What you can and can't customize
 
-**Categories are a closed set.** A client-visible error must embed exactly one of the 8 categories: `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable` or `Timeout`. You cannot add a category: `core.Failure` has an unexported method, so only these types satisfy it, and `core.Err[...]` accepts only types that implement `core.Failure` (anything else does not compile).
+**Every client-visible error has a category.** It embeds exactly one of the 8 categories (`Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`) or `core.ErrOf` for [your own kind](#define-your-own-error-kind), which always names one of the 8 as its base. `core.Failure` has an unexported method, so only these types satisfy it, and `core.Err[...]` accepts only types that implement `core.Failure` (anything else does not compile).
 
 **Any other error is never shown to clients.** A plain `error` (such as `errors.New("db down")`), an error that the command did not declare, or a panic is logged and sent as `500` / `internal` with the message `internal error`. A direct `.Call(...)` in Go still returns the original value.
 
@@ -115,17 +178,18 @@ You **can** customize, per error type:
 | Machine-readable code | `code:"..."` on the embedded category (default: snake_case of the type name) |
 | Human-readable message | `message:"..."` on the embedded category, or your own `Error()` method |
 | HTTP status | `http:"status=..."` on the embedded category: one status between 400 and 599 |
+| Category, exit code | a [custom kind](#define-your-own-error-kind) with `core.ErrOf` |
 | Response headers | Fields tagged `http:"header=..."` |
 | Extra body fields | Exported fields tagged `json:"..."` (problem details on HTTP, `data` on WebSocket) |
 
 You **can't** customize:
 
-- the set of categories, or the gRPC status and CLI exit code each category maps to (see the [error mapping reference](/docs/reference/error-mapping))
+- the gRPC status of a category (a custom kind uses its base's), or the exit codes of the 8 built-in categories (see the [error mapping reference](/docs/reference/error-mapping))
 - the response envelope: RFC 9457 `application/problem+json` on HTTP, the `error` object on WebSocket, a tool result with `isError: true` and the message as text on MCP, the status code and details on gRPC
 
-### Cases that don't fit a category
+### Only the HTTP status differs
 
-Pick the closest category and override the HTTP status. For example, "payment required" is a `Forbidden` with status `402`:
+If only the status changes, override it on the closest category instead of defining a kind:
 
 ```go
 type NoCredit struct {
@@ -138,13 +202,13 @@ type NoCredit struct {
 {"title": "Payment Required", "status": 402, "code": "no_credit", "detail": "no credit left", "balance": 3}
 ```
 
-Other channels still use the category: gRPC returns `PermissionDenied` and the CLI uses the `Forbidden` exit code. Use `code` to tell clients exactly what happened.
+Other channels still use the category: gRPC returns `PermissionDenied` and the CLI uses the `Forbidden` exit code. Use `code` to tell clients exactly what happened, or a [custom kind](#define-your-own-error-kind) for a category and exit code of its own.
 
 ### Rules checked at `Build()`
 
 An error type that breaks one of these rules makes `Build()` fail with a message that names the type:
 
-- It must be a struct (not a pointer or an interface) and embed exactly one category, by value.
+- It must be a struct (not a pointer or an interface) and embed exactly one category or `core.ErrOf`, by value.
 - The code uses only `a-z`, `0-9` and `_`, and starts with a letter: `main.BadCode has the code "Bad-Code": use only a-z, 0-9 and _`.
 - The code is not one of the reserved built-in codes: `internal`, `invalid_input`, `invalid_args`, `invalid_body`, `body_too_large`, `unsupported_body`, `unknown_command`, `aborted`, `bad_request`, `unknown_method`, `shutting_down`, `busy`.
 - `http:"status=..."` is between 400 and 599: `http:"status=302": wrong status "302"`.

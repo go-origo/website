@@ -1,0 +1,171 @@
+---
+title: Connect PostgreSQL
+description: Add the database module to an app, point it at PostgreSQL with DATABASE_URL, and query it from any command.
+---
+
+## Install
+
+The query builder, models and schema builder live in the root module. The PostgreSQL driver (pgx) and the migration runner (Goose) are separate modules, so your `go.mod` only gets them when you import them.
+
+```bash
+go get github.com/go-origo/origo/database/postgres
+go get github.com/go-origo/origo/database/migrate   # optional, for migrations
+```
+
+## Configure the module
+
+Importing `github.com/go-origo/origo/database` registers the `database` module in every app. Pick the driver in `Configure` and set `DATABASE_URL`:
+
+```go title="bootstrap/options.go"
+import (
+	"github.com/go-origo/origo"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/postgres"
+)
+
+func Options() origo.Options[core.App] {
+	return origo.Options[core.App]{
+		Config: origo.Config{HTTP: &web.Config{Addr: ":8080"}},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			c := origo.Section[db.Config](cfg)
+			c.Drivers = []db.Driver{postgres.Driver}
+			c.MaxConnections = 20
+		},
+		Routes: routes.Register,
+	}
+}
+```
+
+```dotenv title=".env"
+DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
+DATABASE_MAX_CONNECTIONS=20
+```
+
+- One pool per app, opened lazily: startup never connects.
+- `origo.Run` closes the pool on exit. With `origo.New`, call `app.Close(ctx)`.
+- An app without `DATABASE_URL` keeps the module dormant: every call returns `db.ErrNotConfigured`.
+- With `Options.EnvPrefix = "BLOG_"`, the variable becomes `BLOG_DATABASE_URL`.
+
+All settings are in [Configuration → Database](/docs/reference/configuration#database-dbconfig).
+
+## Query from a command
+
+Every database call takes the command's `ctx`. It selects the app's pool and, inside [`db.Transaction`](/docs/how-to/database/transactions), the transaction.
+
+```go
+type Post struct {
+	ID        int64
+	Title     string
+	Published bool
+}
+
+type PostList struct {
+	Items []Post `json:"items"`
+}
+
+func ListPosts(ctx context.Context, _ core.NoInput) (PostList, core.NoErrors) {
+	posts, err := model.Query[Post]().
+		Where(db.Eq("published", true)).
+		OrderByDesc("id").
+		Limit(20).
+		Get(ctx)
+	if err != nil {
+		return PostList{}, err
+	}
+	return PostList{Items: posts}, nil
+}
+```
+
+```go title="routes/routes.go"
+app.HTTP("GET /posts").CLI("posts").MCP("posts_list").Command(ListPosts)
+```
+
+## Choose an API
+
+The three APIs share the same pool, transaction and error categories. Mix them freely.
+
+<Tabs items={['Raw SQL', 'Table builder', 'Model']}>
+  <Tab value="Raw SQL">
+    ```go
+    var rows []struct{ ID int64; Title string }
+    err := db.Select(ctx, &rows,
+    	"SELECT id, title FROM posts WHERE published = $1 ORDER BY id DESC", true)
+    ```
+
+    For existing SQL and PostgreSQL features the builder does not model.
+  </Tab>
+  <Tab value="Table builder">
+    ```go
+    var rows []struct{ ID int64; Title string }
+    err := db.Table("posts").
+    	Select("id", "title").
+    	Where(db.Eq("published", true)).
+    	OrderByDesc("id").
+    	Get(ctx, &rows)
+    ```
+
+    For projections, joins, aggregates and set-based writes. See [Build queries](/docs/how-to/database/queries).
+  </Tab>
+  <Tab value="Model">
+    ```go
+    posts, err := model.Query[Post]().
+    	Where(db.Eq("published", true)).
+    	OrderByDesc("id").
+    	Get(ctx)
+    ```
+
+    For domain records, relationships and soft deletes. See [Work with models](/docs/how-to/database/models).
+  </Tab>
+</Tabs>
+
+## Turn database errors into typed errors
+
+Database errors match categories with `errors.Is`. None of them reaches a client by itself: declare the failures the command may return, like any other [typed error](/docs/how-to/typed-errors).
+
+```go
+type PostNotFound struct {
+	core.NotFound[PostNotFound]
+}
+
+type ShowPost struct {
+	ID int64 `http:"path=id"`
+}
+
+func ShowPostByID(ctx context.Context, in ShowPost) (Post, core.Err[PostNotFound]) {
+	post, err := model.Find[Post](ctx, in.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		return Post{}, PostNotFound{}
+	}
+	if err != nil {
+		return Post{}, err // undeclared: logged, the client gets a generic 500
+	}
+	return post, nil
+}
+```
+
+| Category | Returned when |
+| --- | --- |
+| `db.ErrNotFound` | `Find`, `First`, `SelectOne`, `Sole` find no row (also matches `sql.ErrNoRows`) |
+| `db.ErrMultipleRows` | `Sole` finds more than one row |
+| `db.ErrConflict` | a unique or exclusion constraint fails (SQLSTATE `23505`, `23P01`) |
+| `db.ErrMissingWhere` | a bulk `Update`/`Delete` has no `Where` and no `AllowGlobal()` |
+| `db.ErrUnknownColumn` / `db.ErrUnknownRelation` | a model query names a column or relationship the struct lacks |
+| `db.ErrInvalidIdentifier` | a table or column name is not a plain identifier |
+| `db.ErrNotConfigured` | the app has no `DATABASE_URL` |
+
+The full list is in [Error categories](/docs/reference/error-mapping#database-errors). Error messages never contain bound values or driver text.
+
+## Health checks
+
+```go
+type NotReady struct {
+	core.Unavailable[NotReady]
+}
+
+func Ready(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[NotReady]) {
+	if err := db.Ping(ctx); err != nil { // waits at most 5s without a deadline
+		return core.NoOutput{}, NotReady{}
+	}
+	return core.NoOutput{}, nil
+}
+```

@@ -18,7 +18,40 @@ description: Complete cross-channel mapping for Origo error categories, HTTP sta
 | `Timeout` | `504` | `9` | `DeadlineExceeded` | `timeout` | `isError: true` |
 | `Internal` *(undeclared / panic)* | `500` | `1` | `Internal` | `internal` | `isError: true` |
 
+A [custom error kind](/docs/how-to/typed-errors#define-your-own-error-kind) (`core.ErrKind` + `core.ErrOf`) maps like its `Base`, except where it sets its own value:
+
+| Channel | Custom kind |
+| --- | --- |
+| HTTP | `ErrKind.HTTP` (400–599), else the base's status. `http:"status=..."` on the field still wins |
+| CLI | `ErrKind.Exit` (10–125, never colliding with 1–9), else the base's exit code |
+| gRPC | the base's status |
+| WebSocket | `category` is the kind's name, plus `base` with the built-in category |
+| MCP | `isError: true` |
+
 Validation failures include structured field violations on every channel: `errors` in HTTP RFC 9457 JSON and WebSocket responses, and `google.rpc.BadRequest` status details on gRPC.
+
+## Database errors
+
+Errors from `github.com/go-origo/origo/database` match these values with `errors.Is`. They are not mapped to a channel status: an undeclared one reaches clients as `Internal`. Convert the ones clients should see into [declared errors](/docs/how-to/database/setup#turn-database-errors-into-typed-errors).
+
+| Error | Cause | Typical declared error |
+| --- | --- | --- |
+| `db.ErrNotFound` | no row for `Find`, `First`, `Sole`, `SelectOne`, single-record writes (also matches `sql.ErrNoRows`) | `core.NotFound` |
+| `db.ErrConflict` | unique or exclusion constraint violated (SQLSTATE `23505`, `23P01`) | `core.Conflict` |
+| `db.ErrMultipleRows` | `Sole` matched more than one row | — |
+| `db.ErrMissingWhere` | bulk `Update`, `Delete`, `Increment` or `Decrement` without `Where` or `AllowGlobal()` | — |
+| `db.ErrUnknownColumn` | a model query names a column the struct lacks (with a suggestion) | — |
+| `db.ErrUnknownRelation` | a relationship path the struct lacks | — |
+| `db.ErrInvalidIdentifier` | a table, column or alias that is not `[A-Za-z_][A-Za-z0-9_]*` | — |
+| `db.ErrInvalidPredicate` | an invalid condition, such as an empty `In` list or `Eq` with `nil` | — |
+| `db.ErrInvalidQuery` | a query that can't compile, such as an unqualified column in a join or a rejected raw fragment | — |
+| `db.ErrInvalidModel` | a struct that is not a valid model | — |
+| `db.ErrUnsupported` | an operation this query can't do, such as cursor pagination of a join, or `AfterCommit` inside a migration | — |
+| `db.ErrTransactionEnded` | a transaction context used after its callback returned | — |
+| `db.ErrNotConfigured` | no `DATABASE_URL` or driver for this app | `core.Unavailable` |
+| `db.ErrClosed` | the app's pool was closed | `core.Unavailable` |
+
+Every error is a `*db.Error` with `Model`, `Clause`, `Name` and `SQLState`. Its message never contains bound values or driver text; the driver error stays reachable with `errors.As`.
 
 ## Error code naming & reserved names
 

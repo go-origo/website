@@ -29,6 +29,11 @@ Import only the channels your application uses:
 | `github.com/go-origo/origo/ws` | WebSocket (`RFC 6455`) multiplexed JSON calls |
 | `github.com/go-origo/origo/cron` | Scheduled jobs (`5-field` cron & `@every`) |
 | `github.com/go-origo/origo/testing` | Cross-channel test client (`package origotest`) with chained assertions and `Parity` checks |
+| `github.com/go-origo/origo/database` | Database module (`package db`): pool, raw SQL, table builder, transactions, pagination |
+| `github.com/go-origo/origo/database/model` | Generic models over plain structs, relationships, soft deletes |
+| `github.com/go-origo/origo/database/schema` | Typed PostgreSQL DDL for migrations |
+| `github.com/go-origo/origo/database/factory` | Deterministic test and seed data |
+| `github.com/go-origo/origo/database/dbtest` | One PostgreSQL schema per test, query counting |
 
 The root module has zero external dependencies.
 
@@ -42,9 +47,30 @@ Installed separately so `grpc-go` stays out of your dependency tree unless neede
 go get github.com/go-origo/origo/grpc
 ```
 
+### PostgreSQL driver & migrations
+
+Installed separately so `pgx` and Goose stay out of your dependency tree unless needed:
+
+```bash
+go get github.com/go-origo/origo/database/postgres  # pgx v5 driver
+go get github.com/go-origo/origo/database/migrate   # Goose runner + migrate CLI commands
+```
+
+See [Connect PostgreSQL](/docs/how-to/database/setup).
+
+### Password hashing & encryption
+
+Installed separately so `golang.org/x/crypto` stays out of your dependency tree unless needed:
+
+```bash
+go get github.com/go-origo/origo/hash
+```
+
+See [Hash passwords & encrypt values](/docs/how-to/hash).
+
 ### Static wiring checker (`origo-check`)
 
-Catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results:
+Catches unregistered exported commands, unclosed chains, discarded `.Branch()` results, and, for database code, misspelled model columns and relationships, discarded query builder results, and `db.Raw` SQL that is not a constant:
 
 ```bash
 go install github.com/go-origo/origo/cmd/origo-check@latest

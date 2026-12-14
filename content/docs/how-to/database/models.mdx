@@ -1,0 +1,259 @@
+---
+title: Work with models
+description: Map plain Go structs to tables, then find, create, update, patch, upsert and soft-delete records with model.Query.
+---
+
+## Define a model
+
+A model is a plain struct. No embedding, no code generation.
+
+```go
+type Post struct {
+	ID        int64
+	UserID    int64
+	Title     string
+	Votes     int64
+	Published bool
+	Meta      PostMeta `db:",json"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	DeletedAt model.DeletedAt
+}
+```
+
+| Convention | Result |
+| --- | --- |
+| Type name | plural snake_case table: `Post` → `posts`, `Category` → `categories` |
+| Field name | snake_case column: `UserID` → `user_id` |
+| `ID` field | primary key (or tag another field `db:",pk"`) |
+| `CreatedAt`, `UpdatedAt` | set by the writes |
+| `DeletedAt model.DeletedAt` | deletes become soft deletes |
+
+| Tag | Meaning |
+| --- | --- |
+| `db:"-"` | not mapped |
+| `db:"name"` | column name |
+| `db:",pk"` | primary key instead of `ID` |
+| `db:",default"` | left out of `Create` while zero, so the database default applies |
+| `db:",json"` | one `jsonb` column |
+| `db:",embed"` | flatten the fields of a struct value |
+
+Override the table name with a value-receiver method:
+
+```go
+func (Person) TableName() string { return "people" }
+```
+
+## Check models at startup
+
+List models in `Config.Models` to validate them when the app starts, without connecting:
+
+```go
+c := origo.Section[db.Config](cfg)
+c.Drivers = []db.Driver{postgres.Driver}
+c.Models = []db.Model{model.Of[User](), model.Of[Post](), model.Of[Comment]()}
+```
+
+Unlisted models are checked on first use, with the same rules.
+
+## Read records
+
+```go
+post, err := model.Find[Post](ctx, id)                 // db.ErrNotFound if missing
+posts, err := model.FindMany[Post](ctx, 3, 1, 2)       // in request order, missing keys skipped
+
+posts, err := model.Query[Post]().
+	Where(db.Eq("published", true), db.GTE("votes", 100)).
+	OrderByDesc("id").
+	Limit(10).
+	Get(ctx)
+
+first, err := model.Query[Post]().Where(db.Eq("user_id", uid)).Latest("created_at").First(ctx)
+only, err := model.Query[User]().Where(db.Eq("email", email)).Sole(ctx)
+n, err := model.Query[Post]().Where(db.Eq("published", true)).Count(ctx)
+ok, err := model.Query[Post]().Where(db.Eq("title", title)).Exists(ctx)
+```
+
+Model queries use the same [predicates](/docs/how-to/database/queries#predicates) as the table builder. Column names are checked against the struct before any SQL runs:
+
+```go
+model.Query[Post]().Where(db.Eq("titel", "Hello")).Get(ctx)
+// db: Post: where: unknown column "titel": did you mean "title"?
+```
+
+`origo-check` reports the same typo at build time.
+
+## Reusable scopes
+
+```go
+func Published(q model.Builder[Post]) model.Builder[Post] {
+	return q.Where(db.Eq("published", true))
+}
+
+func Popular(q model.Builder[Post]) model.Builder[Post] {
+	return q.Where(db.GTE("votes", 100)).OrderByDesc("votes")
+}
+
+posts, err := model.Query[Post]().Scope(Published, Popular).Limit(10).Get(ctx)
+```
+
+Builders are immutable, so a plain base query works too:
+
+```go
+base := model.Query[Post]().Where(db.Eq("published", true))
+popular := base.Where(db.GTE("votes", 100)) // base is unchanged
+```
+
+## Create
+
+```go
+post := Post{UserID: uid, Title: "Hello", Published: true}
+if err := model.Create(ctx, &post); err != nil {
+	return err
+}
+// post.ID, post.CreatedAt and post.UpdatedAt are now set
+```
+
+| Function | Writes |
+| --- | --- |
+| `model.Create(ctx, &m)` | one row, refreshes `m` from `RETURNING`, runs hooks |
+| `model.CreateMany(ctx, records)` | each with `Create`, in one transaction |
+| `model.InsertMany(ctx, records)` | multi-row `INSERT`, no hooks, no refresh: for imports and fixtures |
+
+## Update
+
+```go
+err := model.Update(ctx, &post, db.Values{"title": "Hello again"}) // only these columns
+post.Votes = 10
+err = model.Save(ctx, &post)                                        // every writable column
+err = model.Increment(ctx, &post, "votes", 1)                       // atomic votes = votes + 1
+err = model.Decrement(ctx, &post, "votes", 1)
+```
+
+All of them refresh the struct from the row and set `UpdatedAt`. A missing row is `db.ErrNotFound`.
+
+### Partial updates
+
+`model.Patch` writes only the `core.Sometimes` fields a client sent. The command input can be the patch itself: tag the fields with both `json` and `db`.
+
+```go
+type EditPost struct {
+	ID        int64                  `http:"path=id"`
+	Title     core.Sometimes[string] `json:"title" db:"title" validate:"max=200"`
+	Published core.Sometimes[bool]   `json:"published" db:"published"`
+}
+
+func (s *Posts) Edit(ctx context.Context, in EditPost) (Post, core.Err[PostNotFound]) {
+	post, err := model.Find[Post](ctx, in.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		return Post{}, PostNotFound{}
+	}
+	if err != nil {
+		return Post{}, err
+	}
+	if err := model.Patch(ctx, &post, in); err != nil {
+		return Post{}, err
+	}
+	return post, nil
+}
+```
+
+```go
+app.HTTP("PATCH /posts/{id}").Command(posts.Edit)
+```
+
+| Request body | SQL |
+| --- | --- |
+| `{"title": "New"}` | `UPDATE posts SET title = $1, updated_at = $2 ...` |
+| `{"published": false}` | sets `published` to `false`, title untouched |
+| `{}` | nothing: no SQL, no hooks, no `UpdatedAt` |
+
+Fields without a `db` tag (such as `ID`) are ignored. `core.Sometimes[*T]` sent as `null` writes `NULL`.
+
+## Upsert and first-or-create
+
+```go
+user := User{Name: "Ada Lovelace", Email: "ada@example.com"}
+err := model.Upsert(ctx, &user, db.Conflict("email"), db.UpdateColumns("name"))
+```
+
+```go
+tag, created, err := model.FirstOrCreate[Tag](ctx,
+	db.Values{"slug": "go"},       // match: columns of a unique constraint
+	db.Values{"name": "Go"},       // extra values when creating
+)
+```
+
+Both need a unique constraint on the matched columns. `Upsert` runs no hooks; `FirstOrCreate` returns an existing row unchanged.
+
+## Delete and soft delete
+
+With a `DeletedAt model.DeletedAt` field, `Delete` sets `deleted_at` and queries skip the row:
+
+```go
+err := model.Delete(ctx, &post)      // UPDATE posts SET deleted_at = now
+err = model.Restore(ctx, &post)      // deleted_at = NULL
+err = model.ForceDelete(ctx, &post)  // DELETE FROM posts
+
+all, err := model.Query[Post]().WithTrashed().Get(ctx)
+trash, err := model.Query[Post]().OnlyTrashed().Get(ctx)
+```
+
+Without `DeletedAt`, `Delete` removes the row.
+
+## Bulk writes
+
+One statement, no hooks. A `Where` is required (the soft-delete filter doesn't count), or call `AllowGlobal()`.
+
+```go
+n, err := model.Query[Post]().Where(db.Eq("user_id", uid)).Update(ctx, db.Values{"published": false})
+n, err = model.Query[Post]().Where(db.LT("votes", 0)).Delete(ctx)          // soft delete
+n, err = model.Query[Post]().OnlyTrashed().AllowGlobal().ForceDelete(ctx)  // empty the trash
+n, err = model.Query[Post]().Where(db.In("id", ids...)).Increment(ctx, "votes", 1)
+```
+
+## Hooks
+
+Pointer-receiver methods named `BeforeCreate`, `AfterCreate`, `BeforeUpdate`, `AfterUpdate`, `BeforeDelete` and `AfterDelete` run inside a transaction around single-record writes. An error rolls the write back.
+
+```go
+func (p *Post) BeforeCreate(ctx context.Context) error {
+	p.Title = strings.TrimSpace(p.Title)
+	if p.Title == "" {
+		return errors.New("empty title")
+	}
+	return nil
+}
+```
+
+Hooks don't run for `Upsert`, `Increment`, `InsertMany` and bulk builder writes.
+
+## Paginate and iterate
+
+```go
+page, err := model.Query[Post]().Where(published).OrderByDesc("id").Paginate(ctx, db.Page(1, 20))
+page, err := model.Query[Post]().Where(published).SimplePaginate(ctx, db.Page(1, 20))
+page, err := model.Query[Post]().Where(published).OrderByDesc("id").CursorPaginate(ctx, db.Cursor(token, 20))
+
+for post, err := range model.Query[Post]().Where(published).LazyByID(ctx, 500) {
+	if err != nil {
+		return err
+	}
+	reindex(post)
+}
+```
+
+`Chunk(ctx, n)` yields slices; `Cursor(ctx)` streams one row at a time from a single query. Model pagination always adds the primary key to the order, so pages stay stable.
+
+## Raw fragments and `ToSQL`
+
+```go
+q := model.Query[Post]().
+	Where(db.Eq("published", true)).
+	WhereRaw(db.Raw("length(title) > ?", 10)).
+	OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END", me))
+
+sql, args, err := q.ToSQL()
+```
+
+`ToSQL` returns the main `SELECT` only. Eager loads run their own statements. Raw column names are not checked against the model. See [Raw fragments](/docs/how-to/database/queries#raw-fragments-and-tosql).

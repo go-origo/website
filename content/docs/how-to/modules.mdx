@@ -1,0 +1,107 @@
+---
+title: Write a module
+description: Package a service such as a mail client as an origo module, configured from env vars and Configure, started with the app and read from any command's ctx.
+---
+
+A module is a package that every app configures and starts on its own. `hash` and `database` are modules: importing them is all the setup. Write your own for a shared client (mail, storage, payments) that commands reach through `ctx`.
+
+## Register the module
+
+```go title="mail/mail.go"
+package mail
+
+type Config struct {
+	Host string
+	Port int
+	From string
+}
+
+type Client struct{ cfg Config /* connection, ... */ }
+
+var module = origo.Register(origo.Module[Config, *Client]{
+	Name:    "mail", // env prefix MAIL_
+	Default: Config{Port: 587},
+	Env: func(c *Config, env *origo.Env) {
+		c.Host = env.String("HOST", c.Host) // MAIL_HOST
+		c.Port = env.Int("PORT", c.Port)    // MAIL_PORT
+		c.From = env.String("FROM", c.From) // MAIL_FROM
+	},
+	Start: func(c Config) (*Client, error) {
+		if c.Host != "" && c.From == "" {
+			return nil, errors.New("MAIL_FROM is required with MAIL_HOST")
+		}
+		return &Client{cfg: c}, nil
+	},
+	Stop: func(ctx context.Context, c *Client) error {
+		return c.Close()
+	},
+})
+```
+
+Call `origo.Register` once, from a package-level variable. A bad `Name`, a repeated one or a nil `Start` panics at program start.
+
+## Read it from commands
+
+```go
+func Send(ctx context.Context, to, subject, body string) error {
+	c, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	return c.send(to, subject, body)
+}
+```
+
+```go
+func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.NoErrors) {
+	// ...
+	return user, mail.Send(ctx, user.Email, "Welcome", "...")
+}
+```
+
+`From` needs the `ctx` of a command, or of `Call`. Outside one it fails:
+
+```text
+origo: mail: ctx is not from a command of an origo app
+```
+
+## Configure it from an app
+
+Each app gets its own copy, built in this order:
+
+1. `Default`
+2. environment variables (`MAIL_PORT`, or `BLOG_MAIL_PORT` with `EnvPrefix: "BLOG_"`)
+3. `Options.Configure`, through `origo.Section`
+
+```go
+origo.Run(origo.Options[core.App]{
+	Configure: func(cfg *origo.Config, _ *origo.Env) {
+		origo.Section[mail.Config](cfg).Port = 2525
+	},
+	Routes: routes.Register,
+})
+```
+
+Then `Start` runs. Any failure stops `New` and `Run` at startup, never at the first send:
+
+```text
+origo: env MAIL_PORT="abc": invalid integer
+origo: mail: MAIL_FROM is required with MAIL_HOST
+```
+
+## Shutdown
+
+`Stop` runs once per app, in reverse start order:
+
+- when `origo.Run` returns,
+- from `app.Close(ctx)` after `origo.New`,
+- automatically in `origotest` tests,
+- or when a later module, `Routes` or `Build` fails during `New`.
+
+## Module or extension?
+
+| Use a module when | Use an [extension](/docs/explanation/extensions) when |
+| --- | --- |
+| commands need a configured service through `ctx` | you add chain methods (`app.Public()`) or resolvers |
+| it reads env vars and starts or stops resources | it checks commands at `Build()` |
+| apps get it just by importing the package | the app opts in by embedding it in `App` |

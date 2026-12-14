@@ -18,6 +18,8 @@ const sources: Record<string, string> = {
   ws: "ws/ws.go",
   grpc: "grpc/grpc.go",
   cron: "cron/cron.go",
+  db: "database/db.go",
+  hash: "hash/hash.go",
 };
 
 function goFields(file: string): Set<string> {
