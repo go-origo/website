@@ -3,7 +3,7 @@ title: Write a module
 description: Package a service such as a mail client as an origo module, configured from env vars and Configure, started with the app and read from any command's ctx.
 ---
 
-A module is a package that every app configures and starts on its own. `hash`, `database` and `grpc` are modules: importing them is all the setup. Write your own for a shared client (mail, storage, payments) that commands reach through `ctx`.
+A module is a package that every app configures and starts on its own. `hash` and `database` are modules: importing them is all the setup. Write your own for a shared client (mail, storage, payments) that commands reach through `ctx`.
 
 ## Register the module
 
@@ -98,43 +98,6 @@ origo: .env MAIL_PROT: the mail module has no such variable (it reads MAIL_FROM,
 ```
 
 Variables of the process environment are not checked: other programs share them.
-
-### Variables of other programs
-
-When a library your module wraps reads variables under the same prefix itself, list their prefixes, relative to the module's, in `Foreign`. The `grpc` module does this for grpc-go, which reads `GRPC_GO_LOG_SEVERITY_LEVEL`, `GRPC_XDS_BOOTSTRAP` and others, from `.env` too after `Env.Export`:
-
-```go
-var _ = origo.Register(origo.Module[Config, *Server]{
-	Name:    "grpc",
-	Foreign: []string{"GO_", "EXPERIMENTAL_", "XDS_" /* ... */},
-	// ...
-})
-```
-
-## Add a channel
-
-A module can add a channel to every app, as `grpc` adds its server. `Channel` runs after `Start` and returns the channel, or `nil` for none; it comes after the channels of `origo.Config`. Keep the module dormant until it is configured, so importing the package never opens a port by itself:
-
-```go
-var _ = origo.Register(origo.Module[Config, *Server]{
-	Name: "grpc",
-	Env:  func(c *Config, env *origo.Env) { c.Addr = env.String("ADDR", c.Addr) },
-	Start: func(c Config) (*Server, error) {
-		if c.Addr == "" {
-			return nil, nil // no address, no channel
-		}
-		return New(c), nil
-	},
-	Channel: func(s *Server) core.Channel {
-		if s == nil {
-			return nil
-		}
-		return s
-	},
-})
-```
-
-A channel with the same name in `Config.Channels` fails the build as a duplicate.
 
 ## Extensions that need settings
 
