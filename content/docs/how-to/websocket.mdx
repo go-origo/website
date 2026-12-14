@@ -1,11 +1,7 @@
 ---
 title: Serve WebSocket calls
-description: Multiplex typed commands over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
+description: Multiplex typed commands and server-pushed topic events over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
 ---
-
-<Callout type="info">
-  The WebSocket channel is <strong>request/response only</strong>: the client sends a call and gets exactly one reply. The server never sends unsolicited messages, and there are no streams or subscriptions. Use it to run commands over one long-lived connection, not as a pub/sub or event stream.
-</Callout>
 
 ## Register WebSocket methods
 
@@ -66,22 +62,138 @@ Typed errors return the same category, code, and structured payload under `error
 }
 ```
 
-## Discover methods with `$methods`
+## Discover methods and topics with `$methods` and `$topics`
 
-Clients can call the built-in `$methods` method to list all registered methods with JSON Schemas for their inputs and outputs:
+Clients can call `$methods` to list all registered methods (with input and output JSON Schemas) and `$topics` to list all subscribed topics (with `inputSchema` and `payloadSchema`):
 
 ```json
 → {"id": 1, "method": "$methods"}
 ← {"id": 1, "output": [{"method": "todo.create", "summary": "Create a todo", "inputSchema": {...}}]}
+
+→ {"id": 2, "method": "$topics"}
+← {"id": 2, "output": [{"topic": "todo.updated", "keyed": true, "inputSchema": {...}, "payloadSchema": {...}}]}
 ```
 
-`$methods` responds before middleware runs. Disable it when you don't want public discovery:
+Both discovery calls respond before middleware runs. Disable them together when you do not want public discovery:
 
 ```go
 origo.Config{
 	WS: &ws.Config{DisableMethods: true},
 }
 ```
+
+## Push events with `core.Event` and `Subscribe`
+
+WebSocket connections also support server push alongside normal request/response calls. Events are declared once in `core` and stay **private to the backend by default**:
+
+- `core.Event[T]("todo.created")` is an unkeyed event.
+- `core.KeyedEvent[T]("todo.updated")` is a keyed event scoped to a key returned by the authorizer (published on the broker under `<name>/<key>`).
+
+Pass the command context to `Dispatch`. Origo looks up the current application automatically, including inside listeners and nested `Call` invocations. Domain packages need no reference to the app or the WebSocket channel.
+
+- **Backend listeners** register with `app.On(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
+- **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `origo.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
+
+```go
+var (
+	TodoCreated = core.Event[Todo]("todo.created")
+	TodoUpdated = core.KeyedEvent[Todo]("todo.updated")
+)
+
+hub := core.NewMemoryBroker()
+
+origo.Run(origo.Options[core.App]{
+	Config: origo.Config{
+		HTTP:   &web.Config{Addr: ":8080"},
+		WS:     &ws.Config{},
+		Broker: hub,
+	},
+	Routes: func(app *core.App) {
+		app.HTTP("POST /todos").WS("todo.create").Command(func(ctx context.Context, in struct {
+			Title string `json:"title" validate:"required"`
+		}) (Todo, core.NoErrors) {
+			todo := store.Create(in.Title)
+			_ = TodoCreated.Dispatch(ctx, todo)
+			_ = TodoUpdated.Dispatch(ctx, strconv.Itoa(todo.ID), todo)
+			return todo, nil
+		})
+
+		// Backend listener (in-process, typed command).
+		app.On(TodoCreated).Command(SendWelcomeMail)
+
+		// Client push (opt-in, authorized per connection).
+		app.WS("todo.created").Subscribe(TodoCreated, func(_ context.Context, in struct {
+			User User `ext:"auth"`
+		}) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+
+		app.WS("todo.updated").Subscribe(TodoUpdated, func(_ context.Context, in struct {
+			ID   int  `json:"id" validate:"min=1"`
+			User User `ext:"auth"`
+		}) (string, core.Err[Forbidden]) {
+			if !store.CanView(in.User, in.ID) {
+				return "", Forbidden{}
+			}
+			return strconv.Itoa(in.ID), nil
+		})
+	},
+})
+```
+
+### Publish from a worker
+
+A CLI or cron worker can publish without enabling WebSocket. List the events it can publish in the application config.
+
+```go
+cfg := origo.Config{
+    Cron:      &cron.Config{},
+    Broker:    hub,
+    Broadcast: []core.EventSpec{TodoUpdated},
+}
+```
+
+A WS subscription already enables publication for that event. Listing an event in `Broadcast` alone never allows a client to subscribe. Other events stay local and skip JSON encoding.
+Outside an Origo invocation, bind a dispatcher once to a parent context. For an existing app, use `ctx := core.WithEvents(parent, app.Events())`. A standalone worker can create its own dispatcher.
+
+```go
+events, err := core.NewEvents(hub, TodoUpdated)
+if err != nil {
+    return err
+}
+ctx := core.WithEvents(parent, events)
+return TodoUpdated.Dispatch(ctx, strconv.Itoa(todo.ID), todo)
+```
+
+`Dispatch` returns an error if the context has no dispatcher. Inside a command, the current application's dispatcher takes precedence over any dispatcher bound to the parent context.
+
+`Dispatch` runs local listeners in order and then attempts publication for enabled events, even when a listener fails. It returns joined errors from listeners, encoding and publication. A retry can repeat successful side effects.
+
+### Wire protocol for `$subscribe` and `$unsubscribe`
+
+Clients subscribe and unsubscribe using normal calls with an `id`. Pushed messages have **no `id` field**, so a client can tell them apart from replies by checking `"id" in msg`:
+
+```json
+→ {"id": 1, "method": "$subscribe", "input": {"topic": "todo.updated", "input": {"id": 7}}}
+← {"id": 1, "output": {"topic": "todo.updated", "key": "7"}}
+
+← {"topic": "todo.updated", "key": "7", "data": {"id": 7, "title": "Milk"}}
+
+→ {"id": 2, "method": "$unsubscribe", "input": {"topic": "todo.updated", "key": "7"}}
+← {"id": 2, "output": {"topic": "todo.updated", "key": "7"}}
+```
+
+For unkeyed topics, omit `"key"` on `$unsubscribe` (and `"input"` on `$subscribe` if the authorizer takes `core.NoInput`). Subscribing twice to the same topic and key on the same connection is idempotent. Concurrent requests share one broker subscription and count once toward `MaxSubscriptions`. Each request still runs its authorizer and waits for the broker result.
+
+If `$unsubscribe` removes the subscription while the broker is setting it up, the pending `$subscribe` calls return `subscription_canceled`. The client can subscribe again immediately.
+
+### Brokers, `Fanout`, and slow consumers
+
+- `core.NewMemoryBroker()` delivers events within one process. Each `Publish` calls subscribers synchronously in registration order. Concurrent publishes can overlap, and a callback can unsubscribe itself.
+- Separate processes need a shared broker. [Issue #44](https://github.com/go-origo/origo/issues/44) tracks official remote adapters. Reuse one `core.Fanout(remote)` instance across local subscribers. Each instance shares one remote subscription per exact topic and releases it when the last local subscriber leaves.
+- When calling `Broker.Subscribe` directly, always call the returned unsubscribe function after successful setup, even if the context is later canceled. Repeated and concurrent calls are safe. Callbacks can overlap, start before setup returns, or finish after unsubscribe returns. Copy the read-only payload if you need to keep it.
+- A successful `Publish` means the broker accepted the event, even if nobody was subscribed. Ordering, retries and durability depend on the broker.
+- Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and outbound pushes to `MaxPending` (default `64`). When the outbound queue fills up, the server cancels the connection and closes it with code `1013` (`slow consumer`). All active broker subscriptions are unsubscribed on disconnect or server drain.
 
 ## Authenticate during the handshake
 
@@ -178,10 +290,14 @@ These errors are returned without running any command or middleware:
 
 | `code` | `category` | When |
 | --- | --- | --- |
-| `bad_request` | `invalid` | The message is not valid JSON, has unknown keys, has an `id` that is not a string or number, or has no `method` |
+| `bad_request` | `invalid` | The message is not valid JSON, has unknown keys, has an `id` that is not a string or number, has no `method`, or passes invalid `$subscribe`/`$unsubscribe` input |
 | `unknown_method` | `not_found` | No command is registered under `method` |
+| `unknown_topic` | `not_found` | No topic is registered under the requested name |
 | `busy` | `limited` | The connection already has `MaxInFlight` calls running |
+| `too_many_subscriptions` | `limited` | The connection already has `MaxSubscriptions` active subscriptions |
 | `shutting_down` | `unavailable` | The server is draining |
+| `subscription_canceled` | `conflict` | `$unsubscribe` removed a pending subscription before setup finished |
+| `broker_unavailable` | `unavailable` | `Broker.Subscribe` returned an error |
 
 When the message cannot be parsed, or its `id` has the wrong type, the reply has `"id": null`. A message without `method` but with a valid `id` gets a reply with that `id`.
 
@@ -193,6 +309,7 @@ The connection itself closes with these codes:
 | `1002` | Protocol violation (unknown opcode, bad fragmentation, reserved bits) |
 | `1007` | Text message that is not valid UTF-8, or invalid compressed data |
 | `1009` | Message larger than `MaxMessageBytes`, or too many fragments |
+| `1013` | Slow consumer (`MaxPending` outbound push queue overflow) |
 
 Handshake failures are plain HTTP responses: `403` when the host or origin is not allowed, `405` for a non-`GET` request, `426` for a request without valid upgrade headers, `503` while the server is shutting down.
 
@@ -209,6 +326,8 @@ class OrigoSocket {
   private nextId = 1;
   private pending = new Map<number, Pending>();
 
+  onPush?: (msg: { topic: string; key?: string; data: unknown }) => void;
+
   constructor(private url: string) {
     this.connect();
   }
@@ -218,6 +337,11 @@ class OrigoSocket {
     this.ready = new Promise((resolve) => this.ws.addEventListener("open", () => resolve(), { once: true }));
     this.ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
+      if (!("id" in msg)) {
+        // Server push: { topic, key?, data }
+        this.onPush?.(msg);
+        return;
+      }
       const p = this.pending.get(msg.id);
       if (!p) return; // "id": null or an unknown id
       this.pending.delete(msg.id);
@@ -227,8 +351,8 @@ class OrigoSocket {
     this.ws.onclose = (e) => {
       for (const p of this.pending.values()) p.reject({ code: "disconnected" });
       this.pending.clear();
-      // 1001: server shutdown or idle timeout. Reconnect after a short delay.
-      if (e.code === 1001 || e.code === 1006) setTimeout(() => this.connect(), 1000);
+      // 1001: server shutdown or idle timeout. 1013: slow consumer. Reconnect and re-subscribe.
+      if (e.code === 1001 || e.code === 1006 || e.code === 1013) setTimeout(() => this.connect(), 1000);
     };
   }
 
