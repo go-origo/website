@@ -108,6 +108,7 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
 | `SessionTTL` | `30m` | Sliding expiration for Streamable HTTP sessions |
 | `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
+| `MaxStreamItems` | `1000` | Most items a stream command collects into its tool result `{"items":[...]}`. A stream that sends more fails the call instead of returning a truncated list. A negative value makes `Build()` fail |
 
 ## WebSocket (`ws.Config`)
 
