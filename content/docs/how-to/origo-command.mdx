@@ -1,9 +1,17 @@
 ---
 title: Use the origo command
-description: Install the origo developer command, create an app with origo new, rebuild it on every change with origo dev, and generate commands, events, middleware, jobs and modules with the make generators.
+description: Install the origo developer command, create an app with origo new, rebuild it on every change with origo dev, generate commands, events, middleware, jobs and modules with the make generators, and complete them with Tab.
 ---
 
-`origo` is the developer command of the framework. It runs your app's own commands from the source tree, creates new apps, generates code, reloads the app while you edit it, and checks it without running it.
+`origo` is the developer command of the framework and the usual way to work on an app, as `next` or `nuxi` are for their frameworks: it creates new apps, reloads the app while you edit it, generates code, runs your app's own commands from the source tree, and checks it without running it.
+
+```bash
+origo new todos         # create an app
+origo dev               # serve it, restarting on every save
+origo make:command ...  # generate the next command and its test
+origo route:list        # run one of the app's commands
+origo check             # find mistakes without running it
+```
 
 ## Install it
 
@@ -42,7 +50,7 @@ A value of `-C` or `-p` that starts with `-` is refused. See [Inspect an app](/d
 origo new --with=http,cli,mcp,cron todos
 cd todos
 go mod tidy
-origo route:list
+origo dev
 ```
 
 ```text
@@ -166,6 +174,55 @@ It writes a package that registers an [origo module](/docs/how-to/modules), with
 ### Database code
 
 `make:migration`, `make:model` and `make:resource` write migrations, models, factories and CRUD commands. See [Generate database code](/docs/how-to/database/generators).
+
+## Complete commands with Tab
+
+`origo completion` prints the script that lets your shell complete `origo`'s commands, their flags and the values of those flags. Load it once from your shell's startup file:
+
+<Tabs items={['zsh', 'bash', 'fish', 'PowerShell']}>
+  <Tab value="zsh">
+    ```bash title="~/.zshrc"
+    # after compinit
+    source <(origo completion zsh)
+    ```
+  </Tab>
+  <Tab value="bash">
+    ```bash title="~/.bashrc"
+    eval "$(origo completion bash)"
+    ```
+
+    It works with the bash 3.2 of macOS and needs no `bash-completion` package.
+  </Tab>
+  <Tab value="fish">
+    ```fish title="~/.config/fish/config.fish"
+    origo completion fish | source
+    ```
+  </Tab>
+  <Tab value="PowerShell">
+    ```powershell title="$PROFILE"
+    origo completion powershell | Out-String | Invoke-Expression
+    ```
+  </Tab>
+</Tabs>
+
+Then <kbd>Tab</kbd> completes:
+
+| You type | It completes |
+| --- | --- |
+| `origo ma` | `make:command`, `make:model`, `manifest:dump`, … with their descriptions in zsh and fish |
+| `origo dev --gr` | `--grace`, and every other flag of the command |
+| `origo new --with=cli,` | the remaining channels: `--with=cli,mcp`, `--with=cli,ws`, … |
+| `origo make:command he` | `hello.`, a package of the module, leaving the cursor for the name |
+| `origo diff --against ` | `.json` files |
+| `origo -C ` | directories |
+
+Each <kbd>Tab</kbd> runs `origo __complete` with the words typed so far. It reads the flags from the commands themselves, so a new flag completes as soon as it exists, and it never builds or runs your app.
+
+## Colors and plain output
+
+On a color terminal, `origo` colors its help, the findings of `origo check`, the changes of `origo diff`, the files the generators create and the headers of its tables, with the same colors as your app's own CLI help. They adapt to a dark or light background (`COLORFGBG`).
+
+The output is plain text, unchanged, when it goes to a pipe or a file, with `NO_COLOR` set, with `TERM=dumb`, and with every `--json`. `origo check` keeps its `file:line:col: severity code: message` form either way, so editors and CI read it. On Windows, `origo` turns on escape sequences in the console, and writes no color where it cannot.
 
 ## Get help
 

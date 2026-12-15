@@ -168,6 +168,14 @@ func main() {
 <Step>
 ### Try it out
 
+Serve the app from its directory. `origo dev` restarts it on every save; see [Install the origo command](/docs/tutorials/quickstart#install-the-origo-command) if you don't have it yet.
+
+```bash
+origo dev
+```
+
+Then, from a second terminal:
+
 ```bash
 # HTTP: missing token → 401 application/problem+json
 curl -i -X POST http://localhost:8080/v1/todos -H 'Content-Type: application/json' -d '{"title":"Buy milk"}'
@@ -185,7 +193,7 @@ curl -i -X POST http://localhost:8080/v1/todos \
   -d '{"title":"Buy milk"}'
 
 # CLI: same command, same auth, same validation
-go run . todo create --token secret-ada --title "Buy milk"
+origo todo create --token secret-ada --title "Buy milk"
 ```
 
 Open `http://localhost:8080/docs` in your browser to inspect the auto-generated Swagger UI.
