@@ -3,12 +3,19 @@ title: Origo documentation
 description: Write a typed Go command once. Expose it over HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go calls.
 ---
 
+```bash
+go install github.com/go-origo/origo/cmd/origo@latest
+origo new hello && cd hello && go mod tidy
+origo dev
+```
+
+The `origo` command creates the app, serves it and restarts it on every save, generates commands, and checks the code. In the app, one function is one command, bound once to every channel:
+
 ```go
-greet := app.
-	HTTP("POST /greet").
-	CLI("greet").
-	MCP("greet").
-	Command(Greet)
+a.HTTP("POST /hello").
+	CLI("hello").
+	MCP("hello").
+	Command(hello.Greet)
 ```
 
 One function defines your input, output, validation, and errors. Struct tags map inputs to each transport, and `Build()` checks everything at startup.
@@ -16,8 +23,14 @@ One function defines your input, output, validation, and errors. Struct tags map
 ## Where to start
 
 <Cards>
-  <Card title="Tutorials" href="/docs/tutorials/quickstart">
-    Learn by building. Run your first multi-channel command in two minutes, then build a complete service with errors and auth.
+  <Card title="Quickstart" href="/docs/tutorials/quickstart">
+    Create an app with `origo new`, run it with `origo dev`, and call one command over HTTP, CLI and MCP in two minutes.
+  </Card>
+  <Card title="The origo command" href="/docs/how-to/origo-command">
+    Generators, live reload, shell completion, and your app's own commands, from one tool.
+  </Card>
+  <Card title="Tutorials" href="/docs/tutorials/build-a-service">
+    Build a complete service with typed errors, authentication, middleware and tests.
   </Card>
   <Card title="How-to guides" href="/docs/how-to/inputs-and-validation">
     Goal-oriented recipes with runnable Go code for validation, errors, middleware, testing, and every transport channel.

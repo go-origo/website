@@ -21,13 +21,13 @@ origo.Run(origo.Options[core.App]{
 })
 ```
 
-Run it with named flags, positional arguments, repeatable slices, or `--`:
+Run it with named flags, positional arguments, repeatable slices, or `--`. During development [`origo`](/docs/how-to/origo-command) builds the app and runs it with the arguments; a built binary takes the same ones (`./todos todo create --title Milk`):
 
 ```bash
-./todos todo create --title Milk
-./todos todo create Milk --tags errands --tags home
-./todos todo create -- --draft
-./todos todo create --help
+origo todo create --title Milk
+origo todo create Milk --tags errands --tags home
+origo todo create -- --draft
+origo todo create --help
 ```
 
 - Positional arguments fill normal command fields in declaration order (command fields always come before middleware fields).
@@ -45,8 +45,8 @@ app.CLI("todo clear").
 ```
 
 ```bash
-./todos todo clear        # prompts interactively
-./todos todo clear --yes  # skips prompt (also configurable via cli.Config{Yes: true})
+origo todo clear        # prompts interactively
+origo todo clear --yes  # skips prompt (also configurable via cli.Config{Yes: true})
 ```
 
 For dynamic prompts based on parsed input, implement `CLIConfirm(context.Context) string` on your input struct:
@@ -77,7 +77,7 @@ func (list TodoList) CLIFormat(w io.Writer) error {
 The built-in `commands` subcommand prints every command reachable through an attached channel, with its address on each one. It includes HTTP-only and MCP-only commands, so it shows the whole surface of the app, not just the CLI:
 
 ```bash
-$ ./todos commands
+$ origo commands
 HTTP                 CLI          MCP          SUMMARY
 POST /todos          todo create  todo_create  Create a todo
 DELETE /admin/users  admin ban    -
@@ -89,7 +89,7 @@ DELETE /admin/users  admin ban    -
 - `--json` prints the same rows with each command's registration site, for scripts and CI checks:
 
 ```bash
-$ ./todos commands --json
+$ origo commands --json
 [
 	{
 		"summary": "Create a todo",

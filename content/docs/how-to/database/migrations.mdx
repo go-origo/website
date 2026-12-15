@@ -132,14 +132,14 @@ origo.Run(origo.Options[App]{
 
 ## Run from the CLI
 
-The commands exist only on the CLI channel, so they need `Config.CLI`.
+The commands exist only on the CLI channel, so they need `Config.CLI`. Run them through [`origo`](/docs/how-to/origo-command) from the app's directory, or on the built binary in production (`./blog migrate`):
 
 ```bash
-./blog migrate:status
-./blog migrate
-./blog migrate --seed
-./blog db:seed --only=roles
-./blog migrate:fresh --seed
+origo migrate:status
+origo migrate
+origo migrate --seed
+origo db:seed --only=roles
+origo migrate:fresh --seed
 ```
 
 | Command | Does |

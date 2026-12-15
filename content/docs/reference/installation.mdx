@@ -1,6 +1,6 @@
 ---
 title: Installation & packages
-description: Go version requirement, module imports, and optional gRPC, database, hash and origo command installs.
+description: Install the origo command, then the framework packages and the optional gRPC, database and hash modules.
 ---
 
 ## Requirements
@@ -11,7 +11,21 @@ Go **1.27** or later.
 go version
 ```
 
-## Install Origo
+## Install the origo command
+
+Start here: the `origo` command creates apps, runs them while you edit them, generates code and checks it.
+
+```bash
+go install github.com/go-origo/origo/cmd/origo@latest
+origo version
+origo new hello        # an app whose go.mod already requires origo
+```
+
+It is its own module, so `fsnotify` stays out of your app's dependencies. Make sure `$(go env GOPATH)/bin` is in your `PATH`, then load the [shell completion](/docs/how-to/origo-command#complete-commands-with-tab) for your shell. See [Use the origo command](/docs/how-to/origo-command) and the [command reference](/docs/reference/origo-command).
+
+## Install the framework
+
+`origo new` writes a `go.mod` that requires the framework. To add it to an existing module instead:
 
 ```bash
 go get github.com/go-origo/origo
@@ -37,7 +51,9 @@ Import only the channels your application uses:
 
 The root module has zero external dependencies.
 
-## Optional modules & tools
+## Optional modules
+
+`origo new --with=grpc` and `--with=db` add the gRPC channel and the PostgreSQL driver and migrations to `go.mod` for you. In an existing module, add them by hand:
 
 ### Unary gRPC channel
 
@@ -67,14 +83,3 @@ go get github.com/go-origo/origo/hash
 ```
 
 See [Hash passwords & encrypt values](/docs/how-to/hash).
-
-### Developer command (`origo`)
-
-Creates apps, generates code, reloads the app on every change, and checks it without running it (`origo check` replaces the former `origo-check`). It is its own module, so `fsnotify` stays out of your app's dependencies:
-
-```bash
-go install github.com/go-origo/origo/cmd/origo@latest
-origo version
-```
-
-See [Use the origo command](/docs/how-to/origo-command) and the [command reference](/docs/reference/origo-command).

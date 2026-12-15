@@ -1,25 +1,178 @@
 ---
 title: Quickstart
-description: Write one Go command and run it over HTTP, CLI, MCP, and direct Go calls in two minutes.
+description: Install the origo command, create an app with origo new, run it with origo dev, call one command over HTTP, CLI and MCP, and add the next one with origo make:command.
 ---
+
+The `origo` command creates the app, runs it while you edit it, generates code and checks it, as `create-next-app` and `next dev` do for Next.js. You write the commands; `origo` does the rest.
 
 <Steps>
 <Step>
-### Create a Go module
+### Install the origo command
 
 Requires Go 1.27 or later.
 
 ```bash
-mkdir hello-origo && cd hello-origo
-go mod init example.com/hello
-go get github.com/go-origo/origo
+go install github.com/go-origo/origo/cmd/origo@latest
+origo version
+```
+
+Make sure `$(go env GOPATH)/bin` is in your `PATH`. To complete commands and flags with Tab, load the [shell completion](/docs/how-to/origo-command#complete-commands-with-tab) once.
+</Step>
+
+<Step>
+### Create an app
+
+```bash
+origo new hello
+```
+
+```text
+create .env.example
+create .gitignore
+create Justfile
+create README.md
+create app/app.go
+create bootstrap/bootstrap.go
+create config/origo.go
+create go.mod
+create hello/greet.go
+create hello/greet_test.go
+create main.go
+create routes/routes.go
+
+Next:
+  cd hello
+  go mod tidy
+  origo dev
+```
+
+The app serves HTTP, CLI and MCP; add `--with=http,cli,mcp,ws,cron,db,grpc` for more channels. `hello/greet.go` holds the example command, and `routes/routes.go` binds it once to every channel:
+
+```go title="routes/routes.go"
+a.HTTP("POST /hello").CLI("hello").MCP("hello").
+	Doc(core.Doc{Summary: "Greets someone by name"}).
+	Command(hello.Greet)
+```
+
+See [Organize an app](/docs/how-to/app-structure) for what each package does.
+</Step>
+
+<Step>
+### Run it
+
+```bash
+cd hello
+go mod tidy
+origo dev
+```
+
+```text
+╭────────────────────────────────────────────────────────────────╮
+│  ◎ origo  hello  v0.1.0                                        │
+│  http://127.0.0.1:8080                                         │
+├────────────────────────────────────────────────────────────────┤
+│  OpenAPI   http://127.0.0.1:8080/openapi.json                  │
+│  Docs      http://127.0.0.1:8080/docs                          │
+│  MCP       http://127.0.0.1:8080/mcp                           │
+│  Channels  http, cli, mcp                                      │
+╰────────────────────────────────────────────────────────────────╯
+```
+
+`origo dev` builds the app, serves it, and rebuilds and restarts it whenever you save a file. A build that fails leaves the running app as it was. Open `http://127.0.0.1:8080/docs` for the generated API docs.
+</Step>
+
+<Step>
+### Call the command on every channel
+
+From a second terminal, in the app's directory:
+
+<Tabs items={['HTTP', 'CLI', 'MCP']}>
+  <Tab value="HTTP">
+    ```bash
+    curl -sS http://127.0.0.1:8080/hello \
+      -H 'Content-Type: application/json' \
+      -d '{"name":"Ada"}'
+    ```
+  </Tab>
+  <Tab value="CLI">
+    ```bash
+    origo hello --name Ada
+    origo hello --help
+    ```
+
+    Any command that is not one of `origo`'s own goes to your app: `origo` builds it and runs it with the arguments.
+  </Tab>
+  <Tab value="MCP">
+    ```bash
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hello","arguments":{"name":"Ada"}}}' \
+      | origo mcp
+    ```
+
+    `origo mcp` serves MCP over stdio, the way an AI client starts it; `origo dev` also serves it over HTTP at `/mcp`.
+  </Tab>
+</Tabs>
+
+Every channel returns the same result:
+
+```json
+{"message":"Hello, Ada!"}
+```
+
+`origo route:list` shows each command and its bindings:
+
+```text
+COMMAND      CHANNEL  BINDING      AT
+hello.Greet  http     POST /hello  routes.go:16
+             cli      hello
+             mcp      hello
 ```
 </Step>
 
 <Step>
-### Write one command
+### Add a command
 
-Save this as `main.go`. The `json:"name"` tag works across HTTP bodies, CLI flags, and MCP tool arguments.
+```bash
+origo make:command --summary "says goodbye" hello.Farewell
+```
+
+```text
+create hello/farewell.go
+create hello/farewell_test.go
+
+Register it in routes.Register, importing "hello/hello":
+
+	a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
+		Doc(core.Doc{Summary: "Says goodbye"}).
+		Command(hello.Farewell)
+```
+
+Paste the printed lines into `routes.Register`. `origo dev` restarts the app as soon as you save, so `POST /hello/farewell`, `origo hello farewell` and the `hello_farewell` tool answer right away. The generated test runs the command over every channel it is bound to:
+
+```bash
+go test ./...
+```
+</Step>
+
+<Step>
+### Check it
+
+```bash
+origo check
+```
+
+`origo check` finds mistakes without running the app, such as an exported command you forgot to register or a chain without `.Command(...)`, and runs `go vet`. `origo dev` runs the same analyzer after each build and prints what it finds.
+</Step>
+</Steps>
+
+## Without the origo command
+
+The `origo` command is a convenience: an app is a plain Go program. To start from an empty module, add the framework and write one file:
+
+```bash
+mkdir greetings && cd greetings
+go mod init example.com/greetings
+go get github.com/go-origo/origo
+```
 
 ```go title="main.go"
 package main
@@ -49,71 +202,27 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 func main() {
 	origo.Run(origo.Options[core.App]{
 		Config: origo.Config{
-			App:  origo.AppConfig{Name: "Greetings"},
+			App:  origo.AppConfig{Name: "greetings"},
 			HTTP: &web.Config{Addr: ":8080"},
 			CLI:  &cli.Config{},
 			MCP:  &mcp.Config{},
 		},
 		Routes: func(app *core.App) {
-			app.HTTP("POST /greet").
-				CLI("greet").
-				MCP("greet").
+			app.HTTP("POST /greet").CLI("greet").MCP("greet").
 				Doc(core.Doc{Summary: "Greet someone by name"}).
 				Command(Greet)
 		},
 	})
 }
 ```
-</Step>
 
-<Step>
-### Run it across every channel
+`origo dev`, `origo greet --name Ada` and every other `origo` command work on it too, since `origo` only needs a main package. Without `origo`, `go run .` serves and `go run . greet --name Ada` runs one command.
 
-<Tabs items={['HTTP', 'CLI', 'MCP']}>
-  <Tab value="HTTP">
-    Start the server:
+The `json:"name"` tag names the HTTP body field, the CLI flag and the MCP argument. The `required` rule rejects `{}` over HTTP and `greet` without `--name` before `Greet` runs.
 
-    ```bash
-    go run .
-    ```
+## Call a command from Go
 
-    Call the endpoint and inspect the generated OpenAPI 3.1 document from a second terminal:
-
-    ```bash
-    curl -sS http://localhost:8080/greet \
-      -H 'Content-Type: application/json' \
-      -d '{"name":"Ada"}'
-
-    curl -sS http://localhost:8080/openapi.json
-    ```
-  </Tab>
-  <Tab value="CLI">
-    ```bash
-    go run . greet --name Ada
-    go run . greet --help
-    ```
-  </Tab>
-  <Tab value="MCP">
-    ```bash
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}' \
-      | go run . mcp
-    ```
-  </Tab>
-</Tabs>
-
-Every channel returns the same payload:
-
-```json
-{"message":"Hello, Ada!"}
-```
-
-Try sending `{}` over HTTP or running `go run . greet` without `--name` — the `required` rule rejects both before `Greet` executes.
-</Step>
-
-<Step>
-### Call it directly from Go
-
-Save the handle returned by `.Command(Greet)` and call `app.Build()` once before calling `.Call(...)`:
+Save the handle returned by `.Command(...)` and call `app.Build()` once before calling `.Call(...)`:
 
 ```go
 greet := app.HTTP("POST /greet").CLI("greet").Command(Greet)
@@ -128,14 +237,15 @@ if err != nil {
 }
 fmt.Println(out.Message) // Hello, Ada!
 ```
-</Step>
-</Steps>
 
 ## Next steps
 
 <Cards>
   <Card title="Build a multi-channel service" href="/docs/tutorials/build-a-service">
     Add typed errors, an auth resolver, middleware, and unit tests to a real service.
+  </Card>
+  <Card title="Use the origo command" href="/docs/how-to/origo-command">
+    Every generator, `origo dev`'s flags, shell completion, and running your app's own commands.
   </Card>
   <Card title="Bind & validate inputs" href="/docs/how-to/inputs-and-validation">
     Read path params, query strings, headers, cookies, and custom validation rules.
