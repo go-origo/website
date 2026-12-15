@@ -1,6 +1,6 @@
 ---
 title: Test your app & check wiring
-description: Test commands directly or across HTTP, CLI, MCP, and Call with github.com/go-origo/origo/testing, and catch registration bugs with origo-check.
+description: Test commands directly or across HTTP, CLI, MCP, and Call with github.com/go-origo/origo/testing, and catch registration bugs with origo check.
 ---
 
 ## Test a command directly
@@ -139,12 +139,12 @@ func TestPurgeJob(t *testing.T) {
 }
 ```
 
-## Catch wiring mistakes with `origo-check`
+## Catch wiring mistakes with `origo check`
 
-Run `origo-check` in CI or locally to flag exported commands that were never registered, unclosed chains, and discarded `.Branch()` results:
+Run [`origo check`](/docs/how-to/check-and-ci) in CI or locally to flag exported commands that were never registered, unclosed chains, and discarded `.Branch()` results. It also runs `go vet`:
 
 ```bash
-go run github.com/go-origo/origo/cmd/origo-check ./...
+origo check
 ```
 
 For database code it also reports model columns and relationship paths that don't exist (with a suggestion), discarded `Where`/`OrderBy` results, and `db.Raw` calls whose SQL is not a constant (opt out with `//origo:ignore raw`).
@@ -162,3 +162,5 @@ func Export(ctx context.Context, in Query) (Report, core.NoErrors) { ... }
 //origo:ignore unclosed: closed by caller
 app.HTTP("/v2").With(authMW)
 ```
+
+Each finding has a stable code and tags, so CI can filter them with `--code` and `--tag`. See [Diagnostic codes](/docs/reference/diagnostic-codes) for the list, and [Check an app](/docs/how-to/check-and-ci) for `--app`, `--deploy` and `origo diff`.

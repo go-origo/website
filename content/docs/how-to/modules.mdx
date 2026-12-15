@@ -7,6 +7,8 @@ A module is a package that every app configures and starts on its own. `hash` an
 
 ## Register the module
 
+`origo make:module mail` writes this skeleton, with `Config`, its variables, `Start`, `Stop`, `Deploy`, `From` and a test that starts it. See [Use the origo command](/docs/how-to/origo-command#a-module).
+
 ```go title="mail/mail.go"
 package mail
 
@@ -65,7 +67,7 @@ func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.NoErrors) {
 origo: mail: ctx is not from a command of an origo app
 ```
 
-`origo-check` catches the common mistake before it runs: it flags `context.Background()` or `context.TODO()` passed straight to a function of a package that reads a module from `ctx`. Silence one call with `//origo:ignore ctx`.
+[`origo check`](/docs/how-to/check-and-ci) catches the common mistake before it runs: it flags `context.Background()` or `context.TODO()` passed straight to a function of a package that reads a module from `ctx`. Silence one call with `//origo:ignore ctx`.
 
 ## Configure it from an app
 
@@ -135,6 +137,33 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 ```
 
 `Start` does not reject a missing `FindUser`: an app that imports the package only for its `User` type, without embedding `Auth`, needs no lookup.
+
+## Report production problems
+
+`Deploy` reports what the final configuration lacks for production, one message each, for [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production). It runs after `Configure` but without `Start`, so it sees the configuration only. A message must never quote a value, since the report may land in CI logs:
+
+```go
+var module = origo.Register(origo.Module[Config, *Client]{
+	Name: "mail",
+	// ... Default, Env, Start, Stop as above
+	Deploy: func(c Config) []string {
+		var out []string
+		if c.Host == "" {
+			out = append(out, "MAIL_HOST is not set: no mail is sent")
+		}
+		if c.Port == 25 {
+			out = append(out, "MAIL_PORT 25 sends without TLS: use 587 or 465")
+		}
+		return out
+	},
+})
+```
+
+```text
+warning deploy-module: mail: MAIL_HOST is not set: no mail is sent
+```
+
+Each message is a `deploy-module` warning, prefixed with the module's name. `Deploy` may be nil.
 
 ## Shutdown
 

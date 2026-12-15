@@ -1,0 +1,53 @@
+---
+title: Diagnostic codes
+description: Every code that origo check and deploy:check report, with its severity, its tags and how to fix it.
+---
+
+Each finding of [`origo check`](/docs/how-to/check-and-ci) and [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) has a code. A code never changes meaning once released, so CI filters (`--code`, `--tag`) and annotations can rely on it.
+
+An **error** fails the check (exit status 1). A **warning** fails it only with `--strict`.
+
+## Source codes
+
+`origo check` reports these from the source, without running the app.
+
+| Code | Severity | Tags | Reports | Opt out |
+| --- | --- | --- | --- | --- |
+| `unregistered-command` | error | `routes` | An exported command or stream function that no route registers | `//origo:ignore unregistered` |
+| `unclosed-chain` | error | `routes` | A registration chain without `Command`, `Stream`, `Branch` or `Handler`, so nothing is registered | `//origo:ignore unclosed` |
+| `discarded-branch` | error | `routes` | A `.Branch()` result that is dropped | |
+| `reentrant-hook` | error | `routes` | `Build`, `Commands` or `web.Spec` called inside an `OnBuild` or `OnOpenAPI` hook, which deadlocks | |
+| `result-identity` | error | `errors` | `return f(...)` where `f` returns `core.Result` from a function returning `error`, which breaks error identity on Go 1.27.4: assign to a variable first | |
+| `db-model` | error | `db` | A misspelled column or relationship in a constant argument (with a suggestion), or an invalid model type | |
+| `discarded-builder` | error | `db` | A `db` or `model` query builder result that is dropped, such as `q.Where(...)` on its own line | |
+| `raw-sql` | error | `db`, `security` | `db.Raw` SQL that is not a constant: pass values as `?` arguments | `//origo:ignore raw` |
+| `background-ctx` | error | `ctx` | `context.Background()` or `context.TODO()` passed straight to a function of a package that reads an `origo.Register` module from `ctx`, which always fails | `//origo:ignore ctx` |
+| `vet` | error | `vet` and the analyzer's name | A `go vet` finding (skip with `--no-vet`) | |
+
+## Manifest codes
+
+`origo check --app` reports these from the manifest of the built app.
+
+| Code | Severity | Tags | Reports |
+| --- | --- | --- | --- |
+| `mcp-description` | warning | `mcp`, `docs` | An MCP tool without a summary or description, so a model cannot tell when to call it |
+| `http-summary` | warning | `http`, `docs` | An HTTP operation without a summary in the OpenAPI document |
+
+## Deploy codes
+
+`deploy:check`, and `origo check --deploy` with the tag `deploy`, report these from the configuration. Messages name variables and settings, never their values.
+
+| Code | Severity | Reports | Fix |
+| --- | --- | --- | --- |
+| `deploy-config` | error | A missing or invalid variable, or a configuration failure, as `env:check` finds it | Set the variable, or fix `Configure` |
+| `deploy-env` | warning | `APP_ENV` is not set, or is not `production` | Set `APP_ENV=production` where the app is deployed |
+| `deploy-version` | warning | `APP_VERSION` is not set, so logs, OpenAPI and MCP cannot tell releases apart | Set `APP_VERSION` |
+| `deploy-dotenv` | warning | Variables read from `.env` | Set them in the process environment (not reported with `--env-file`) |
+| `deploy-cli-yes` | warning | `CLI_YES` skips every confirmation, such as before deleting data | Unset `CLI_YES` |
+| `deploy-addr` | warning | HTTP listens on a loopback address only, unreachable from outside the host or container | Set `HTTP_ADDR`, such as `:8080` |
+| `deploy-docs` | warning | The interactive OpenAPI docs are enabled | Leave `web.Config.Docs` nil in production |
+| `deploy-csrf` | warning | HTTP has no `CrossOrigin` protection | Set `web.Config.CrossOrigin` |
+| `deploy-timeouts` | warning | `HTTP_READ_TIMEOUT`, `HTTP_IDLE_TIMEOUT`, or the WebSocket `IdleTimeout` or `WriteTimeout` is disabled | Set a duration instead of `none` |
+| `deploy-hosts` | warning | MCP over HTTP or WebSocket accepts loopback `Host` headers only, so requests through a public name are rejected | Set `MCP_ALLOWED_HOSTS` or `WS_ALLOWED_HOSTS` |
+| `deploy-mcp-init` | warning | MCP over HTTP answers `tools/call` before `initialize` | Set `MCP_REQUIRE_INITIALIZE=true` |
+| `deploy-module` | warning | A message of a module's `Deploy`, prefixed with the module's name | See the module's documentation |

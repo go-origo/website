@@ -70,5 +70,5 @@ Every error is a `*db.Error` with `Model`, `Clause`, `Name` and `SQLState`. Its 
   return out, err
   ```
 
-  Direct <code>return fn(ctx, in)</code> can break error identity (<code>errors.Is</code> / <code>errors.AsType</code>) on Go 1.27.4. Running <code>origo-check ./...</code> catches this automatically.
+  Direct <code>return fn(ctx, in)</code> can break error identity (<code>errors.Is</code> / <code>errors.AsType</code>) on Go 1.27.4. Running <code>origo check</code> catches this automatically (<code>result-identity</code>).
 </Callout>

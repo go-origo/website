@@ -1,0 +1,249 @@
+---
+title: Inspect an app
+description: List and describe commands, dump the manifest, OpenAPI and proto files, call one command with JSON, check the environment, and list events and scheduled jobs with the built-in commands every origo app answers.
+---
+
+Every app answers a set of built-in commands before its own, even without a CLI channel. They create the app as `origo.New` does, never serve a request, and stop the modules before they exit. Run them on the binary, or through the [`origo` command](/docs/how-to/origo-command), which builds the app first:
+
+```bash
+origo route:list        # same as: go build -o app . && ./app route:list
+./app route:list        # on a built binary, such as in a container
+```
+
+| Command | What it does |
+| --- | --- |
+| `route:list` | List the commands and their bindings on each channel |
+| `route:show <command>` | Show one command's inputs, errors, middleware and resolvers by channel |
+| `manifest:dump` | Write the app's manifest as JSON |
+| `about` | Show the app, Go and origo versions, channels and modules |
+| `command:call <command>` | Run one command with a JSON input and print its result |
+| `env:check` | Check the environment variables the configuration reads |
+| `deploy:check` | Report what the configuration lacks for production (see [Check an app](/docs/how-to/check-and-ci#check-the-configuration-for-production)) |
+| `event:list` | List the events, who may subscribe and who listens |
+| `openapi:dump` | Write the HTTP OpenAPI document |
+| `proto:dump` | Write the gRPC `.proto` files |
+| `schedule:list` | List the cron jobs and their next run |
+| `schedule:run <job>` | Run one cron job now |
+
+Every one accepts `-h` for its flags. A usage mistake exits with status 2. See the [reference](/docs/reference/origo-command#built-in-commands) for every flag.
+
+<Callout type="warn">
+  Inspecting runs project code: like <code>origo.New</code>, a built-in reads the environment, runs <code>Configure</code>, starts the registered modules, registers the routes and runs the <code>OnBuild</code> hooks. <code>env:check</code> and <code>deploy:check</code> stop after <code>Configure</code> and start no module. <code>command:call</code> and <code>schedule:run</code> run your commands.
+</Callout>
+
+## List the commands
+
+```bash
+origo route:list
+origo route:list --channel=mcp
+origo route:list --json
+```
+
+```text
+COMMAND                     CHANNEL  BINDING                 AT
+auth.Me                     http     GET /v1/me              routes.go:80
+                            cli      whoami
+                            mcp      me
+todos.Service.Create        http     POST /v1/todos          routes.go:41
+                            cli      todo create
+                            mcp      todo_create
+                            ws       todo.create
+todos.Service.Delete        http     DELETE /v1/todos/{id}   routes.go:62
+                            cli      todo delete
+                            mcp      todo_delete
+```
+
+The first column is the command's ID: its function name relative to the module, or the binding of a function literal. A function registered twice shows as `todos.Service.List` and `todos.Service.List#2`. `--channel` takes `http`, `cli`, `mcp`, `ws`, `cron` or `grpc`. `--json` prints the manifest of the listed commands.
+
+## Describe one command
+
+`route:show` takes a command by its ID, by a binding, or by the end of its function name:
+
+```bash
+origo route:show todos.Service.Create
+origo route:show "POST /v1/todos"
+origo route:show "todo delete" --channel=cli
+origo route:show Service.Create --json
+```
+
+```text
+todos.Service.Create
+  func:     github.com/go-origo/origo/examples/todoapp/todos.Service.Create
+  at:       routes.go:41
+  summary:  Create a todo
+  bindings:
+    http  POST /v1/todos
+    cli   todo create
+    mcp   todo_create
+    ws    todo.create
+  view (cli):
+    title: string (required)
+    flag authorization
+    error: conflict title_taken
+    error: unauthenticated invalid_token
+    with:     ops.logMiddleware  routes.go:37
+    resolver: ext:auth auth.OptionalUser  main.go:11
+    resolver: ext:auth auth.User from auth.needUser  main.go:11
+  view (http, mcp, ws):
+    title: string (required)
+    header Authorization
+    error: conflict title_taken
+    error: unauthenticated invalid_token
+    with:     ops.logMiddleware  routes.go:37
+    resolver: ext:auth auth.OptionalUser  main.go:11
+    resolver: ext:auth auth.User from auth.needUser  main.go:11
+  output:   Todo
+```
+
+Channels that see the same inputs share one view. Each view lists:
+
+- the input fields, with `(required)`, and the transport-only inputs (`header`, `cookie`, `flag`, ...);
+- the errors the command can return on that view, as `category code`;
+- the steps that run around the command, in the order they wrap it: `before:` for `Before` hooks, `with:` for middleware (`(http only)` and so on for `WithHTTP`, `WithCLI`, ...), `timeout:` for `Timeout`, then `resolver:` for each resolver or `Decorate` its ext fields use, with the ext name, the type it gives and the function that provides it. Each step shows where it was registered.
+
+A name that matches several commands fails with the list of matches. With `--channel`, a command that is not bound to that channel fails.
+
+## Dump the manifest
+
+```bash
+origo manifest:dump -o api.json
+```
+
+The manifest is a versioned (`schemaVersion` 1), deterministic JSON description of the app: its commands with their bindings, inputs, errors, steps and output schema per channel view, its events with their subscribers and listeners, and the shared `$defs`. It never holds environment values or machine paths, so you can commit it and compare it with [`origo diff`](/docs/how-to/check-and-ci#catch-breaking-changes).
+
+`about` summarizes it:
+
+```text
+Application  Todos 0.4.0
+Origo        v0.x.y
+Go           go1.27.5
+Channels     http, cli, mcp, cron, ws
+Modules      auth
+Commands     21
+Events       0
+```
+
+## Call one command
+
+`command:call` runs one command now, as `Call` does from Go, with the modules started, and prints its result as JSON:
+
+```bash
+origo command:call hello.Greet --json '{"name":"Ada"}'
+origo command:call "POST /todos" --json @todo.json --pretty
+echo '{"name":"Ada"}' | origo command:call hello.Greet --json -
+```
+
+```text
+{"message":"Hello, Ada!"}
+```
+
+- `--json` takes a JSON object, `@file` to read it from a file, or `-` to read it from stdin. Without it the input is `{}`.
+- The input goes through the Call view: `Before` hooks, middleware, resolvers and validation run, but there is no header, cookie or flag. A resolver that reads one, such as authentication from a token, sees none, as from a `Call` in Go.
+- It prints the result alone, without the headers, cookies or status of its output. A stream command prints each item as one line of JSON (NDJSON). `--pretty` indents the JSON.
+- A command with `cli.Confirm` or a `CLIConfirm` input asks on a terminal first. Without a terminal, or with the input on stdin, it needs `--yes`.
+- It exits with the status of the command's error (see [exit codes](/docs/reference/error-mapping)), and Ctrl-C cancels the command's context.
+
+## Check the environment
+
+`env:check` runs the configuration stage only (the environment overrides, the modules' configuration and `Configure`). It starts no module, so it reports every missing or invalid variable even when the app cannot start. It prints names, status and source, never a value:
+
+```bash
+origo env:check
+origo env:check --example=.env.production.example --json
+```
+
+```text
+VARIABLE      STATUS   USE       SOURCE
+APP_ENV       set      optional  process
+APP_NAME      set      optional  .env
+CACHE_TTL     invalid  optional  .env
+HTTP_ADDR     unset    optional  -
+...
+STRIPE_KEY    missing  required  -
+
+.env.example
+  required but not documented: STRIPE_KEY
+  documented but not read: OLD_FLAG
+
+problems
+  CACHE_TTL is invalid
+  STRIPE_KEY is missing
+```
+
+| Status | Meaning |
+| --- | --- |
+| `set` | Present and not empty |
+| `empty` | Present but empty, and optional |
+| `unset` | Absent and optional: the default applies |
+| `missing` | Absent or empty, and required |
+| `invalid` | Present but not a valid value (a bad duration, a non-number, ...) |
+
+The source is `process`, `.env` or `options` (`Options.Env`). `--example` names the file to compare with (default `.env.example`; a missing file, or `--example=`, skips the comparison). It exits with status 1 when a variable is missing or invalid or the configuration fails.
+
+Variables that only `Routes`, a module's `Start` or a command read are not listed, and a value a module rejects only in `Start`, such as a pool size of 0, shows as `set`.
+
+## List events
+
+```bash
+origo event:list
+origo event:list --json
+origo event:list --dispatches   # through origo only
+```
+
+`event:list` prints each declared [event](/docs/how-to/websocket#push-events-with-coreevent-and-subscribe), whether it is keyed, who may subscribe and which commands listen to it. With `--dispatches`, the `origo` command adds where the source dispatches each event, found by the analyzer without running the app:
+
+```text
+EVENT          KEYED  SUBSCRIBE  LISTENERS  DISPATCHED BY
+hello.greeted  no     -          -          hello.Greet hello/greet.go:32
+```
+
+An event that is dispatched but that nothing declares shows too, and so does a dispatch whose event name is not a constant. `--dispatches` accepts package patterns after the flags (default `./...`).
+
+## Export OpenAPI and proto files
+
+```bash
+origo openapi:dump -o openapi.json
+origo openapi:dump --ts web/src/api.d.ts        # through origo only
+origo openapi:dump -o openapi.json --ts web/src/api.d.ts
+origo proto:dump -o proto/
+```
+
+`openapi:dump` writes the HTTP channel's OpenAPI 3.1.0 document, as `web.Spec` builds it. With `--ts file`, the `origo` command then turns it into TypeScript types with [`openapi-typescript`](https://openapi-ts.dev), through the first of `bunx`, `pnpm dlx` and `npx --yes` that is in `PATH` and works. It keeps the JSON document only when `-o` names it.
+
+`proto:dump` writes the proto3 files of the [gRPC channel](/docs/how-to/grpc), or of any channel that exports files: the only file to stdout, or every file under `-o dir`. It never overwrites a file without `--force`.
+
+## List and run scheduled jobs
+
+```bash
+origo schedule:list
+origo schedule:run hello.Cleanup
+```
+
+```text
+JOB                         SCHEDULE   NEXT
+hello.Cleanup               0 3 * * *  2026-12-16 03:00 UTC
+todos.Service.PurgeExpired  @every 1h  every 1h0m0s from start
+```
+
+An `@every` job has no next run until the scheduler starts, so it shows its interval. `schedule:run` takes a job by command name or schedule, runs it now through the [cron channel](/docs/how-to/cron) as the scheduler would, with the modules started, and exits with the job's status.
+
+## Answer built-ins from a custom main
+
+`origo.Run` answers the built-ins on its own. A `main` that calls `origo.New` instead calls `origo.Builtin` first:
+
+```go title="main.go"
+func main() {
+	opts := bootstrap.Options()
+	if ok, code := origo.Builtin(opts, os.Args[1:], os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
+	app, err := origo.New(opts)
+	// ...
+}
+```
+
+`Builtin` reports `false` when the arguments name another command, and otherwise the exit status.
+
+<Callout type="info">
+  The built-in names are reserved: a CLI command whose first word is one of them (<code>about</code>, <code>command:call</code>, <code>route:list</code>, ...) fails <code>New</code> and <code>Run</code> and asks you to rename it.
+</Callout>

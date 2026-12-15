@@ -98,6 +98,16 @@ if err := os.WriteFile("api.proto", schema, 0o644); err != nil {
 
 If your app spans multiple protobuf packages, call `grpc.ProtoFiles(app)` to get a `map[string][]byte` keyed by filename.
 
+Every app with a gRPC channel also answers the built-in `proto:dump`, so you need no code to export the files:
+
+```bash
+origo proto:dump > api.proto        # the only file, to stdout
+origo proto:dump -o proto/          # every file under proto/
+origo proto:dump -o proto/ --force  # overwrite existing files
+```
+
+It never overwrites a file without `--force`. See [Inspect an app](/docs/how-to/inspect-an-app#export-openapi-and-proto-files).
+
 ## Configure TLS & health checks
 
 ```go

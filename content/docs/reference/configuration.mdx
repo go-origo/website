@@ -41,6 +41,7 @@ Each field fills the matching channel field only when that field is empty, so a 
 | `Name` | `web.Config.Title`, `mcp.Config.Name`, `cli.Config.Name` |
 | `Version` | `web.Config.Version`, `mcp.Config.Version` |
 | `Description` | `web.Config.Description` |
+| `Env` | Nothing: names the environment the app runs in, such as `local`, `staging` or `production`. Only [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) reads it, and expects `production`. Pass it on yourself where it matters, such as to `migrate.Options.Environment` |
 
 Commands read the final values, after `APP_*` and `Configure`, with `origo.AppOf(ctx)`, for example to report the app's version without wiring it in. It fails outside a command (`context.Background()`):
 
@@ -237,6 +238,7 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `APP_NAME` | `AppConfig.Name` | string |
 | `APP_VERSION` | `AppConfig.Version` | string |
 | `APP_DESCRIPTION` | `AppConfig.Description` | string |
+| `APP_ENV` | `AppConfig.Env` | string (`local`, `staging`, `production`, ...) |
 | `HTTP_ADDR` | `web.Config.Addr` | listen address (`":8080"`, `"0.0.0.0:8080"`) |
 | `HTTP_MAX_BODY_BYTES` | `web.Config.MaxBodyBytes` | positive integer (bytes) |
 | `HTTP_READ_HEADER_TIMEOUT` | `web.Config.ReadHeaderTimeout` | positive Go duration (`"5s"`) |
@@ -274,6 +276,15 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `HASH_BCRYPT_COST` | `hash.Config.Bcrypt.Cost` | integer |
 | `HASH_KEY` | `hash.Config.Key` | base64 32-byte key (`openssl rand -base64 32`) |
 | `HASH_PREVIOUS_KEYS` | `hash.Config.PreviousKeys` | comma-separated keys |
+
+### Check the environment
+
+`env:check` lists every variable the configuration reads, built-in or custom, with its status (`set`, `empty`, `unset`, `missing`, `invalid`) and source, never its value, and compares them with `.env.example`. It starts no module, so it works even when the app cannot start. `deploy:check` reports what the configuration lacks for production. See [Inspect an app](/docs/how-to/inspect-an-app#check-the-environment) and [Check an app](/docs/how-to/check-and-ci#check-the-configuration-for-production).
+
+```bash
+origo env:check
+APP_ENV=production origo deploy:check --strict
+```
 
 ### Reading custom settings (`origo.Env` & `Configure`)
 

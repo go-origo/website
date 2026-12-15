@@ -1,6 +1,6 @@
 ---
 title: Installation & packages
-description: Go version requirement, module imports, and optional gRPC and static-check installs.
+description: Go version requirement, module imports, and optional gRPC, database, hash and origo command installs.
 ---
 
 ## Requirements
@@ -68,11 +68,13 @@ go get github.com/go-origo/origo/hash
 
 See [Hash passwords & encrypt values](/docs/how-to/hash).
 
-### Static wiring checker (`origo-check`)
+### Developer command (`origo`)
 
-Catches unregistered exported commands, unclosed chains, discarded `.Branch()` results, and, for database code, misspelled model columns and relationships, discarded query builder results, and `db.Raw` SQL that is not a constant:
+Creates apps, generates code, reloads the app on every change, and checks it without running it (`origo check` replaces the former `origo-check`). It is its own module, so `fsnotify` stays out of your app's dependencies:
 
 ```bash
-go install github.com/go-origo/origo/cmd/origo-check@latest
-origo-check ./...
+go install github.com/go-origo/origo/cmd/origo@latest
+origo version
 ```
+
+See [Use the origo command](/docs/how-to/origo-command) and the [command reference](/docs/reference/origo-command).

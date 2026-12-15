@@ -1,0 +1,176 @@
+---
+title: Use the origo command
+description: Install the origo developer command, create an app with origo new, rebuild it on every change with origo dev, and generate commands, events, middleware, jobs and modules with the make generators.
+---
+
+`origo` is the developer command of the framework. It runs your app's own commands from the source tree, creates new apps, generates code, reloads the app while you edit it, and checks it without running it.
+
+## Install it
+
+```bash
+go install github.com/go-origo/origo/cmd/origo@latest
+origo version
+```
+
+`origo` builds and runs the code of the module it is pointed at, as `go run` does, so use it on modules you trust.
+
+## Run your app's commands
+
+Every command that `origo` does not answer itself goes to your app. `origo` builds the main package of the current directory with `go build` and runs the binary with the remaining arguments:
+
+```bash
+origo route:list --channel=mcp   # go build && ./app route:list --channel=mcp
+origo migrate:status             # a command of the app itself
+origo --                         # runs the app without arguments, so it serves
+```
+
+The binary goes to the user cache, one per app directory and package, so the Go build cache makes a rebuild of unchanged code fast. On Unix `origo` replaces itself with the app: the terminal, the signals and the exit status are the app's. Elsewhere the app runs as a child process with the same standard streams and exit status.
+
+| Flag (before the command) | Meaning |
+| --- | --- |
+| `-C dir` | Run in `dir`, as `go -C` does |
+| `-p package` | The app's main package (default `.`), for a module whose `main` is in `cmd/server` for example |
+| `--` | End of `origo`'s flags: the next word goes to the app even when it is `help`, `check` or another command of `origo` |
+
+A value of `-C` or `-p` that starts with `-` is refused. See [Inspect an app](/docs/how-to/inspect-an-app) for the commands every app answers, such as `route:list`, `command:call` and `deploy:check`.
+
+## Create an app
+
+`origo new` writes an app laid out like the [reference todo app](/docs/how-to/app-structure): `main.go`, `bootstrap`, `config`, `routes`, an example command with its test, `go.mod`, `.env.example`, a `Justfile` and a `README`.
+
+```bash
+origo new --with=http,cli,mcp,cron todos
+cd todos
+go mod tidy
+origo route:list
+```
+
+```text
+create .env.example
+create .gitignore
+create Justfile
+create README.md
+create app/app.go
+create bootstrap/bootstrap.go
+create config/origo.go
+create go.mod
+create hello/greet.go
+create hello/greet_test.go
+create main.go
+create routes/routes.go
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--with=...` | Comma-separated channels and parts: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc` (default `http,cli,mcp`). `db` adds the database module and a `database/migrations` package; `db` and `grpc` add their nested modules to `go.mod` |
+| `--module path` | The module path (default: the directory's name) |
+| `--origo-version v` | The origo version `go.mod` requires (default: the version `origo` was built from) |
+| `--replace dir` | Point `go.mod` at an origo checkout in `dir` |
+| `--dry-run` | List the files without writing them |
+
+The target directory must not exist or must be empty: `origo new` never overwrites a file. A development build of `origo` has no version of its own, so it needs `--origo-version` or `--replace`.
+
+## Reload on every change
+
+`origo dev` builds the app, runs it, and rebuilds and restarts it whenever a file of its module changes:
+
+```bash
+origo dev
+origo dev --grace=3s --watch-ext=svg,png --exclude=tmp,web/dist
+origo dev -- serve --verbose   # arguments after -- go to the app
+```
+
+- It watches Go files, `go.mod`, `go.sum`, `.env` files and the files an app usually embeds (`html`, `css`, `js`, `tmpl`, `sql`, `json`, `yaml`, `toml`). New directories are watched as they appear.
+- Hidden directories, directories starting with `_`, `node_modules`, `testdata`, `vendor` and the ones `--exclude` names are skipped.
+- It waits for the changes to settle, then builds. A build that fails leaves the running app as it was.
+- A restart interrupts the app, as Ctrl-C does, so it shuts down gracefully, and kills it after `--grace`. On Windows it kills the app.
+- After each build the [origo analyzer](/docs/how-to/check-and-ci) runs in the background and prints its findings when they change.
+- Ctrl-C or `SIGTERM` stops the app and exits with status 0.
+
+| Flag | Meaning |
+| --- | --- |
+| `--grace d` | How long a restart waits for the app to stop before killing it (default `10s`) |
+| `--watch-ext=a,b` | Also watch files with these extensions (repeatable) |
+| `--exclude=a,b` | Skip these directories: a name such as `tmp` anywhere, or a path such as `web/dist` from the module root (repeatable) |
+| `--poll` | Scan file sizes and modification times every 300ms instead of waiting for notifications, for file systems that send none, such as some Docker volumes and NFS |
+| `--no-check` | Do not run the analyzer after each build |
+
+Without arguments after `--` the app runs without arguments, so it serves.
+
+## Generate code
+
+The `make:*` generators write code and its test, then print the line that registers it. They build the whole set of files first and write all of them or none: they never overwrite a file, and they refuse a name the package already declares. Every generator accepts `--dry-run` to list the files without writing them, and `-h` for its flags. A misspelled generator suggests the closest one (`unknown generator make:comand (did you mean make:command?)`).
+
+Package paths are relative to the module root: `hello.Farewell` writes into `hello/`, `auth.RequireAdmin` into `auth/`.
+
+### A command
+
+```bash
+origo make:command --summary "says goodbye" hello.Farewell
+```
+
+```text
+create hello/farewell.go
+create hello/farewell_test.go
+
+Register it in routes.Register, importing "demo/hello":
+
+	a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
+		Doc(core.Doc{Summary: "Says goodbye"}).
+		Command(hello.Farewell)
+```
+
+The test is an [`origotest.Parity`](/docs/how-to/testing) test, so it runs the command over every channel it is bound to. `--with` picks the channels of the printed registration, some of `http`, `cli`, `mcp`, `ws`, `grpc` (default `http,cli,mcp`). `--summary` completes the sentence "Farewell ...".
+
+### A domain event
+
+```bash
+origo make:event --summary "someone is greeted" hello.Greeted
+```
+
+It writes the payload type, the `core.Event` variable and a test that dispatches it to a listener, then prints how to dispatch it, listen to it and push it to WebSocket clients through `origo.Config.Broadcast`. `--keyed` writes a `KeyedEvent`, dispatched and subscribed per key, such as a todo's id. See [Push events](/docs/how-to/websocket#push-events-with-coreevent-and-subscribe) for how events work.
+
+### Middleware
+
+```bash
+origo make:middleware --summary "requires an admin" auth.RequireAdmin
+```
+
+It writes the middleware and a test that runs a command behind it, then prints how to attach it with `a.With(auth.RequireAdmin)`, to one command, a group, or one channel with `WithHTTP`, `WithCLI`, and so on.
+
+### A scheduled job
+
+```bash
+origo make:job --schedule "0 3 * * *" hello.Cleanup
+```
+
+```text
+create hello/cleanup.go
+create hello/cleanup_test.go
+
+Schedule it in routes.Register, importing "demo/hello":
+
+	a.Cron("0 3 * * *").Doc(core.Doc{Summary: "Runs cleanup on a schedule"}).Command(hello.Cleanup)
+```
+
+The job is a command without input, and its test runs it once. `--schedule` takes five cron fields or `@every 15m`, `@daily` and the other descriptors (default `@every 1h`). The app needs the [cron channel](/docs/how-to/cron). `origo schedule:list` shows its next run and `origo schedule:run hello.Cleanup` runs it now.
+
+### A module
+
+```bash
+origo make:module payments
+```
+
+It writes a package that registers an [origo module](/docs/how-to/modules), with its `Config`, its environment variables, `Start`, `Stop`, `Deploy` and `From`, and a test that starts it. The last element of the directory names the module and its variables (`PAYMENTS_*`). The directory must hold no package yet.
+
+### Database code
+
+`make:migration`, `make:model` and `make:resource` write migrations, models, factories and CRUD commands. See [Generate database code](/docs/how-to/database/generators).
+
+## Get help
+
+```bash
+origo help             # every command
+origo check -h         # the flags of one command of origo
+origo route:show -h    # the flags of a command every app answers
+```

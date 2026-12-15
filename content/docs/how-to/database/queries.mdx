@@ -51,7 +51,7 @@ recent := published.OrderByDesc("created_at").Limit(10)
 ```
 
 <Callout type="warn">
-  A discarded result changes nothing: `q.Where(...)` on its own line is a no-op. `origo-check` reports it.
+  A discarded result changes nothing: `q.Where(...)` on its own line is a no-op. [`origo check`](/docs/how-to/check-and-ci) reports it.
 </Callout>
 
 ## Predicates

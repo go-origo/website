@@ -5,6 +5,8 @@ description: Write typed schema migrations, run them with the migrate, migrate:s
 
 ## Write a migration
 
+`origo make:migration create_posts_table` writes a migration file named after the current time, and prints the entry to add to the migrations list. See [Generate database code](/docs/how-to/database/generators).
+
 A migration is a Go function. `schema.Create` builds a table from a typed blueprint:
 
 ```go title="database/migrations/2026_12_13_120000_create_posts.go"
@@ -87,7 +89,7 @@ CREATE INDEX "posts_user_id_created_at_index" ON "posts" ("user_id", "created_at
 Names are `YYYY_MM_DD_HHMMSS_snake_case`, in UTC. The timestamp is the version.
 
 ```go title="database/migrations/migrations.go"
-var Migrations = []migrate.Migration{
+var All = []migrate.Migration{
 	{Name: "2026_12_13_115900_create_users", Run: CreateUsers},
 	{Name: "2026_12_13_120000_create_posts", Run: CreatePosts},
 	{Name: "2026_12_14_090000_add_posts_excerpt", Run: AddPostsExcerpt},
@@ -101,7 +103,7 @@ var Seeders = []migrate.Seeder{
 ```go title="routes/routes.go"
 func Register(app *core.App) {
 	err := migrate.Register(app, migrate.Options{
-		Migrations:  migrations.Migrations,
+		Migrations:  migrations.All,
 		Seeders:     migrations.Seeders,
 		Environment: os.Getenv("APP_ENV"),
 		Disposable:  []string{"local", "testing"},
@@ -123,7 +125,7 @@ type App struct {
 }
 
 origo.Run(origo.Options[App]{
-	App: App{Commands: migrate.New[App](migrate.Options{Migrations: migrations.Migrations})},
+	App: App{Commands: migrate.New[App](migrate.Options{Migrations: migrations.All})},
 	// ...
 })
 ```

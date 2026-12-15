@@ -1,0 +1,134 @@
+---
+title: Generate database code
+description: Write migrations, models, factories and CRUD commands with origo make:migration, make:model and make:resource, and describe a model as the runtime maps it with origo model:show.
+---
+
+The [`origo` command](/docs/how-to/origo-command) writes the database code of an app that `origo new --with=db` created: migrations, models, factories, and a package of CRUD commands with their test. Like every generator, each one writes all its files or none, never overwrites a file, accepts `--dry-run`, and prints the lines you add to register what it wrote.
+
+## Write a migration
+
+```bash
+origo make:migration create_posts_table
+origo make:migration add_published_at_to_posts_table
+origo make:migration --table posts backfill_slugs
+```
+
+```text
+create database/migrations/2026_12_15_120614_add_published_at_to_posts_table.go
+
+Add it to migrations.All in database/migrations:
+
+	{Name: "2026_12_15_120614_add_published_at_to_posts_table", Run: addPublishedAtToPostsTable},
+```
+
+The file is named after the current UTC time and the snake_case name, the format [`migrate`](/docs/how-to/database/migrations) expects. The time is the Goose version, so when the directory already holds a migration for that second, the generator takes the next free one.
+
+- `create_<table>_table` writes a `schema.Create` for the table.
+- `add_<...>_to_<table>_table` writes a `schema.Table` that changes it.
+- `--create table` and `--table table` name the table for any other name.
+- `--dir` names the migrations package, relative to the module root (default `database/migrations`).
+
+## Write a model
+
+```bash
+origo make:model --migration --factory Post
+```
+
+```text
+create database/factories/post.go
+create database/migrations/2026_12_15_120122_create_posts_table.go
+create models/post.go
+
+Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing "dbdemo/models" and "github.com/go-origo/origo/database/model":
+
+	model.Of[models.Post](),
+
+Add it to migrations.All in database/migrations:
+
+	{Name: "2026_12_15_120122_create_posts_table", Run: createPostsTable},
+```
+
+The model is a plain struct with an `ID` and timestamps, in the table that [the naming rules](/docs/how-to/database/models) give it. `--migration` adds the migration that creates its table, and `--factory` its [factory](/docs/how-to/database/testing). A collision in any of the files writes none. `--dir`, `--migration-dir` and `--factory-dir` move the files (defaults `models`, `database/migrations` and `database/factories`).
+
+## Write CRUD commands
+
+`make:resource` composes the generators above with a package of commands:
+
+```bash
+origo make:resource --channels=http,cli,mcp Post
+```
+
+```text
+create database/factories/post.go
+create database/migrations/2026_12_15_120130_create_posts_table.go
+create models/post.go
+create posts/posts.go
+create posts/posts_test.go
+
+...
+
+Register the commands in routes.Register, importing "dbdemo/posts":
+
+	a.HTTP("POST /posts").CLI("posts create").MCP("posts_create").
+		Doc(core.Doc{Summary: "Creates a post"}).
+		Command(posts.Create)
+	a.HTTP("GET /posts/{id}").CLI("posts get").MCP("posts_get").
+		Doc(core.Doc{Summary: "Returns a post"}).
+		Command(posts.Get)
+	...
+
+Its test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:
+
+	DATABASE_URL=postgres://... go test ./posts
+```
+
+The package holds:
+
+| Command | Binding it prints | Does |
+| --- | --- | --- |
+| `Create` | `POST /posts` | Inserts a record from the writable fields, with `validate` rules |
+| `Get` | `GET /posts/{id}` | Returns one record, or the declared `NotFound` error |
+| `List` | `GET /posts` | Returns a page ordered by id (`page`, `per_page` up to 100, 20 by default) with `total` and `last_page` |
+| `Update` | `PATCH /posts/{id}` | Changes only the fields the input gives, through `core.Sometimes` and `model.Patch` |
+| `Delete` | `DELETE /posts/{id}` | Deletes the record, or returns `NotFound` |
+
+Its test runs every command through [`dbtest.Isolate`](/docs/how-to/database/testing) and `migrate.Up`, in a schema of its own, and skips without `DATABASE_URL`.
+
+| Flag | Meaning |
+| --- | --- |
+| `--with=model,migration,factory` | What to write besides the commands (default all three). Without `model`, `models.<Name>` must exist |
+| `--channels=http,cli,mcp,ws` | The channels the printed registration binds. Without it the registration is Call-only |
+| `--dry-run` | List the files without writing them |
+
+To add commands to a model you already have, leave the model parts out:
+
+```bash
+origo make:resource --with= --channels=http,cli Post
+```
+
+The commands then use the model's writable fields, read from its source. A model with no column besides `ID` and the timestamps has nothing to write, so the generator refuses it: add the fields first.
+
+Until you register the commands, [`origo check`](/docs/how-to/check-and-ci) reports each one as `unregistered-command`.
+
+## Describe a model
+
+`origo model:show` describes a model as the runtime maps it: its table, its columns with their Go fields and types, its relationships with the keys they join on, its `WithCount` fields and its hooks. It reads the source with the rules of `database/model`, without building the app or connecting to a database.
+
+```bash
+origo model:show            # every model
+origo model:show Post
+origo model:show models.Post --json
+```
+
+```text
+models.Post  models/post.go:6
+table  posts
+
+COLUMN      FIELD      TYPE       ATTRIBUTES
+id          ID         int64      primary, generated
+title       Title      string
+created_at  CreatedAt  time.Time  created_at
+updated_at  UpdatedAt  time.Time  updated_at
+```
+
+It finds models in the struct types given to `database/model` or `database/factory`, in structs with `db` or `model` tags, and in a `models` package. The name may be qualified by its package (`models.Post`) when two packages declare it. Package patterns follow the name (default `./...`). A name that matches no model suggests the closest one.
