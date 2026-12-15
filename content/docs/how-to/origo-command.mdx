@@ -215,8 +215,12 @@ Then <kbd>Tab</kbd> completes:
 | `origo make:command he` | `hello.`, a package of the module, leaving the cursor for the name |
 | `origo diff --against ` | `.json` files |
 | `origo -C ` | directories |
+| `origo todo ` | your app's own commands, word by word: `create`, `list`, … |
+| `origo todo create --t` | their flags: `--title`, `--tags`, … |
 
-Each <kbd>Tab</kbd> runs `origo __complete` with the words typed so far. It reads the flags from the commands themselves, so a new flag completes as soon as it exists, and it never builds or runs your app.
+Each <kbd>Tab</kbd> runs `origo __complete` with the words typed so far. It reads `origo`'s flags from the commands themselves, so a new flag completes as soon as it exists, and it never builds or runs your app.
+
+Your app's commands come from the last manifest `origo` saw, kept next to the app's binary in the user cache. `origo dev` refreshes it after every build by running the app's `manifest:dump`; `origo check --app`, `origo diff` and `origo event:list --dispatches` save the one they read. Until one of them has run in the app's directory, the app's commands complete file names.
 
 ## Colors and plain output
 
