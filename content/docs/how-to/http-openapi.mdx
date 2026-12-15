@@ -109,6 +109,15 @@ To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or con
 specBytes, err := web.Spec(app)
 ```
 
+From the command line, every app answers the built-in `openapi:dump`, and the [`origo` command](/docs/how-to/origo-command) can turn the document into TypeScript types with `openapi-typescript`, through `bunx`, `pnpm dlx` or `npx`:
+
+```bash
+origo openapi:dump -o openapi.json
+origo openapi:dump --ts web/src/api.d.ts
+```
+
+See [Inspect an app](/docs/how-to/inspect-an-app#export-openapi-and-proto-files).
+
 To disable the public `/openapi.json` route while keeping `web.Spec(app)` working, set `OpenAPIPath: "-"`.
 
 <Callout type="warn">

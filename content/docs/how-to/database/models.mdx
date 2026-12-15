@@ -81,7 +81,7 @@ model.Query[Post]().Where(db.Eq("titel", "Hello")).Get(ctx)
 // db: Post: where: unknown column "titel": did you mean "title"?
 ```
 
-`origo-check` reports the same typo at build time.
+[`origo check`](/docs/how-to/check-and-ci) reports the same typo before the app runs, and [`origo model:show`](/docs/how-to/database/generators#describe-a-model) prints the columns and relationships the runtime maps.
 
 ## Reusable scopes
 

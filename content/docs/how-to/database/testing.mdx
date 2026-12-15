@@ -31,7 +31,7 @@ Run your real migrations in `Setup`. Versions are tracked inside the test schema
 func migrateUp(t *testing.T, d *dbtest.DB) {
 	t.Helper()
 	if err := d.Setup(func(ctx context.Context) error {
-		_, err := migrate.Up(ctx, migrate.Options{Migrations: migrations.Migrations})
+		_, err := migrate.Up(ctx, migrate.Options{Migrations: migrations.All})
 		return err
 	}); err != nil {
 		t.Fatal(err)

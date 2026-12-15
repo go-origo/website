@@ -82,3 +82,22 @@ case err != nil:
 	return err
 }
 ```
+
+## List and run jobs from the command line
+
+Every app with a cron channel answers two built-in commands:
+
+```bash
+origo schedule:list
+origo schedule:run todos.Service.PurgeExpired
+```
+
+```text
+JOB                         SCHEDULE   NEXT
+hello.Cleanup               0 3 * * *  2026-12-16 03:00 UTC
+todos.Service.PurgeExpired  @every 1h  every 1h0m0s from start
+```
+
+`schedule:list` shows each job's next run; an `@every` job has none until the scheduler starts, so it shows its interval. `schedule:run` runs one job now through `cron.Trigger`, with the modules started, and exits with the job's status. Both work on the built binary too (`./app schedule:run ...`), for a one-off run in production.
+
+`origo make:job --schedule "0 3 * * *" todos.PurgeExpired` writes a new job and its test. See [Use the origo command](/docs/how-to/origo-command#a-scheduled-job).

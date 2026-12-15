@@ -105,6 +105,8 @@ $ ./todos commands --json
 
 `help`, `commands`, and (when the MCP channel is attached) `mcp` are reserved: a `CLI("commands ...")` command fails at `Build()`.
 
+The names of the [built-in commands](/docs/how-to/inspect-an-app) every app answers are reserved too: a CLI command whose first word is `about`, `command:call`, `deploy:check`, `env:check`, `event:list`, `manifest:dump`, `openapi:dump`, `proto:dump`, `route:list`, `route:show`, `schedule:list` or `schedule:run` fails `origo.New` and `origo.Run`. `route:list` and `route:show` go further than `commands`: they show every channel, including cron and gRPC, and each command's inputs, errors, middleware and resolvers.
+
 ## Customize help & color themes
 
 Built-in help (`--help`, `-h`, `help <group>`) renders styled boxes on interactive TTYs and automatically falls back to plain text when piped, when `NO_COLOR` is set, or when `cli.Config{NoColor: true}` is set.

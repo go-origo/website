@@ -169,3 +169,13 @@ func Ready(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[NotRead
 	return core.NoOutput{}, nil
 }
 ```
+
+## Check the connection settings for production
+
+The database module reports through [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) a PostgreSQL `DATABASE_URL` that may connect without encryption:
+
+```text
+warning deploy-module: database: DATABASE_URL sets no sslmode, which defaults to prefer: connections may go unencrypted; add sslmode=require, verify-ca or verify-full
+```
+
+Set `sslmode=require`, `verify-ca` or `verify-full`. A `disable`, `allow` or `prefer` mode is reported the same way. The message never quotes the URL.

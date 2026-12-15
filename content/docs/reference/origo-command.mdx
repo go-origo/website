@@ -1,0 +1,65 @@
+---
+title: origo command & built-ins
+description: Every command and flag of the origo developer command, and of the built-in commands every origo app answers, with their exit statuses.
+---
+
+## Usage
+
+```text
+origo [-C dir] [-p package] <command> [arguments]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-C dir` | Run in `dir`, as `go -C` does |
+| `-p package` | The app's main package (default `.`) |
+| `--` | End of `origo`'s flags: the next word goes to the app, even one of `origo`'s own commands. `origo --` alone runs the app without arguments, so it serves |
+| `-h`, `help` | Print the usage |
+
+Any command that is not one of `origo`'s own is built and run as the app's: `origo X` is `go build && ./app X`. On Unix `origo` replaces itself with the app; elsewhere the app runs as a child with the same streams and exit status. See [Use the origo command](/docs/how-to/origo-command).
+
+## Commands of origo
+
+| Command | Flags | Exit status |
+| --- | --- | --- |
+| `new <dir>` | `--with=http,cli,mcp,ws,cron,db,grpc` (default `http,cli,mcp`), `--module path`, `--origo-version v`, `--replace dir`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `dev [-- app args]` | `--grace d` (default `10s`), `--watch-ext=a,b`, `--exclude=a,b`, `--poll`, `--no-check` | 0 on Ctrl-C or `SIGTERM` |
+| `check [packages]` | `--strict`, `--json`, `--tag=a,b`, `--code=a,b`, `--app`, `--deploy`, `--env-file f`, `--no-vet` | 0 clean, 1 errors (warnings with `--strict`), 2 cannot analyze |
+| `diff --against base.json [current.json]` | `--strict`, `--json` | 0 compatible, 1 breaking (unsupported with `--strict`), 2 cannot compare |
+| `model:show [Name] [packages]` | `--json` | 0, or 2 when no model or several models match, or the source cannot be read |
+| `event:list --dispatches [packages]` | `--json` | as the app's `event:list` |
+| `openapi:dump --ts file` | `-o file` and the app's flags | 0; the app's status when its `openapi:dump` fails; 2 when no package runner is installed or every one fails |
+| `make:command <pkg>.<Name>` | `--with=http,cli,mcp,ws,grpc` (default `http,cli,mcp`), `--summary s`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:event <pkg>.<Name>` | `--keyed`, `--summary s`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:middleware <pkg>.<Name>` | `--summary s`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:job <pkg>.<Name>` | `--schedule s` (default `@every 1h`), `--summary s`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:module <dir>` | `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:migration <snake_name>` | `--dir` (default `database/migrations`), `--create table`, `--table table`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:model <Name>` | `--dir` (default `models`), `--migration`, `--migration-dir`, `--factory`, `--factory-dir` (default `database/factories`), `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:resource <Name>` | `--with=model,migration,factory` (default all), `--channels=http,cli,mcp,ws`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `version` | | 0 |
+
+Every `make:*` generator writes all its files or none, never overwrites a file and refuses a name the package already declares. An unknown `make:*` command fails with the closest generator.
+
+## Built-in commands
+
+Every app answers these before its own commands, through `origo.Run` or [`origo.Builtin`](/docs/how-to/inspect-an-app#answer-built-ins-from-a-custom-main). A CLI command whose first word is one of them fails `New`.
+
+| Command | Flags | Exit status |
+| --- | --- | --- |
+| `route:list` | `--channel=http\|cli\|mcp\|ws\|cron\|grpc`, `--json` | 0 |
+| `route:show <command>` | `--channel=...`, `--json` | 0, or the not found / invalid exit code for an unknown or ambiguous command |
+| `manifest:dump` | `-o file` | 0 |
+| `about` | `--json` | 0 |
+| `command:call <command>` | `--json '{...}'\|@file\|-`, `--pretty`, `--yes` | the status of the command's error |
+| `env:check` | `--example=file` (default `.env.example`), `--json` | 0, or 1 when a variable is missing or invalid or the configuration fails |
+| `deploy:check` | `--env-file=file`, `--strict`, `--json` | 0, or 1 on errors (warnings with `--strict`) |
+| `event:list` | `--json` | 0 |
+| `openapi:dump` | `-o file` | 0 |
+| `proto:dump` | `-o dir`, `--force` | 0 |
+| `schedule:list` | `--json` | 0 |
+| `schedule:run <job>` | | the status of the job's error |
+
+A usage mistake, such as an unknown flag or a missing argument, exits with status 2. A command reference (`<command>`, `<job>`) is a command ID as `route:list` shows it (`todos.Service.Create`, `todos.Service.List#2`), a binding (`"POST /todos"`, `"todo create"`, `"0 3 * * *"`), or the end of a function name (`Service.Create`).
+
+See [Inspect an app](/docs/how-to/inspect-an-app) for what each one prints, and [Diagnostic codes](/docs/reference/diagnostic-codes) for the findings of `check` and `deploy:check`.

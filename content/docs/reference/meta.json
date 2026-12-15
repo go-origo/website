@@ -3,8 +3,10 @@
   "pages": [
     "installation",
     "configuration",
+    "origo-command",
     "struct-tags",
     "error-mapping",
+    "diagnostic-codes",
     "benchmarks"
   ]
 }

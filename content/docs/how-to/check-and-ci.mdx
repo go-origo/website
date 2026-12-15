@@ -1,0 +1,143 @@
+---
+title: Check an app
+description: Find wiring mistakes without running the app with origo check, check the configuration for production with deploy:check and APP_ENV, and fail CI on breaking API changes with origo diff.
+---
+
+Three checks catch mistakes before they reach users. `origo check` reads the source. `deploy:check` reads the configuration as production would. `origo diff` compares the contract that clients see with the last one you shipped. They all print stable codes and have a `--json` report, so CI can filter and annotate them.
+
+## Find mistakes in the source
+
+```bash
+origo check
+origo check ./todos/... ./auth/...
+origo check --strict --json
+```
+
+```text
+hello/cleanup.go:19:6: error unregistered-command: unregistered origo command Cleanup
+hello/farewell.go:31:6: error unregistered-command: unregistered origo command Farewell
+```
+
+`origo check` type-checks the packages (default `./...`) without running the app, then runs `go vet` on them. The analyzer reports:
+
+- exported command and stream functions that no route registers;
+- registration chains left open without `Command`, `Stream`, `Branch` or `Handler`, and discarded `.Branch()` results;
+- `Build`, `Commands` or `web.Spec` called inside an `OnBuild` or `OnOpenAPI` hook, which deadlocks;
+- `return f(ctx, in)` where `f` returns `core.Result`, which breaks error identity on Go 1.27.4 (see [error mapping](/docs/reference/error-mapping));
+- model columns and relationships misspelled in constant arguments, invalid model types, and discarded query builder results;
+- `db.Raw` SQL that is not a constant;
+- `context.Background()` or `context.TODO()` passed straight to a function of a package that reads a [module](/docs/how-to/modules) from `ctx`.
+
+Each finding has a stable code, a severity and tags: see [Diagnostic codes](/docs/reference/diagnostic-codes). Errors fail the check with exit status 1. Warnings fail it only with `--strict`. A failure to analyze, such as code that does not compile, exits with status 2.
+
+| Flag | Meaning |
+| --- | --- |
+| `--strict` | Fail on warnings too |
+| `--json` | Print a JSON report: `{"ok": ..., "diagnostics": [{"code", "severity", "tags", "message", "file", "line", "column"}]}` |
+| `--tag=a,b` | Report only findings with one of these tags, such as `routes`, `db`, `mcp`, `security` |
+| `--code=a,b` | Report only findings with one of these codes, such as `raw-sql` |
+| `--no-vet` | Skip `go vet` |
+| `--app` | Also build the app, read its `manifest:dump`, and check the commands it describes |
+| `--deploy` | Also run the app's `deploy:check` (see below) |
+| `--env-file f` | With `--deploy`, read the environment from this file and the process instead of `.env` |
+
+[`origo dev`](/docs/how-to/origo-command#reload-on-every-change) runs the same analyzer after each build and prints its findings when they change.
+
+### Check the built app
+
+`--app` builds the app and checks its manifest: MCP tools without a summary or description (`mcp-description`) and HTTP operations without a summary (`http-summary`). Both are warnings. Building the manifest runs the app's configuration and its modules' `Start`.
+
+### Silence one finding
+
+Put an `//origo:ignore <kind>` comment on the line above the code, aligned with it, or inside it:
+
+```go
+//origo:ignore unregistered: registered dynamically by a plugin
+func PluginCommand(ctx context.Context, in Input) (Output, core.NoErrors) { /* ... */ }
+
+q = q.WhereRaw(db.Raw(cond)) //origo:ignore raw: cond comes from a fixed allowlist
+```
+
+| Kind | Silences |
+| --- | --- |
+| `unregistered` | `unregistered-command` |
+| `unclosed` | `unclosed-chain` |
+| `raw` | `raw-sql` |
+| `ctx` | `background-ctx` |
+
+## Check the configuration for production
+
+Set `APP_ENV` where the app runs, such as `local`, `staging` or `production`. It fills `origo.AppConfig.Env`. origo only reads it in `deploy:check`, which expects `production`. Your app can pass it on, for example to [`migrate.Options.Environment`](/docs/how-to/database/migrations).
+
+`deploy:check` runs the configuration stage as [`env:check`](/docs/how-to/inspect-an-app#check-the-environment) does, starts no module, and reports what the configuration lacks for production. It never quotes a value:
+
+```bash
+APP_ENV=production origo deploy:check
+origo deploy:check --env-file=.env.production --strict
+```
+
+```text
+warning deploy-addr: HTTP listens on the loopback address only, unreachable from outside the host or container: set HTTP_ADDR, such as :8080
+warning deploy-docs: the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API
+warning deploy-csrf: HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin
+warning deploy-hosts: MCP over HTTP accepts loopback Host headers only, so requests through a public name are rejected: set MCP_ALLOWED_HOSTS
+warning deploy-mcp-init: MCP over HTTP answers tools/call before initialize: set MCP_REQUIRE_INITIALIZE=true
+```
+
+With nothing to report it prints `ready for production`. It reports:
+
+- as **errors**, what `env:check` finds: missing or invalid variables and configuration failures;
+- as **warnings**, an `APP_ENV` other than `production`, no `APP_VERSION`, variables read from `.env`, `CLI_YES`, HTTP on a loopback address, the docs UI, no `CrossOrigin` protection, disabled timeouts, MCP and WebSocket that accept only loopback hosts, MCP without `RequireInitialize`, and each [module's `Deploy`](/docs/how-to/modules#report-production-problems) messages.
+
+Errors make it exit with status 1. Warnings do so only with `--strict`. `--env-file` reads the environment from that file and the process instead of `.env`, and then variables from the file are not reported as coming from `.env`. `--json` prints `{"ok", "env", "findings": [{"code", "severity", "message"}]}`. See [Diagnostic codes](/docs/reference/diagnostic-codes#deploy-codes) for every code.
+
+`origo check --deploy` adds the same findings to the source check, tagged `deploy` and without a file position:
+
+```bash
+origo check --deploy --env-file=.env.production --strict
+```
+
+## Catch breaking changes
+
+`origo diff` compares the app's contract with a baseline that `manifest:dump` wrote, as clients of the baseline see it: each binding of each channel by its method and address, its inputs and outputs, and the events clients subscribe to.
+
+```bash
+origo manifest:dump -o api.json   # commit it with each contract change
+# ... change the code ...
+origo diff --against api.json
+```
+
+```text
+breaking:
+  cli hello: input.name: now required
+  http POST /hello: input.name: now required
+  mcp hello: removed
+compatible:
+  cli hello farewell: added
+  cron 0 3 * * *: schedule added
+  http POST /hello/farewell: added
+  mcp hello_farewell: added
+```
+
+Changes fall in three groups:
+
+| Group | Examples | Fails |
+| --- | --- | --- |
+| breaking | A removed binding, a newly required input, a removed output field | Always (exit status 1) |
+| unsupported | A change `diff` does not classify, such as a changed type or enum: check it yourself | With `--strict` |
+| compatible | Added bindings, optional inputs and output fields | Never |
+
+Source positions, ordering, descriptions and renamed functions are ignored, so moving or renaming code is not a change. Without a second argument `origo diff` builds the app and reads its `manifest:dump`; pass `current.json` to compare two saved files. It exits with status 2 when it cannot compare, such as a baseline with another `schemaVersion`. `--json` prints `{"ok", "changes": [{"kind", "channel", "binding", "path", "message"}]}`.
+
+## Run the checks in CI
+
+```yaml title=".github/workflows/ci.yml"
+- run: go install github.com/go-origo/origo/cmd/origo@latest
+- run: origo check --app --strict
+- run: origo diff --against api.json
+- run: origo deploy:check --env-file=.env.production --strict
+```
+
+<Callout type="info">
+  <code>origo check</code> replaces the former <code>origo-check</code> command: run <code>origo check</code> instead of <code>origo-check ./...</code>.
+</Callout>
