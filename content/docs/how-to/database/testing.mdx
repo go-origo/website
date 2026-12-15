@@ -178,7 +178,7 @@ func SeedDemo(ctx context.Context) error {
 
 ## Fix the clock
 
-Set `db.Config.Now` for predictable `CreatedAt` and `UpdatedAt`. Wrap `Configure` before calling `Isolate`:
+`CreatedAt` and `UpdatedAt` follow the app's clock, so a [frozen clock](/docs/how-to/testing#freeze-and-move-the-clock) (`origotest.WithClock`, or `origo.Config.Clock`) makes them predictable. To fix only the database's clock, set `db.Config.Now`, which wins over the app's. Wrap `Configure` before calling `Isolate`:
 
 ```go
 opts := bootstrap.Options()
