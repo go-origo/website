@@ -5,7 +5,7 @@ description: Write typed schema migrations, run them with the migrate, migrate:s
 
 ## Write a migration
 
-`origo make:migration create_posts_table` writes a migration file named after the current time, and prints the entry to add to the migrations list. See [Generate database code](/docs/how-to/database/generators).
+`origo make:migration create_posts_table` writes a migration file named after the current time, and prints the entry to add to the migrations list, which `--register` adds itself. See [Generate database code](/docs/how-to/database/generators).
 
 A migration is a Go function. `schema.Create` builds a table from a typed blueprint:
 

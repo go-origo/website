@@ -107,7 +107,7 @@ Without arguments after `--` the app runs without arguments, so it serves.
 
 ## Generate code
 
-The `make:*` generators write code and its test, then print the line that registers it. They build the whole set of files first and write all of them or none: they never overwrite a file, and they refuse a name the package already declares. Every generator accepts `--dry-run` to list the files without writing them, and `-h` for its flags. A misspelled generator suggests the closest one (`unknown generator make:comand (did you mean make:command?)`).
+The `make:*` generators write code and its test, then print the line that registers it. With `--register`, `make:command`, `make:migration`, `make:model` and `make:resource` add that line themselves (see [Register what they write](#register-what-they-write)). They build the whole set of files first and write all of them or none: they never overwrite a file, and they refuse a name the package already declares. Every generator accepts `--dry-run` to list the files without writing them, and `-h` for its flags. A misspelled generator suggests the closest one (`unknown generator make:comand (did you mean make:command?)`).
 
 Package paths are relative to the module root: `hello.Farewell` writes into `hello/`, `auth.RequireAdmin` into `auth/`.
 
@@ -129,6 +129,36 @@ Register it in routes.Register, importing "demo/hello":
 ```
 
 The test is an [`origotest.Parity`](/docs/how-to/testing) test, so it runs the command over every channel it is bound to. `--with` picks the channels of the printed registration, some of `http`, `cli`, `mcp`, `ws`, `grpc` (default `http,cli,mcp`). `--summary` completes the sentence "Farewell ...".
+
+### Register what they write
+
+`--register` adds the printed registration to the app's files instead of printing it:
+
+```bash
+origo make:command --register --summary "says goodbye" hello.Farewell
+```
+
+```text
+create hello/farewell.go
+create hello/farewell_test.go
+update routes/routes.go
+    a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
+    Doc(core.Doc{Summary: "Says goodbye"}).
+    Command(hello.Farewell)
+```
+
+It edits the three places an app from `origo new` keeps its registrations, and only those:
+
+| Generator | Where `--register` adds the line |
+| --- | --- |
+| `make:command` | The body of `func Register` in `routes/`, with the import of the command's package |
+| `make:migration` | The `var All` list of the migrations package |
+| `make:model` | `c.Models` in `bootstrap/`, with the imports of the model package and `database/model`, and with `--migration` the migration in `All` |
+| `make:resource` | All of the above: the model, its migration and the five commands |
+
+The edit is the printed line, inserted before the closing brace, with the missing imports placed beside the import whose path is closest, and the file reformatted. An entry already in the file is skipped, so a second run changes nothing. When a file is not laid out as `origo new` writes it (no `func Register`, two `All` lists, an import name already used for another package), the generator fails and writes nothing: run it without `--register` and paste the printed line. The edits come after the new files, and a file changed in between, or any write that fails, puts every file back as it was. `--dry-run` lists the edits with the lines they add.
+
+`make:event`, `make:middleware`, `make:job` and `make:module` still print how to use what they write: where that goes depends on the app.
 
 ### A domain event
 

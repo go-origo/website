@@ -138,6 +138,31 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 
 `Start` does not reject a missing `FindUser`: an app that imports the package only for its `User` type, without embedding `Auth`, needs no lookup.
 
+## Check the configuration
+
+`Validate` checks the final configuration without side effects: no connection, file or goroutine. `New` and `Run` call it for every module before the first `Start`, so a wrong setting in one module starts none of them, and [`env:check`](/docs/how-to/inspect-an-app#check-the-environment) and `deploy:check` report its errors without starting anything. Keep in `Start` only what needs the outside world, such as opening a connection:
+
+```go
+var module = origo.Register(origo.Module[Config, *Client]{
+	Name: "mail",
+	// ... Default, Env, Stop as above
+	Validate: func(c Config) error {
+		if c.Port < 1 || c.Port > 65535 {
+			return errors.New("MAIL_PORT must be between 1 and 65535")
+		}
+		return nil
+	},
+	Start: newClient, // dials the server; Validate already checked the port
+})
+```
+
+```text
+problems
+  origo: mail: MAIL_PORT must be between 1 and 65535
+```
+
+Like a `Deploy` message, the error must never quote a value. `Validate` may be nil. The database module validates its models, pool limits and the driver its URL selects this way, so `DATABASE_MAX_CONNECTIONS=0` is an `env:check` problem.
+
 ## Report production problems
 
 `Deploy` reports what the final configuration lacks for production, one message each, for [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production). It runs after `Configure` but without `Start`, so it sees the configuration only. A message must never quote a value, since the report may land in CI logs:
@@ -164,6 +189,20 @@ warning deploy-module: mail: MAIL_HOST is not set: no mail is sent
 ```
 
 Each message is a `deploy-module` warning, prefixed with the module's name. `Deploy` may be nil.
+
+## Describe the module in about
+
+`Describe` summarizes the started state in a few words for [`about`](/docs/how-to/inspect-an-app), such as the server it talks to. It must never include a secret: no password, key or token.
+
+```go
+	Describe: func(c *Client) string { return c.host },
+```
+
+```text
+Modules      database (postgres, postgres://db:5432/todos), mail (smtp.example.com)
+```
+
+`about --json` lists each module with its description under `moduleInfo`. The database module describes itself as its driver and the database without credentials or options, or `not configured`. `Describe` may be nil.
 
 ## Shutdown
 
