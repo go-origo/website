@@ -83,6 +83,34 @@ case err != nil:
 }
 ```
 
+## Test schedules without waiting
+
+`testing/synctest` fakes `time.Now` and the scheduler's timers inside its bubble, whose clock starts at 2000-01-01 00:00 UTC, so a daily job runs in a test that takes milliseconds:
+
+```go
+func TestPurgeRunsAtThree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		app, err := origo.New(bootstrap.Options())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- app.Exec(ctx) }()
+
+		time.Sleep(27 * time.Hour) // 03:00 on the first and the second day
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		// assert what the job did twice
+	})
+}
+```
+
+Keep the app off the network inside the bubble: a cron-only app, or one whose HTTP server the test does not start. To check one run of a job at a given time instead, freeze the app's clock with [`origotest.FreezeTime`](/docs/how-to/testing#freeze-and-move-the-clock) and run it with `cron.Trigger`: the job reads the frozen time through `core.Now(ctx)`.
+
 ## List and run jobs from the command line
 
 Every app with a cron channel answers two built-in commands:

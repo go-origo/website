@@ -112,6 +112,33 @@ This example checks validation with an empty title. `Parity` runs the command on
 
 For [partial updates](/docs/how-to/inputs-and-validation#update-only-the-fields-a-client-sends), test both `EditTodo{}` and `EditTodo{Done: core.Some(false)}`. `Parity` preserves the difference between an omitted field and an explicit zero value, even in nested inputs.
 
+### Freeze and move the clock
+
+A command that reads the time through `core.Now(ctx)` instead of `time.Now()` sees the app's clock. Without one, `core.Now` is `time.Now`. In a test, freeze it with `origotest.FreezeTime` and install it with `origotest.WithClock`:
+
+```go
+func Expires(ctx context.Context, in ExpiresInput) (ExpiresOutput, core.NoErrors) {
+	return ExpiresOutput{Expired: core.Now(ctx).After(in.At)}, nil
+}
+```
+
+```go
+clock := origotest.FreezeTime(time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC))
+c := origotest.New(t, bootstrap.Options(), origotest.WithClock(clock))
+
+at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+origotest.Parity(t, c, expiresCmd, ExpiresInput{At: at}) // not expired yet
+
+clock.Travel(2 * time.Minute) // or clock.Set(t)
+c.HTTP("GET /expires?at=2027-01-01T00:00:00Z").OK().JSON("expired", true)
+```
+
+The clock is the app's, so every channel sees it, `Parity` included, and so do the database timestamps unless `db.Config.Now` is set. `Travel` and `Set` are safe while commands run. In an app, `origo.Config.Clock` sets the clock the same way.
+
+Only the time of the domain follows the clock: HTTP, WebSocket and gRPC timeouts keep the wall clock, so a frozen clock never stalls a request. Relative `before`/`after` validation rules, such as `after:+24h`, also read the wall clock for now.
+
+To test a [cron](/docs/how-to/cron#test-schedules-without-waiting) schedule without waiting, run the scheduler in a `testing/synctest` bubble.
+
 ## Low-level channel testing with `origo.New`
 
 When you need direct access to `web.Handler`, `mcp.Handler`, `app.Exec`, or `cron.Trigger`, build the app directly with `origo.New`:
