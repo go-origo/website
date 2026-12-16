@@ -12,6 +12,7 @@
     "check-and-ci",
     "database",
     "hash",
+    "cache",
     "http-openapi",
     "cli",
     "mcp",

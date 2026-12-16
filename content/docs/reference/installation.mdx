@@ -1,6 +1,6 @@
 ---
 title: Installation & packages
-description: Install the origo command, then the framework packages and the optional gRPC, database and hash modules.
+description: Install the origo command, then the framework packages and the optional gRPC, database, hash and cache modules.
 ---
 
 ## Requirements
@@ -83,3 +83,11 @@ go get github.com/go-origo/origo/hash
 ```
 
 See [Hash passwords & encrypt values](/docs/how-to/hash).
+
+### Cache, locks & rate limits
+
+```bash
+go get github.com/go-origo/origo/cache
+```
+
+See [Cache values & limit calls](/docs/how-to/cache).

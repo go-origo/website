@@ -1,0 +1,234 @@
+---
+title: Cache values & limit calls
+description: Cache results with a ttl, take locks, and limit how often a command runs, with one count for every channel.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/cache
+```
+
+Importing the package is all the setup: it registers itself as a [module](/docs/how-to/modules) of every app.
+
+<Callout type="warn" title="One process">
+  The only driver so far, `memory`, keeps everything in the process. Several instances of an app do not share values, locks or limits, and a restart loses them. It has no size cap, so give values a ttl.
+</Callout>
+
+## Cache a result
+
+`Remember` returns the stored value or, when there is none, calls your function and stores its result:
+
+```go
+import "github.com/go-origo/origo/cache"
+
+func (s *Posts) Stats(ctx context.Context, _ core.NoInput) (Stats, core.NoErrors) {
+	stats, err := cache.Remember(ctx, "posts:stats", 5*time.Minute, s.countStats)
+	return stats, err
+}
+
+func (s *Posts) countStats(ctx context.Context) (Stats, error) {
+	// slow query...
+}
+```
+
+- Concurrent calls for the same key share one load. If the first caller is canceled, a waiting one loads instead.
+- An error is returned and not stored.
+- Values are stored as JSON: only exported fields survive, and each caller gets its own copy.
+- The function must not call `Remember` with the same key: it would wait for itself.
+
+Remove the value when the data changes:
+
+```go
+err := cache.Forget(ctx, "posts:stats")
+```
+
+## Store values by hand
+
+```go
+err := cache.Put(ctx, "rate:eur", 1.08, time.Hour)
+rate, ok, err := cache.Get[float64](ctx, "rate:eur") // ok is false when missing or expired
+
+added, err := cache.Add(ctx, "welcome:42", true, 24*time.Hour) // only if missing
+views, err := cache.Increment(ctx, "views:42", 1, cache.Forever)
+```
+
+A ttl must be positive: zero or less is an error. `cache.Forever` means no expiry. `Increment` sets the ttl only when it creates the counter.
+
+## Limit a command
+
+`cache.Throttle` is [middleware](/docs/how-to/middleware-and-di). This allows 60 searches a minute for each token:
+
+```go
+type apiCaller struct {
+	Token string `http:"header=Authorization" cli:"flag=token"`
+}
+
+func byToken(_ context.Context, in apiCaller) string { return in.Token }
+
+a.HTTP("GET /search").CLI("search").
+	With(cache.Throttle("search", cache.Limit{Max: 60, Per: time.Minute}, byToken)).
+	Command(posts.Search)
+```
+
+The last argument picks what is counted, from the middleware's own typed input: headers, body fields or [resolvers](/docs/how-to/middleware-and-di#inject-dependencies-with-decorate-and-resolver). Calls over the limit fail with `cache.TooManyAttempts`:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/problem+json
+Retry-After: 60
+
+{"title":"Too Many Requests","status":429,"code":"too_many_attempts","detail":"too many attempts: retry in 1m0s"}
+```
+
+- One count covers every channel the command is bound to.
+- Throttles with the same name share their counts, so one limit can cover several commands.
+- Calls with the same key share a count, including those whose key is `""`.
+- A limit that is not positive fails at startup.
+
+<Callout type="info">
+  The window is fixed: it starts at the first call and ends after `Per`. Up to twice `Max` calls can land around its end.
+</Callout>
+
+### One limit for all callers
+
+Pass a nil key:
+
+```go
+cache.Throttle[core.NoInput]("export", cache.Limit{Max: 10, Per: time.Hour}, nil)
+```
+
+### Limit by client address
+
+The address is not a command input, so HTTP middleware puts it in the context:
+
+```go
+type clientIPKey struct{}
+
+func withClientIP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip)))
+	})
+}
+
+func byClientIP(ctx context.Context, _ core.NoInput) string {
+	ip, _ := ctx.Value(clientIPKey{}).(string)
+	return ip
+}
+```
+
+Add `withClientIP` to `web.Config.Middleware`. Behind a proxy, put `middleware.RealIP` before it, or every client shares the proxy's address. Calls from other channels have no address and share one count.
+
+## Limit failed logins
+
+Middleware counts every call. To count only failures, call `Hit` before checking the password and `Clear` once it is right:
+
+```go
+var loginLimit = cache.Limit{Max: 5, Per: 15 * time.Minute}
+
+func (s *Users) Login(ctx context.Context, in Login) (Session, core.Err2[InvalidCredentials, cache.TooManyAttempts]) {
+	if err := cache.Hit(ctx, "login", loginLimit, in.Email); err != nil {
+		return Session{}, err
+	}
+	user, ok, err := s.checkPassword(ctx, in)
+	if err != nil {
+		return Session{}, err
+	}
+	if !ok {
+		return Session{}, InvalidCredentials{}
+	}
+	if err := cache.Clear(ctx, "login", in.Email); err != nil {
+		return Session{}, err
+	}
+	return s.newSession(ctx, user)
+}
+```
+
+Keep this order. Counting only after a failed check would let a burst of parallel guesses through.
+
+## Run one at a time
+
+`Lock` returns nil when someone else holds the lock. It does not wait:
+
+```go
+type ImportRunning struct {
+	core.Conflict[ImportRunning] `message:"an import is already running"`
+}
+
+func (s *Posts) Import(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[ImportRunning]) {
+	lock, err := cache.Lock(ctx, "posts:import", 10*time.Minute)
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	if lock == nil {
+		return core.NoOutput{}, ImportRunning{}
+	}
+	defer lock.Release(ctx)
+	// import...
+	return core.NoOutput{}, nil
+}
+```
+
+The ttl must outlast the work: after it, someone else can take the lock. `Release` then returns `cache.ErrLockLost` and leaves their lock alone.
+
+## Configure
+
+```dotenv title=".env"
+CACHE_DRIVER=memory
+CACHE_PREFIX=blog:
+```
+
+Or in code, in `Configure`, where you can also plug in your own store:
+
+```go
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[cache.Config](cfg).Store = myStore // implements cache.Store
+},
+```
+
+Each method of `cache.Store` must be atomic, also between processes: locks and limits rely on it. If the store fails, the call fails, throttled commands included.
+
+All fields are in [Configuration → Cache](/docs/reference/configuration#cache-cacheconfig).
+
+## Test expiry without waiting
+
+Each app has its own memory store, so every test starts empty. Set the clock to move time:
+
+```go
+now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+opts := bootstrap.Options()
+configure := opts.Configure
+opts.Configure = func(cfg *origo.Config, env *origo.Env) {
+	if configure != nil {
+		configure(cfg, env)
+	}
+	origo.Section[cache.Config](cfg).Now = func() time.Time { return now }
+}
+c := origotest.New(t, opts)
+
+c.HTTP("GET /stats").OK()
+now = now.Add(5 * time.Minute) // the value has expired
+c.HTTP("GET /stats").OK()
+```
+
+## Reference
+
+| Function | Returns |
+| --- | --- |
+| `cache.Get[T](ctx, key)` | the value and whether there is one |
+| `cache.Put(ctx, key, value, ttl)` | replaces the value |
+| `cache.Add(ctx, key, value, ttl)` | `true` if the key was missing and is now set |
+| `cache.Forget(ctx, key)` | removes the value |
+| `cache.Increment(ctx, key, by, ttl)` | the new count, or `cache.ErrNotInteger` |
+| `cache.Remember(ctx, key, ttl, load)` | the stored value, or the result of `load` |
+| `cache.Lock(ctx, key, ttl)` | the lock, or nil when it is held |
+| `lock.Release(ctx)` | `cache.ErrLockLost` if the lock had expired |
+| `cache.Throttle(name, limit, key)` | middleware that fails with `cache.TooManyAttempts` |
+| `cache.Hit(ctx, name, limit, key)` | `cache.TooManyAttempts` when the limit is used up |
+| `cache.Clear(ctx, name, key)` | forgets the attempts of `key` |
+
+Every function but `Throttle` and `Release` needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.

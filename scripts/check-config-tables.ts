@@ -20,6 +20,7 @@ const sources: Record<string, string> = {
   cron: "cron/cron.go",
   db: "database/db.go",
   hash: "hash/hash.go",
+  cache: "cache/cache.go",
 };
 
 function goFields(file: string): Set<string> {

@@ -198,6 +198,17 @@ The [`hash` module](/docs/how-to/hash), read with `origo.Section[hash.Config](cf
 | `Key` | `""` | Base64 32-byte key for `hash.Encrypt`/`Decrypt`. Empty: they return `hash.ErrNoKey` |
 | `PreviousKeys` | `nil` | Older keys `hash.Decrypt` still accepts, for rotation |
 
+## Cache (`cache.Config`)
+
+The [`cache` module](/docs/how-to/cache), read with `origo.Section[cache.Config](cfg)`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `cache.Memory` | Where values are stored. `cache.Memory` (in the process) is the only driver so far |
+| `Prefix` | `""` | Starts every key, to keep apps that share a store apart |
+| `Store` | `nil` | Your own `cache.Store`, used instead of `Driver`. Whoever sets it closes it |
+| `Now` | `time.Now` | Clock the memory driver expires values with; set a fixed one in tests |
+
 ## Environment variables & `.env`
 
 When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:
@@ -210,7 +221,7 @@ Rules:
 
 - **Only enabled channels.** `HTTP_ADDR` does nothing when `Config.HTTP` is `nil`. Environment variables never turn on a disabled channel.
 - **Fail closed.** Invalid integers, booleans, durations, timezones, non-positive limits, or malformed `.env` lines fail `New` and `Run` with the variable name (or file and line number).
-- **Unread module variables.** A variable in the `.env` file with a module's prefix (`HASH_`, `DATABASE_`, or your own module's) that neither the module nor `Configure` reads fails `New` and `Run`, so a typo never silently falls back to a default:
+- **Unread module variables.** A variable in the `.env` file with a module's prefix (`HASH_`, `CACHE_`, `DATABASE_`, or your own module's) that neither the module nor `Configure` reads fails `New` and `Run`, so a typo never silently falls back to a default:
 
   ```text
   origo: .env HASH_BCRYPT_CSOT: the hash module has no such variable (it reads HASH_ARGON2_MEMORY, …, HASH_PREVIOUS_KEYS)
@@ -276,6 +287,8 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `HASH_BCRYPT_COST` | `hash.Config.Bcrypt.Cost` | integer |
 | `HASH_KEY` | `hash.Config.Key` | base64 32-byte key (`openssl rand -base64 32`) |
 | `HASH_PREVIOUS_KEYS` | `hash.Config.PreviousKeys` | comma-separated keys |
+| `CACHE_DRIVER` | `cache.Config.Driver` | `memory` |
+| `CACHE_PREFIX` | `cache.Config.Prefix` | string |
 
 ### Check the environment
 
