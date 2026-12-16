@@ -204,7 +204,9 @@ The [`cache` module](/docs/how-to/cache), read with `origo.Section[cache.Config]
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Driver` | `cache.Memory` | Where values are stored. `cache.Memory` (in the process) is the only driver so far |
+| `Driver` | `cache.Memory` | Where values are stored. `cache.Memory` (in the process) or the name of one of `Drivers` |
+| `Drivers` | `nil` | The drivers `Driver` may name besides `cache.Memory`, such as `redis.Driver` |
+| `URL` | `""` | The address the driver connects to, such as `redis://localhost:6379/1`. `cache.Memory` ignores it |
 | `Prefix` | `""` | Starts every key, to keep apps that share a store apart |
 | `Store` | `nil` | Your own `cache.Store`, used instead of `Driver`. Whoever sets it closes it |
 | `Now` | `time.Now` | Clock of limits and of the memory driver's expiry; set a fixed one in tests |
@@ -287,7 +289,8 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `HASH_BCRYPT_COST` | `hash.Config.Bcrypt.Cost` | integer |
 | `HASH_KEY` | `hash.Config.Key` | base64 32-byte key (`openssl rand -base64 32`) |
 | `HASH_PREVIOUS_KEYS` | `hash.Config.PreviousKeys` | comma-separated keys |
-| `CACHE_DRIVER` | `cache.Config.Driver` | `memory` |
+| `CACHE_DRIVER` | `cache.Config.Driver` | `memory`, or the name of a driver such as `redis` |
+| `CACHE_URL` | `cache.Config.URL` | URL |
 | `CACHE_PREFIX` | `cache.Config.Prefix` | string |
 
 ### Check the environment

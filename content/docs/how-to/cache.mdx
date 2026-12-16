@@ -12,7 +12,7 @@ go get github.com/go-origo/origo/cache
 Importing the package is all the setup: it registers itself as a [module](/docs/how-to/modules) of every app.
 
 <Callout type="warn" title="One process">
-  The only driver so far, `memory`, keeps everything in the process. Several instances of an app do not share values, locks or limits, and a restart loses them. It has no size cap, so give values a ttl.
+  The default driver, `memory`, keeps everything in the process. Several instances of an app do not share values, locks or limits, and a restart loses them. It has no size cap, so give values a ttl. To share them, [use Redis](#share-the-cache-with-redis).
 </Callout>
 
 ## Cache a result
@@ -210,6 +210,43 @@ func (s *Posts) Import(ctx context.Context, _ core.NoInput) (core.NoOutput, core
 
 The ttl must outlast the work: after it, someone else can take the lock. `Release` then returns `cache.ErrLockLost` and leaves their lock alone.
 
+## Share the cache with Redis
+
+With the Redis driver, every instance of an app shares values, locks and limits:
+
+```bash
+go get github.com/go-origo/origo/cache/redis
+```
+
+Add it in `Configure`. Commands do not change:
+
+```go
+import "github.com/go-origo/origo/cache/redis"
+
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
+},
+```
+
+```dotenv title=".env"
+CACHE_DRIVER=redis
+CACHE_URL=redis://user:password@host:6379/1
+CACHE_PREFIX=blog:
+```
+
+- Use `rediss://` for TLS. It needs Redis 5 or later, or Valkey.
+- `CACHE_DRIVER=memory` runs the same app without a server, for example in development and tests.
+- Give each app on the same server its own `CACHE_PREFIX`.
+- Starting the app does not connect. If the server is down, the calls that use the cache fail.
+- Commands are not sent again after a timeout: one that had run would count a call twice.
+
+For a cluster or Sentinel, pass your own [go-redis](https://github.com/redis/go-redis) client and close it after the app has stopped:
+
+```go
+client := goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: addrs, MaxRetries: -1})
+origo.Section[cache.Config](cfg).Store = redis.NewStore(client)
+```
+
 ## Configure
 
 ```dotenv title=".env"
@@ -225,13 +262,13 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 },
 ```
 
-Each method of `cache.Store` must be atomic, also between processes: locks and limits rely on it. If the store fails, the call fails, throttled commands included.
+Each method of `cache.Store` must be atomic, also between processes: locks and limits rely on it. `cachetest.Run`, in `origo/cache/cachetest`, checks your store in a test. If the store fails, the call fails, throttled commands included.
 
 All fields are in [Configuration → Cache](/docs/reference/configuration#cache-cacheconfig).
 
 ## Test expiry without waiting
 
-Each app has its own memory store, so every test starts empty. Set the clock to move time:
+With the `memory` driver each app has its own store, so every test starts empty. Set the clock to move time (Redis uses its own clock):
 
 ```go
 now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)

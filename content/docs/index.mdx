@@ -68,5 +68,5 @@ posts, err := model.Query[Post]().
 Raw SQL, a query builder and generic models over plain structs, sharing one PostgreSQL pool and transaction per command. Start with [Connect PostgreSQL](/docs/how-to/database/setup).
 
 <Callout type="info" title="Go 1.27+ · Zero dependencies">
-  The core module and built-in channels use only the Go standard library. The optional gRPC channel (<code>github.com/go-origo/origo/grpc</code>), PostgreSQL driver (<code>.../database/postgres</code>) migration runner (<code>.../database/migrate</code>), password hashing (<code>.../hash</code>) and cache (<code>.../cache</code>) are installed separately.
+  The core module and built-in channels use only the Go standard library. The optional gRPC channel (<code>github.com/go-origo/origo/grpc</code>), PostgreSQL driver (<code>.../database/postgres</code>), migration runner (<code>.../database/migrate</code>), password hashing (<code>.../hash</code>), cache (<code>.../cache</code>) and its Redis driver (<code>.../cache/redis</code>) are installed separately.
 </Callout>
