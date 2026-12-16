@@ -35,6 +35,7 @@ func (s *Posts) countStats(ctx context.Context) (Stats, error) {
 - Concurrent calls for the same key share one load. If the first caller is canceled, a waiting one loads instead.
 - An error is returned and not stored.
 - Values are stored as JSON: only exported fields survive, and each caller gets its own copy.
+- A stored value that no longer decodes, because a deploy changed a field's type, counts as missing. A field you add or rename is just empty until the ttl ends: change the key if that matters.
 - The function must not call `Remember` with the same key: it would wait for itself.
 
 Remove the value when the data changes:
@@ -67,35 +68,69 @@ type apiCaller struct {
 func byToken(_ context.Context, in apiCaller) string { return in.Token }
 
 a.HTTP("GET /search").CLI("search").
-	With(cache.Throttle("search", cache.Limit{Max: 60, Per: time.Minute}, byToken)).
+	With(cache.Throttle("search", byToken, cache.Limit{Max: 60, Per: time.Minute})).
 	Command(posts.Search)
 ```
 
-The last argument picks what is counted, from the middleware's own typed input: headers, body fields or [resolvers](/docs/how-to/middleware-and-di#inject-dependencies-with-decorate-and-resolver). Calls over the limit fail with `cache.TooManyAttempts`:
+The second argument picks what is counted, from the middleware's own typed input: headers, body fields or [resolvers](/docs/how-to/middleware-and-di#inject-dependencies-with-decorate-and-resolver). Calls over the limit fail with `cache.TooManyAttempts`:
 
 ```http
 HTTP/1.1 429 Too Many Requests
 Content-Type: application/problem+json
-Retry-After: 60
+Retry-After: 1
 
-{"title":"Too Many Requests","status":429,"code":"too_many_attempts","detail":"too many attempts: retry in 1m0s"}
+{"title":"Too Many Requests","status":429,"code":"too_many_attempts","detail":"too many attempts: retry in 1s"}
 ```
 
 - One count covers every channel the command is bound to.
 - Throttles with the same name share their counts, so one limit can cover several commands.
 - Calls with the same key share a count, including those whose key is `""`.
-- A limit that is not positive fails at startup.
+- A missing limit, or one that is not positive, fails at startup.
 
-<Callout type="info">
-  The window is fixed: it starts at the first call and ends after `Per`. Up to twice `Max` calls can land around its end.
-</Callout>
+### How calls are counted
+
+A limit is a token bucket: a caller may use all `Max` calls at once, then gets one back every `Per / Max`. With 60 a minute, a client that spends 60 in a moment waits one second for the next one. Refused calls cost nothing, so retrying never makes the wait longer.
+
+Right after a burst, the calls that come back add to it: up to almost twice `Max` can land in one `Per`.
+
+### Several limits
+
+A call must fit every limit. When one refuses it, it counts in none:
+
+```go
+cache.Throttle("export", byToken,
+	cache.Limit{Max: 10, Per: time.Minute},
+	cache.Limit{Max: 100, Per: 24 * time.Hour})
+```
+
+### A limit that depends on the caller
+
+`ThrottleFunc` returns the key and the limits of each call, for example from the plan of the user a resolver loaded:
+
+```go
+type planCaller struct {
+	User auth.User `ext:"auth"`
+}
+
+func byPlan(_ context.Context, in planCaller) (string, []cache.Limit) {
+	perMinute := 60
+	if in.User.Plan == "pro" {
+		perMinute = 600
+	}
+	return in.User.Name, []cache.Limit{{Max: perMinute, Per: time.Minute}}
+}
+
+a.HTTP("GET /reports").With(cache.ThrottleFunc("reports", byPlan)).Command(reports.List)
+```
+
+When the plan changes, what the caller already used carries over. Returning no limits fails the call: a forgotten case never lifts the limit.
 
 ### One limit for all callers
 
 Pass a nil key:
 
 ```go
-cache.Throttle[core.NoInput]("export", cache.Limit{Max: 10, Per: time.Hour}, nil)
+cache.Throttle[core.NoInput]("export", nil, cache.Limit{Max: 10, Per: time.Hour})
 ```
 
 ### Limit by client address
@@ -131,7 +166,7 @@ Middleware counts every call. To count only failures, call `Hit` before checking
 var loginLimit = cache.Limit{Max: 5, Per: 15 * time.Minute}
 
 func (s *Users) Login(ctx context.Context, in Login) (Session, core.Err2[InvalidCredentials, cache.TooManyAttempts]) {
-	if err := cache.Hit(ctx, "login", loginLimit, in.Email); err != nil {
+	if err := cache.Hit(ctx, "login", in.Email, loginLimit); err != nil {
 		return Session{}, err
 	}
 	user, ok, err := s.checkPassword(ctx, in)
@@ -227,8 +262,9 @@ c.HTTP("GET /stats").OK()
 | `cache.Remember(ctx, key, ttl, load)` | the stored value, or the result of `load` |
 | `cache.Lock(ctx, key, ttl)` | the lock, or nil when it is held |
 | `lock.Release(ctx)` | `cache.ErrLockLost` if the lock had expired |
-| `cache.Throttle(name, limit, key)` | middleware that fails with `cache.TooManyAttempts` |
-| `cache.Hit(ctx, name, limit, key)` | `cache.TooManyAttempts` when the limit is used up |
+| `cache.Throttle(name, key, limits...)` | middleware that fails with `cache.TooManyAttempts` |
+| `cache.ThrottleFunc(name, limit)` | the same, with the key and limits of each call from `limit` |
+| `cache.Hit(ctx, name, key, limits...)` | `cache.TooManyAttempts` when a limit is used up |
 | `cache.Clear(ctx, name, key)` | forgets the attempts of `key` |
 
-Every function but `Throttle` and `Release` needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.
+Every function but `Throttle`, `ThrottleFunc` and `Release` needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.

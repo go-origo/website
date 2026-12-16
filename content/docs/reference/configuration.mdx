@@ -207,7 +207,7 @@ The [`cache` module](/docs/how-to/cache), read with `origo.Section[cache.Config]
 | `Driver` | `cache.Memory` | Where values are stored. `cache.Memory` (in the process) is the only driver so far |
 | `Prefix` | `""` | Starts every key, to keep apps that share a store apart |
 | `Store` | `nil` | Your own `cache.Store`, used instead of `Driver`. Whoever sets it closes it |
-| `Now` | `time.Now` | Clock the memory driver expires values with; set a fixed one in tests |
+| `Now` | `time.Now` | Clock of limits and of the memory driver's expiry; set a fixed one in tests |
 
 ## Environment variables & `.env`
 
