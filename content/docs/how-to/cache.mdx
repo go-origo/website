@@ -86,6 +86,7 @@ Retry-After: 1
 - Throttles with the same name share their counts, so one limit can cover several commands.
 - Calls with the same key share a count, including those whose key is `""`.
 - A missing limit, or one that is not positive, fails at startup.
+- The `memory` driver keeps a few hundred bytes for each key until its limit has refilled, with no cap. If clients can choose the key before they sign in, such as an email or a token, they can fill memory with new ones: put [a limit by client address](#limit-by-client-address) before that one, or [use Redis](#share-the-cache-with-redis) with a `maxmemory`.
 
 ### How calls are counted
 
