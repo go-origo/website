@@ -132,21 +132,19 @@ hello.Greet  http     POST /hello  routes.go:16
 ### Add a command
 
 ```bash
-origo make:command --summary "says goodbye" hello.Farewell
+origo make:command --register --summary "says goodbye" hello.Farewell
 ```
 
 ```text
 create hello/farewell.go
 create hello/farewell_test.go
-
-Register it in routes.Register, importing "hello/hello":
-
-	a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
-		Doc(core.Doc{Summary: "Says goodbye"}).
-		Command(hello.Farewell)
+update routes/routes.go
+    a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
+    Doc(core.Doc{Summary: "Says goodbye"}).
+    Command(hello.Farewell)
 ```
 
-Paste the printed lines into `routes.Register`. `origo dev` restarts the app as soon as you save, so `POST /hello/farewell`, `origo hello farewell` and the `hello_farewell` tool answer right away. The generated test runs the command over every channel it is bound to:
+`--register` added the lines to `routes.Register`; without it, the command prints them for you to paste. `origo dev` restarts the app as soon as you save, so `POST /hello/farewell`, `origo hello farewell` and the `hello_farewell` tool answer right away. The generated test runs the command over every channel it is bound to:
 
 ```bash
 go test ./...

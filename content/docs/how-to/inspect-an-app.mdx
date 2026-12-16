@@ -111,14 +111,14 @@ origo manifest:dump -o api.json
 
 The manifest is a versioned (`schemaVersion` 1), deterministic JSON description of the app: its commands with their bindings, inputs, errors, steps and output schema per channel view, its events with their subscribers and listeners, and the shared `$defs`. It never holds environment values or machine paths, so you can commit it and compare it with [`origo diff`](/docs/how-to/check-and-ci#catch-breaking-changes).
 
-`about` summarizes it:
+`about` summarizes it, with each module's [`Describe`](/docs/how-to/modules#describe-the-module-in-about) line:
 
 ```text
 Application  Todos 0.4.0
 Origo        v0.x.y
 Go           go1.27.5
 Channels     http, cli, mcp, cron, ws
-Modules      auth
+Modules      auth, database (postgres, postgres://db:5432/todos)
 Commands     21
 Events       0
 ```
@@ -180,7 +180,7 @@ problems
 
 The source is `process`, `.env` or `options` (`Options.Env`). `--example` names the file to compare with (default `.env.example`; a missing file, or `--example=`, skips the comparison). It exits with status 1 when a variable is missing or invalid or the configuration fails.
 
-Variables that only `Routes`, a module's `Start` or a command read are not listed, and a value a module rejects only in `Start`, such as a pool size of 0, shows as `set`.
+Variables that only `Routes`, a module's `Start` or a command read are not listed. A value a module's [`Validate`](/docs/how-to/modules#check-the-configuration) rejects, such as `DATABASE_MAX_CONNECTIONS=0`, is a problem; one that only `Start` checks shows as `set`.
 
 ## List events
 

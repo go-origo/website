@@ -3,7 +3,7 @@ title: Generate database code
 description: Write migrations, models, factories and CRUD commands with origo make:migration, make:model and make:resource, and describe a model as the runtime maps it with origo model:show.
 ---
 
-The [`origo` command](/docs/how-to/origo-command) writes the database code of an app that `origo new --with=db` created: migrations, models, factories, and a package of CRUD commands with their test. Like every generator, each one writes all its files or none, never overwrites a file, accepts `--dry-run`, and prints the lines you add to register what it wrote.
+The [`origo` command](/docs/how-to/origo-command) writes the database code of an app that `origo new --with=db` created: migrations, models, factories, and a package of CRUD commands with their test. Like every generator, each one writes all its files or none, never overwrites a file, accepts `--dry-run`, and prints the lines you add to register what it wrote, or adds them itself with `--register` (in `migrations.All`, `c.Models` in `bootstrap` and `routes.Register`; see [Register what they write](/docs/how-to/origo-command#register-what-they-write)).
 
 ## Write a migration
 
@@ -98,7 +98,8 @@ Its test runs every command through [`dbtest.Isolate`](/docs/how-to/database/tes
 | --- | --- |
 | `--with=model,migration,factory` | What to write besides the commands (default all three). Without `model`, `models.<Name>` must exist |
 | `--channels=http,cli,mcp,ws` | The channels the printed registration binds. Without it the registration is Call-only |
-| `--dry-run` | List the files without writing them |
+| `--register` | Add the model to `c.Models`, the migration to `migrations.All` and the commands to `routes.Register` instead of printing them; the test then runs once `DATABASE_URL` is set |
+| `--dry-run` | List the files without writing them, and with `--register` the edits |
 
 To add commands to a model you already have, leave the model parts out:
 
