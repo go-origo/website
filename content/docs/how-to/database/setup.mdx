@@ -56,6 +56,7 @@ Configure additional databases besides the default one with `DATABASE_CONNECTION
 DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
 DATABASE_CONNECTIONS=analytics,replica
 DATABASE_ANALYTICS_URL=postgres://app:secret@localhost:5432/analytics?sslmode=disable
+DATABASE_ANALYTICS_MAX_CONNECTIONS=5
 DATABASE_REPLICA_URL=postgres://ro:secret@replica:5432/blog?sslmode=disable
 ```
 
@@ -67,7 +68,7 @@ count, err := model.Query[PageView]().Count(analyticsCtx)
 ```
 
 - Names use lower-case letters, digits and `_`, starting with a letter, up to 32 bytes.
-- Each named connection opens its own pool sharing `Drivers` and pool limits, is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
+- Each named connection opens its own pool sharing `Drivers` and pool limits unless overridden via `db.Config.ConnectionPools` (`db.PoolConfig`) or `DATABASE_<NAME>_MAX_*` (`MAX_CONNECTIONS`, `MAX_IDLE_CONNECTIONS`, `MAX_LIFETIME`, `MAX_IDLE_TIME`). It is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
 - Naming an unconfigured connection fails with `db.ErrUnknownConnection`.
 - A transaction belongs to one connection: a call on another connection runs on that connection's own pool or transaction instead of joining it.
 

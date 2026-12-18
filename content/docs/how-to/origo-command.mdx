@@ -87,12 +87,12 @@ origo add ws cron db
 origo add --dry-run grpc hash cache
 ```
 
-Features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc`, `hash`, `cache`.
+Features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc`, `hash`, `cache`, `mail`.
 
 - Adding a channel (`http`, `cli`, `mcp`, `ws`, `cron`, `grpc`) inserts its field and import into `origo.Config` in `config/origo.go` (`ws` also adds `http`, `db` also adds `cli`).
 - `db` creates `database/migrations`.
 - Features the app already has are skipped, so running `origo add` twice changes nothing.
-- Any remaining step (`go get` at the framework version, `db` bootstrap wiring, `hash`/`cache` imports) is printed clearly. `origo add` never overwrites a file.
+- Any remaining step (`go get` at the framework version, `db` bootstrap wiring, `hash`/`cache`/`mail` imports) is printed clearly. `origo add` never overwrites a file.
 
 `add` is one of `origo`'s own commands: run `origo -- add` to reach an app command of that name.
 

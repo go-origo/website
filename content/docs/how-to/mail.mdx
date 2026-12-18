@@ -1,0 +1,185 @@
+---
+title: Send emails
+description: Send plain, HTML, and template-rendered emails over SMTP, log, or failover mailers with attachments, named mailers, staging rerouting, and mailtest fakes.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/mail
+```
+
+A separate module with zero external dependencies (stdlib + `origo`). Importing the package registers the `"mail"` [module](/docs/how-to/modules) in every app.
+
+<Callout type="info" title="Log driver by default">
+  `MAIL_DRIVER` defaults to `log`, so apps work locally without an SMTP server: deliveries are written to `slog` with `bcc_count` and never log raw bodies or Bcc addresses. `deploy:check` warns when `log` is active in production.
+</Callout>
+
+## Send a message
+
+Send a `mail.Message` directly from any command using its invocation `ctx`:
+
+```go
+import "github.com/go-origo/origo/mail"
+
+err := mail.Send(ctx, mail.Message{
+	To:      []mail.Address{mail.NamedAddr("Ada", "ada@example.com")},
+	Subject: "Welcome",
+	Text:    "Hello Ada!",
+	HTML:    "<p>Hello Ada!</p>",
+})
+```
+
+To decouple recipients from the email body, use the immutable `Pending` builder (`mail.To`, `Cc`, `Bcc`, `Use`). Any type implementing `mail.Addresser` (`MailAddress() mail.Address`) can be passed directly:
+
+```go
+type User struct {
+	Name  string
+	Email string
+}
+
+func (u User) MailAddress() mail.Address {
+	return mail.NamedAddr(u.Name, u.Email)
+}
+
+err := mail.To(user).
+	Cc(mail.Addr("onboarding@example.com")).
+	Bcc(mail.Addr("audit@example.com")).
+	Send(ctx, WelcomeMail{Name: user.Name})
+```
+
+- `From` falls back to `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` (`Config.From`) when omitted on the message.
+- `Bcc` addresses are sent to SMTP `RCPT TO` envelopes and never written into RFC 5322 headers.
+- Addresses, subjects, custom headers and attachment filenames are validated before encoding: control characters (`\r`, `\n`, `\x00`), reserved header overrides (`From`, `Bcc`, `Content-Type`, …) and path-traversal filenames fail closed with `mail.ErrInvalidMessage`.
+
+## Write a `Mailable` with templates & attachments
+
+Implement `mail.Mailable` (`Build(ctx context.Context) (mail.Message, error)`) for reusable, testable emails. Precompile `.html`/`.gohtml` (`html/template`, auto-escaped) and `.txt`/`.gotxt` (`text/template`) files once at startup via `Config.Templates`:
+
+```go title="bootstrap/options.go"
+//go:embed templates/*
+var mailTemplates embed.FS
+
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[mail.Config](cfg).Templates = mailTemplates
+},
+```
+
+```go
+type WelcomeMail struct {
+	Name      string
+	VerifyURL string
+	GuidePDF  []byte
+}
+
+func (w WelcomeMail) Build(ctx context.Context) (mail.Message, error) {
+	body, err := mail.Render(ctx, "welcome", w) // loads welcome.html and/or welcome.txt
+	if err != nil {
+		return mail.Message{}, err
+	}
+	return mail.Message{
+		Subject: "Welcome to Acme",
+		HTML:    body.HTML,
+		Text:    body.Text,
+		Attachments: []mail.Attachment{
+			mail.AttachBytes("guide.pdf", "application/pdf", w.GuidePDF),
+		},
+	}, nil
+}
+```
+
+- Use `mail.RenderFS(fsys, "welcome", data)` to render from a standalone `fs.FS` without setting `Config.Templates`.
+- Use `mail.AttachFS(fsys, "docs/guide.pdf", "", "application/pdf")` to read an attachment from an `fs.FS`. Set `Inline: true` and `ContentID: "logo@acme"` for inline images.
+- Total attachment bytes are capped by `MAIL_MAX_ATTACHMENT_BYTES` (default 10 MiB, failing with `mail.ErrAttachmentTooLarge`).
+- Syntax errors in `Config.Templates` fail `Module.Validate` and startup before any request runs.
+
+## Deliver over SMTP
+
+Set `MAIL_DRIVER=smtp` and `MAIL_URL`:
+
+```dotenv title=".env"
+MAIL_DRIVER=smtp
+MAIL_URL=smtp://user:password@smtp.example.com:587
+MAIL_FROM_ADDRESS=noreply@example.com
+MAIL_FROM_NAME="Acme App"
+```
+
+- **`smtp://`** (default port `587`) requires `STARTTLS` by default and fails closed if the server does not advertise it, preventing silent plaintext downgrade.
+- **`smtps://`** (default port `465`) connects with implicit TLS.
+- For local development servers without TLS (such as Mailpit or MailHog), opt in explicitly with `?tls=none` (`smtp://localhost:1025?tls=none`). `deploy:check` warns on `?tls=none` and loopback SMTP hosts.
+- Pass `?helo=app.example.com` to customize the `EHLO` hostname.
+- Errors never quote `MAIL_URL`, usernames or passwords. `about` shows only the redacted scheme and host (`smtp (smtp.example.com:587)`).
+
+## Named mailers, failover & staging rerouting
+
+Configure additional mailers with `MAIL_MAILERS` and route specific sends with `mail.Use`:
+
+```dotenv title=".env"
+MAIL_DRIVER=failover
+MAIL_FAILOVER=primary,backup
+MAIL_MAILERS=primary,backup
+
+MAIL_PRIMARY_DRIVER=smtp
+MAIL_PRIMARY_URL=smtp://user:pass@smtp-eu.example.com:587
+
+MAIL_BACKUP_DRIVER=smtp
+MAIL_BACKUP_URL=smtp://user:pass@smtp-us.example.com:587
+```
+
+```go
+// Send through a specific named mailer instead of the default:
+err := mail.Use("backup").To(user).Send(ctx, InvoiceMail{ID: invoice.ID})
+```
+
+- **`failover`** tries each listed mailer in order on delivery errors (`mail.ErrDelivery`) and stops immediately on message validation errors or `ctx` cancellation. Unknown names and failover cycles fail `Module.Validate`.
+- Naming an unconfigured mailer in `mail.Use` returns `mail.ErrUnknownMailer`.
+- **`MAIL_ALWAYS_TO`** (`Config.AlwaysTo`) reroutes every outgoing message in staging to a single test inbox (clearing `Cc` and `Bcc`) while still validating the original recipients first. `deploy:check` warns when `MAIL_ALWAYS_TO` is set.
+
+To plug in a custom provider transport, register a `mail.Driver` in `Config.Drivers` or set `Config.Transport` in `Configure`. All fields are in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
+
+## Test with `mailtest`
+
+`mailtest.Isolate` replaces the default and named mailers with an in-memory `*mailtest.Fake` ready for [`origotest`](/docs/how-to/testing):
+
+```go
+import (
+	"github.com/go-origo/origo/mail"
+	"github.com/go-origo/origo/mail/mailtest"
+	origotest "github.com/go-origo/origo/testing"
+)
+
+func TestSignUpSendsWelcomeMail(t *testing.T) {
+	opts, mailer := mailtest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+
+	c.HTTP("POST /signup", origotest.JSON(SignUp{Name: "Ada", Email: "ada@example.com"})).OK()
+
+	mailtest.AssertSentCount(t, mailer, 1)
+	mailtest.AssertSentTo(t, mailer, "ada@example.com")
+	mailtest.AssertSent[WelcomeMail](t, mailer, func(m WelcomeMail, msg mail.Message) bool {
+		return m.Name == "Ada" && msg.Subject == "Welcome to Acme"
+	})
+}
+```
+
+- Use `mailer.FailNext(err)` to simulate a delivery failure on the next send, and `mailer.Reset()` to clear recorded deliveries and any armed failure.
+- `mailtest.Run(t, transport)` verifies any custom `mail.Transport` against the delivery and cancellation contract.
+- When `Config.Now` is nil, `mail` uses `core.Now`, so `origotest.FreezeTime` produces deterministic `Date` headers.
+
+## Reference
+
+| Function | Does |
+| --- | --- |
+| `mail.Send(ctx, mailable)` | sends a `Message` or `Mailable` through the default mailer |
+| `mail.To(...)` / `Cc(...)` / `Bcc(...)` | starts or extends an immutable `Pending` delivery |
+| `mail.Use(name)` | routes a `Pending` delivery through a named mailer |
+| `mail.Addr(email)` / `mail.NamedAddr(name, email)` | builds a `mail.Address` (implements `Addresser`) |
+| `mail.Render(ctx, name, data)` | renders precompiled `.html`/`.txt` templates from `Config.Templates` |
+| `mail.RenderFS(fsys, name, data)` | renders templates from an arbitrary `fs.FS` |
+| `mail.AttachBytes(name, ct, data)` / `mail.AttachFS(...)` | builds an `Attachment` |
+| `mailtest.Isolate(opts)` | wires an in-memory `*mailtest.Fake` for default and named mailers |
+| `mailtest.AssertSent[M](t, fake, match...)` | asserts a matching `Mailable` of type `M` was sent |
+| `mailtest.AssertNotSent[M](t, fake, match...)` | asserts no matching `Mailable` of type `M` was sent |
+| `mailtest.AssertSentTo` / `AssertSentCount` / `AssertNothingSent` | asserts recipients and delivery counts |
+
+Every function that takes `ctx` needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.

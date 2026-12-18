@@ -44,6 +44,18 @@ Remove the value when the data changes:
 err := cache.Forget(ctx, "posts:stats")
 ```
 
+### Serve a stale value while refreshing
+
+`RememberStale` serves the cached value immediately during the `stale` window after `fresh` elapses, while running at most one background refresh per key in the process:
+
+```go
+stats, err := cache.RememberStale(ctx, "posts:stats", 1*time.Minute, 5*time.Minute, s.countStats)
+```
+
+- For the first `fresh` window, callers read straight from the cache.
+- Once `fresh` has elapsed (within `fresh + stale`), callers still get the cached value immediately and a single background refresh reloads it; on error the stale entry stays intact until it expires.
+- `app.Close` cancels and waits for any in-flight background refreshes so nothing leaks on shutdown.
+
 ## Store values by hand
 
 ```go
@@ -78,10 +90,14 @@ The second argument picks what is counted, from the middleware's own typed input
 HTTP/1.1 429 Too Many Requests
 Content-Type: application/problem+json
 Retry-After: 1
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 1767258060
 
 {"title":"Too Many Requests","status":429,"code":"too_many_attempts","detail":"too many attempts: retry in 1s"}
 ```
 
+- On HTTP, both allowed (`200`) and refused (`429`) responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` (Unix timestamp in seconds, rounded up). With several limits, the headers report the tightest or refusing limit (also supported by `cache/redis` via `cache.StatusLimiter`).
 - One count covers every channel the command is bound to.
 - Throttles with the same name share their counts, so one limit can cover several commands.
 - Calls with the same key share a count, including those whose key is `""`.
@@ -211,6 +227,9 @@ func (s *Posts) Import(ctx context.Context, _ core.NoInput) (core.NoOutput, core
 
 The ttl must outlast the work: after it, someone else can take the lock. `Release` then returns `cache.ErrLockLost` and leaves their lock alone.
 
+- **Extend a long-running lock:** call `lock.Refresh(ctx, 10*time.Minute)` to atomically extend the ttl for the current owner (returns `cache.ErrLockLost` if it already expired or changed owners).
+- **Wait for a lock:** call `cache.LockWait(ctx, "posts:import", 10*time.Minute, 5*time.Second)` to retry with bounded jittered backoff until the lock is acquired, the wait elapses (returning `nil, nil`), or `ctx` is canceled.
+
 ## Share the cache with Redis
 
 With the Redis driver, every instance of an app shares values, locks and limits:
@@ -329,7 +348,10 @@ To override only the cache clock independently of the app's clock, set `origo.Se
 | `cache.Forget(ctx, key)` | removes the value |
 | `cache.Increment(ctx, key, by, ttl)` | the new count, or `cache.ErrNotInteger` |
 | `cache.Remember(ctx, key, ttl, load)` | the stored value, or the result of `load` |
+| `cache.RememberStale(ctx, key, fresh, stale, load)` | cached value immediately; refreshes once in the background once `fresh` elapses |
 | `cache.Lock(ctx, key, ttl)` | the lock, or nil when it is held |
+| `cache.LockWait(ctx, key, ttl, wait)` | waits up to `wait` for the lock, or returns nil |
+| `lock.Refresh(ctx, ttl)` | extends the lock ttl, or `cache.ErrLockLost` if expired |
 | `lock.Release(ctx)` | `cache.ErrLockLost` if the lock had expired |
 | `cache.Throttle(name, key, limits...)` | middleware that fails with `cache.TooManyAttempts` |
 | `cache.ThrottleFunc(name, limit)` | the same, with the key and limits of each call from `limit` |

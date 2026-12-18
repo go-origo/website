@@ -99,6 +99,16 @@ go get github.com/go-origo/origo/cache/database  # PostgreSQL table on origo/dat
 
 See [Cache values & limit calls](/docs/how-to/cache).
 
+### Mail
+
+Zero external dependencies (stdlib SMTP, log, failover, templates, and `mailtest` fakes):
+
+```bash
+go get github.com/go-origo/origo/mail
+```
+
+See [Send emails](/docs/how-to/mail).
+
 ### Distributed event brokers
 
 Installed separately so `go-redis` and `pgx` stay out of single-process apps:
