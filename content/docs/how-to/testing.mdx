@@ -139,6 +139,18 @@ Only the time of the domain follows the clock: HTTP, WebSocket and gRPC timeouts
 
 To test a [cron](/docs/how-to/cron#test-schedules-without-waiting) schedule without waiting, run the scheduler in a `testing/synctest` bubble.
 
+## Replace a module with a fake
+
+Some modules ship a test package whose `Isolate` wraps your options before `origotest.New`, so a test sends no email and writes no file outside the process: [`drivetest.Isolate`](/docs/how-to/drive#test-with-drivetest) keeps files in memory, and [`mailtest.Isolate`](/docs/how-to/mail#test-with-mailtest) records emails. Each returns the fake to assert on:
+
+```go
+opts, files := drivetest.Isolate(bootstrap.Options())
+c := origotest.New(t, opts)
+
+c.CLI("report", "export").OK()
+drivetest.AssertExists(t, files, "reports/2026.csv")
+```
+
 ## Low-level channel testing with `origo.New`
 
 When you need direct access to `web.Handler`, `mcp.Handler`, `app.Exec`, or `cron.Trigger`, build the app directly with `origo.New`:
