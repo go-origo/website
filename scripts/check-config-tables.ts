@@ -21,6 +21,7 @@ const sources: Record<string, string> = {
   db: "database/db.go",
   hash: "hash/hash.go",
   cache: "cache/cache.go",
+  mail: "mail/mail.go",
 };
 
 function goFields(file: string): Set<string> {

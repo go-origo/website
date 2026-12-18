@@ -49,6 +49,7 @@ Errors from `github.com/go-origo/origo/database` match these values with `errors
 | `db.ErrUnsupported` | an operation this query can't do, such as cursor pagination of a join, or `AfterCommit` inside a migration | — |
 | `db.ErrTransactionEnded` | a transaction context used after its callback returned | — |
 | `db.ErrNotConfigured` | no `DATABASE_URL` or driver for this app | `core.Unavailable` |
+| `db.ErrUnknownConnection` | `db.Connection(ctx, name)` named a connection not in `db.Config.Connections` | — |
 | `db.ErrClosed` | the app's pool was closed | `core.Unavailable` |
 
 Every error is a `*db.Error` with `Model`, `Clause`, `Name` and `SQLState`. Its message never contains bound values or driver text; the driver error stays reachable with `errors.As`.
