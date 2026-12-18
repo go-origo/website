@@ -23,6 +23,7 @@ Any command that is not one of `origo`'s own is built and run as the app's: `ori
 | Command | Flags | Exit status |
 | --- | --- | --- |
 | `new <dir>` | `--with=http,cli,mcp,ws,cron,db,grpc` (default `http,cli,mcp`), `--module path`, `--origo-version v`, `--replace dir`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `add <feature>...` | `--dry-run`; features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc`, `hash`, `cache` | 0, 1 on failure, 2 on usage |
 | `dev [-- app args]` | `--grace d` (default `10s`), `--watch-ext=a,b`, `--exclude=a,b`, `--poll`, `--no-check` | 0 on Ctrl-C or `SIGTERM` |
 | `check [packages]` | `--strict`, `--json`, `--tag=a,b`, `--code=a,b`, `--app`, `--deploy`, `--env-file f`, `--no-vet` | 0 clean, 1 errors (warnings with `--strict`), 2 cannot analyze |
 | `diff --against base.json [current.json]` | `--strict`, `--json` | 0 compatible, 1 breaking (unsupported with `--strict`), 2 cannot compare |
@@ -37,10 +38,11 @@ Any command that is not one of `origo`'s own is built and run as the app's: `ori
 | `make:migration <snake_name>` | `--dir` (default `database/migrations`), `--create table`, `--table table`, `--register`, `--dry-run` | 0, 1 on failure, 2 on usage |
 | `make:model <Name>` | `--dir` (default `models`), `--migration`, `--migration-dir`, `--factory`, `--factory-dir` (default `database/factories`), `--register`, `--dry-run` | 0, 1 on failure, 2 on usage |
 | `make:resource <Name>` | `--with=model,migration,factory` (default all), `--channels=http,cli,mcp,ws`, `--register`, `--dry-run` | 0, 1 on failure, 2 on usage |
+| `make:test <pkg>.<Name>` | `--channels=http,cli,mcp` (default all), `--dry-run` | 0, 1 on failure, 2 on usage |
 | `completion bash\|zsh\|fish\|powershell` | | 0, 2 on usage |
 | `version` | | 0 |
 
-`completion` prints the shell's script; each <kbd>Tab</kbd> then runs `origo __complete <words>`, origo's own and not meant to be typed. `completion` and `__complete` are `origo`'s, like `make:*`: `origo -- completion` reaches an app command of that name.
+`completion` prints the shell's script; each <kbd>Tab</kbd> then runs `origo __complete <words>`, origo's own and not meant to be typed. `add`, `completion` and `__complete` are `origo`'s, like `make:*`: `origo -- add` or `origo -- completion` reaches an app command of that name.
 
 `origo` colors its output only on a color terminal: a pipe, a file, `NO_COLOR`, `TERM=dumb` and `--json` get plain text. Error messages are never colored.
 

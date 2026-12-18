@@ -48,6 +48,29 @@ DATABASE_MAX_CONNECTIONS=20
 
 All settings are in [Configuration → Database](/docs/reference/configuration#database-dbconfig).
 
+## Named connections
+
+Configure additional databases besides the default one with `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` (or `db.Config.Connections` in `Configure`):
+
+```dotenv title=".env"
+DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
+DATABASE_CONNECTIONS=analytics,replica
+DATABASE_ANALYTICS_URL=postgres://app:secret@localhost:5432/analytics?sslmode=disable
+DATABASE_REPLICA_URL=postgres://ro:secret@replica:5432/blog?sslmode=disable
+```
+
+Select a named connection for any `db`, `model`, `Transaction`, `Ping` or `migrate` call by wrapping the context with `db.Connection`:
+
+```go
+analyticsCtx := db.Connection(ctx, "analytics")
+count, err := model.Query[PageView]().Count(analyticsCtx)
+```
+
+- Names use lower-case letters, digits and `_`, starting with a letter, up to 32 bytes.
+- Each named connection opens its own pool sharing `Drivers` and pool limits, is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
+- Naming an unconfigured connection fails with `db.ErrUnknownConnection`.
+- A transaction belongs to one connection: a call on another connection runs on that connection's own pool or transaction instead of joining it.
+
 ## Query from a command
 
 Every database call takes the command's `ctx`. It selects the app's pool and, inside [`db.Transaction`](/docs/how-to/database/transactions), the transaction.
@@ -152,6 +175,7 @@ func ShowPostByID(ctx context.Context, in ShowPost) (Post, core.Err[PostNotFound
 | `db.ErrUnknownColumn` / `db.ErrUnknownRelation` | a model query names a column or relationship the struct lacks |
 | `db.ErrInvalidIdentifier` | a table or column name is not a plain identifier |
 | `db.ErrNotConfigured` | the app has no `DATABASE_URL` |
+| `db.ErrUnknownConnection` | `db.Connection(ctx, name)` named a connection not in `db.Config.Connections` |
 
 The full list is in [Error categories](/docs/reference/error-mapping#database-errors). Error messages never contain bound values or driver text.
 

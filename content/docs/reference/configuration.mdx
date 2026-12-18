@@ -29,6 +29,7 @@ origo.Run(origo.Options[core.App]{
 | `Broker` | `nil` | Shared `core.Broker` required for WS subscriptions or a nonempty `Broadcast` list |
 | `Broadcast` | `nil` | `[]core.EventSpec` for publishing events without local WS subscriptions. Grants no client access |
 | `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
+| `Clock` | `nil` (`time.Now`) | `func() time.Time` returned by `core.Now(ctx)` in invocations and used by `schedule:list` (domain time only, never server timeouts). Frozen in tests with [`origotest.FreezeTime`](/docs/how-to/testing) |
 
 `origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
 
@@ -118,6 +119,8 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `AllowedOrigins` | `nil` | Extra browser origins accepted besides same-origin and loopback-to-loopback. The request host must also be allowed. Requests without `Origin` skip this check. |
 | `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
 | `SessionTTL` | `30m` | Sliding expiration for Streamable HTTP sessions |
+| `MaxSessions` | `65536` | Caps live Streamable HTTP sessions; when full, `initialize` fails with `503` and `Retry-After` without evicting live sessions |
+| `MaxSessionsPerClient` | `1024` | Caps live sessions per client IP (or IPv6 `/64`); past it, `initialize` fails with `429`. Behind a proxy, restore the real IP with `middleware.RealIP` |
 | `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
 | `MaxStreamItems` | `1000` | Most items a stream command collects into its tool result `{"items":[...]}`. A stream that sends more fails the call instead of returning a truncated list. A negative value makes `Build()` fail |
 
@@ -175,7 +178,8 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `URL` | `""` (env `DATABASE_URL`) | Connection URL; its scheme selects the driver. Empty keeps the module dormant (`db.ErrNotConfigured`) |
+| `URL` | `""` (env `DATABASE_URL`) | Connection URL; its scheme selects the driver. Empty keeps the default connection dormant (`db.ErrNotConfigured`) |
+| `Connections` | `nil` | Named databases besides the default one (`map[string]string`, name to URL) selected with `db.Connection(ctx, name)`. Shares `Drivers` and pool limits, one pool per connection. Env: `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` |
 | `Drivers` | `nil` | Drivers the URL may use, such as `postgres.Driver` |
 | `MaxConnections` | `10` | Maximum open connections |
 | `MaxIdleConnections` | `2` | Maximum idle connections (`0` to `MaxConnections`) |
@@ -184,7 +188,7 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 | `Models` | `nil` | `model.Of[T]()` registrations, checked at startup without connecting |
 | `AfterCommitError` | `slog` | Receives errors of `db.AfterCommit` callbacks and event deliveries after commit |
 | `MaxPageSize` | `1000` | Largest page size for pagination (can only lower `db.MaxPageSize`) |
-| `Now` | `time.Now` | Clock for model timestamps; set a fixed one in tests |
+| `Now` | `core.Now` (`time.Now`) | Clock for model timestamps; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
 
 ## Hash (`hash.Config`)
 
@@ -205,11 +209,12 @@ The [`cache` module](/docs/how-to/cache), read with `origo.Section[cache.Config]
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Driver` | `cache.Memory` | Where values are stored. `cache.Memory` (in the process) or the name of one of `Drivers` |
-| `Drivers` | `nil` | The drivers `Driver` may name besides `cache.Memory`, such as `redis.Driver` |
-| `URL` | `""` | The address the driver connects to, such as `redis://localhost:6379/1`. `cache.Memory` ignores it |
+| `Drivers` | `nil` | The drivers `Driver` may name besides `cache.Memory`, such as `redis.Driver` or `database.Driver` |
+| `URL` | `""` | Address or target for the driver (`redis://localhost:6379/1`, or table name such as `cache` or `app.cache` for `database`). `cache.Memory` ignores it |
 | `Prefix` | `""` | Starts every key, to keep apps that share a store apart |
+| `MaxEntries` | `100000` (`cache.DefaultMaxEntries`) | Caps entries in the `memory` driver (`CACHE_MAX_ENTRIES`). Drops `Put`/`Remember` values expiring first; never drops locks, limits, counters or `Add` values, returning `cache.ErrFull` once full. Other drivers ignore it |
 | `Store` | `nil` | Your own `cache.Store`, used instead of `Driver`. Whoever sets it closes it |
-| `Now` | `time.Now` | Clock of limits and of the memory driver's expiry; set a fixed one in tests |
+| `Now` | `core.Now` (`time.Now`) | Clock of limits and of the memory driver's expiry; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
 
 ## Environment variables & `.env`
 
@@ -267,6 +272,8 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `MCP_ALLOWED_HOSTS` | `mcp.Config.AllowedHosts` | comma-separated hosts |
 | `MCP_ALLOWED_ORIGINS` | `mcp.Config.AllowedOrigins` | comma-separated origins |
 | `MCP_SESSION_TTL` | `mcp.Config.SessionTTL` | positive Go duration (`"30m"`) |
+| `MCP_MAX_SESSIONS` | `mcp.Config.MaxSessions` | positive integer |
+| `MCP_MAX_SESSIONS_PER_CLIENT` | `mcp.Config.MaxSessionsPerClient` | positive integer |
 | `MCP_REQUIRE_INITIALIZE` | `mcp.Config.RequireInitialize` | boolean |
 | `WS_PATH` | `ws.Config.Path` | path or `"-"` |
 | `WS_ALLOWED_HOSTS` | `ws.Config.AllowedHosts` | comma-separated hosts |
@@ -278,6 +285,8 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `CRON_LOCATION` | `cron.Config.Location` | IANA timezone (`"UTC"`, `"Europe/Rome"`) |
 | `CRON_OVERLAP` | `cron.Config.Overlap` | boolean |
 | `DATABASE_URL` | `db.Config.URL` | connection URL (`postgres://user:pass@host:5432/name`) |
+| `DATABASE_CONNECTIONS` | `db.Config.Connections` | comma-separated named connections (`analytics,replica`) |
+| `DATABASE_<NAME>_URL` | `db.Config.Connections[name]` | connection URL for each name in `DATABASE_CONNECTIONS` |
 | `DATABASE_MAX_CONNECTIONS` | `db.Config.MaxConnections` | positive integer |
 | `DATABASE_MAX_IDLE_CONNECTIONS` | `db.Config.MaxIdleConnections` | integer |
 | `DATABASE_MAX_LIFETIME` | `db.Config.MaxLifetime` | Go duration (`"30m"`) |
@@ -289,9 +298,10 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `HASH_BCRYPT_COST` | `hash.Config.Bcrypt.Cost` | integer |
 | `HASH_KEY` | `hash.Config.Key` | base64 32-byte key (`openssl rand -base64 32`) |
 | `HASH_PREVIOUS_KEYS` | `hash.Config.PreviousKeys` | comma-separated keys |
-| `CACHE_DRIVER` | `cache.Config.Driver` | `memory`, or the name of a driver such as `redis` |
-| `CACHE_URL` | `cache.Config.URL` | URL |
+| `CACHE_DRIVER` | `cache.Config.Driver` | `memory`, or the name of a driver such as `redis` or `database` |
+| `CACHE_URL` | `cache.Config.URL` | driver URL (`redis://...`) or table name (`cache`, `app.cache`) |
 | `CACHE_PREFIX` | `cache.Config.Prefix` | string |
+| `CACHE_MAX_ENTRIES` | `cache.Config.MaxEntries` | positive integer, or `0` for the default (`100000`) |
 
 ### Check the environment
 

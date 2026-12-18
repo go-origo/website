@@ -12,7 +12,7 @@ go get github.com/go-origo/origo/cache
 Importing the package is all the setup: it registers itself as a [module](/docs/how-to/modules) of every app.
 
 <Callout type="warn" title="One process">
-  The default driver, `memory`, keeps everything in the process. Several instances of an app do not share values, locks or limits, and a restart loses them. It has no size cap, so give values a ttl. To share them, [use Redis](#share-the-cache-with-redis).
+  The default driver, `memory`, keeps everything in the process (capped at `CACHE_MAX_ENTRIES`, default `100000`). Several instances of an app do not share values, locks or limits, and a restart loses them. To share them, [use Redis](#share-the-cache-with-redis) or [PostgreSQL](#share-the-cache-with-postgresql).
 </Callout>
 
 ## Cache a result
@@ -86,7 +86,7 @@ Retry-After: 1
 - Throttles with the same name share their counts, so one limit can cover several commands.
 - Calls with the same key share a count, including those whose key is `""`.
 - A missing limit, or one that is not positive, fails at startup.
-- The `memory` driver keeps a few hundred bytes for each key until its limit has refilled, with no cap. If clients can choose the key before they sign in, such as an email or a token, they can fill memory with new ones: put [a limit by client address](#limit-by-client-address) before that one, or [use Redis](#share-the-cache-with-redis) with a `maxmemory`.
+- The `memory` driver holds at most `CACHE_MAX_ENTRIES` entries (`100000` by default). When full, new keys drop `Put`/`Remember` values expiring first; locks, limits, counters and `Add` values are never dropped, so once they fill the store new keys fail with `cache.ErrFull` until one expires. If clients can choose the key before they sign in, such as an email or a token, put [a limit by client address](#limit-by-client-address) before that one, or [use Redis](#share-the-cache-with-redis) or [PostgreSQL](#share-the-cache-with-postgresql).
 
 ### How calls are counted
 
@@ -248,11 +248,48 @@ client := goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: addrs, MaxRetr
 origo.Section[cache.Config](cfg).Store = redis.NewStore(client)
 ```
 
+## Share the cache with PostgreSQL
+
+If the app already uses [`origo/database`](/docs/how-to/database/setup), the database driver shares values, locks and limits through a PostgreSQL table without running a Redis server:
+
+```bash
+go get github.com/go-origo/origo/cache/database
+```
+
+Register `database.Driver` in `Configure` and create the table in a [migration](/docs/how-to/database/migrations):
+
+```go
+import (
+	"github.com/go-origo/origo/cache"
+	cachedb "github.com/go-origo/origo/cache/database"
+	"github.com/go-origo/origo/database/schema"
+)
+
+// In Configure:
+origo.Section[cache.Config](cfg).Drivers = []cache.Driver{cachedb.Driver}
+
+// In a migration:
+func CreateCacheTable(ctx context.Context) error {
+	return schema.Create(ctx, "cache", cachedb.Table)
+}
+```
+
+```dotenv title=".env"
+CACHE_DRIVER=database
+CACHE_URL=cache
+CACHE_PREFIX=blog:
+```
+
+- `CACHE_URL` names the table (`cache` or `app.cache`), validated as SQL identifiers and quoted.
+- Every statement runs through `db.Outside(ctx)`: rolling back a command's `db.Transaction` undoes neither a lock, nor a limit's count, nor a cached value. Each call uses a free connection from the pool besides the transaction's.
+- Expiry follows PostgreSQL's `clock_timestamp()`, shared by every instance. Expired rows read as missing; call `cachedb.Prune(ctx, "cache")` periodically (for example from a [cron job](/docs/how-to/cron)) to delete them.
+
 ## Configure
 
 ```dotenv title=".env"
 CACHE_DRIVER=memory
 CACHE_PREFIX=blog:
+CACHE_MAX_ENTRIES=100000
 ```
 
 Or in code, in `Configure`, where you can also plug in your own store:
@@ -263,30 +300,24 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 },
 ```
 
-Each method of `cache.Store` must be atomic, also between processes: locks and limits rely on it. `cachetest.Run`, in `origo/cache/cachetest`, checks your store in a test. If the store fails, the call fails, throttled commands included.
+Each method of `cache.Store` must be atomic, also between processes: locks and limits rely on it. `cachetest.Run`, in `origo/cache/cachetest`, checks your store in a test. If the store fails, the call fails, throttled commands included. `env:check` and `deploy:check` validate `CACHE_DRIVER`, `CACHE_URL` and `CACHE_MAX_ENTRIES` without opening the driver.
 
 All fields are in [Configuration → Cache](/docs/reference/configuration#cache-cacheconfig).
 
 ## Test expiry without waiting
 
-With the `memory` driver each app has its own store, so every test starts empty. Set the clock to move time (Redis uses its own clock):
+With the `memory` driver each app has its own store, so every test starts empty. When `cache.Config.Now` is nil, it uses the app's clock (`core.Now`), so [`origotest.FreezeTime`](/docs/how-to/testing) moves expiry and rate limits without extra configuration (Redis and PostgreSQL use their own server clocks):
 
 ```go
-now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
-opts := bootstrap.Options()
-configure := opts.Configure
-opts.Configure = func(cfg *origo.Config, env *origo.Env) {
-	if configure != nil {
-		configure(cfg, env)
-	}
-	origo.Section[cache.Config](cfg).Now = func() time.Time { return now }
-}
-c := origotest.New(t, opts)
+clock := origotest.FreezeTime(time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC))
+c := origotest.New(t, bootstrap.Options(), origotest.WithClock(clock))
 
 c.HTTP("GET /stats").OK()
-now = now.Add(5 * time.Minute) // the value has expired
+clock.Travel(5 * time.Minute) // the value has expired
 c.HTTP("GET /stats").OK()
 ```
+
+To override only the cache clock independently of the app's clock, set `origo.Section[cache.Config](cfg).Now` in `Configure`.
 
 ## Reference
 

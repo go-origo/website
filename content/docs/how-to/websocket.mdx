@@ -190,7 +190,37 @@ If `$unsubscribe` removes the subscription while the broker is setting it up, th
 ### Brokers, `Fanout`, and slow consumers
 
 - `core.NewMemoryBroker()` delivers events within one process. Each `Publish` calls subscribers synchronously in registration order. Concurrent publishes can overlap, and a callback can unsubscribe itself.
-- Separate processes need a shared broker. [Issue #44](https://github.com/go-origo/origo/issues/44) tracks official remote adapters. Reuse one `core.Fanout(remote)` instance across local subscribers. Each instance shares one remote subscription per exact topic and releases it when the last local subscriber leaves.
+- **Redis Pub/Sub (`github.com/go-origo/origo/broker/redis`)** shares events across app instances on Redis or Valkey:
+
+  ```go
+  import redisbroker "github.com/go-origo/origo/broker/redis"
+
+  b, err := redisbroker.Open(os.Getenv("BROKER_URL"), "todos:prod:")
+  if err != nil {
+  	return err
+  }
+  defer b.Close()
+  cfg.Broker = b
+  ```
+
+  A non-empty prefix without whitespace is required so apps sharing a server stay isolated (`prefix + topic`). Each broker uses one Pub/Sub connection and one Redis subscription per topic shared by local subscribers, reconnects with jittered backoff and resubscribes automatically, and delivers at most once. For a cluster or Sentinel client, pass it to `redisbroker.New(client, prefix)` with `MaxRetries: -1` and close the client after `b.Close()`.
+
+- **PostgreSQL `LISTEN`/`NOTIFY` (`github.com/go-origo/origo/broker/postgres`)** shares events across instances using PostgreSQL with no extra broker service:
+
+  ```go
+  import pgbroker "github.com/go-origo/origo/broker/postgres"
+
+  b, err := pgbroker.Open(os.Getenv("DATABASE_URL"), "todos_prod_events")
+  if err != nil {
+  	return err
+  }
+  defer b.Close()
+  cfg.Broker = b
+  ```
+
+  Every topic travels on one PostgreSQL channel (required, at most 63 bytes) so topics have no 63-byte limit and there is no `LISTEN`/`UNLISTEN` churn; each instance filters locally by exact topic. Payloads are limited to PostgreSQL's 7999 bytes of UTF-8 text without NUL bytes (`ErrPayloadTooLarge` / `ErrInvalidPayload` before sending) — send an ID for larger records. The dedicated `LISTEN` connection must reach PostgreSQL directly or through a session-mode pooler (not PgBouncer transaction mode). Inside a [`db.Transaction`](/docs/how-to/database/transactions), `Dispatch` publishes after the commit on the broker's own pool. Delivery is at most once with jittered reconnect.
+
+- For a custom remote broker, reuse one `core.Fanout(remote)` instance across local subscribers. Each instance shares one remote subscription per exact topic and releases it when the last local subscriber leaves.
 - When calling `Broker.Subscribe` directly, always call the returned unsubscribe function after successful setup, even if the context is later canceled. Repeated and concurrent calls are safe. Callbacks can overlap, start before setup returns, or finish after unsubscribe returns. Copy the read-only payload if you need to keep it.
 - A successful `Publish` means the broker accepted the event, even if nobody was subscribed. Ordering, retries and durability depend on the broker.
 - Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and outbound pushes to `MaxPending` (default `64`). When the outbound queue fills up, the server cancels the connection and closes it with code `1013` (`slow consumer`). All active broker subscriptions are unsubscribed on disconnect or server drain.

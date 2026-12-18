@@ -90,10 +90,22 @@ See [Hash passwords & encrypt values](/docs/how-to/hash).
 go get github.com/go-origo/origo/cache
 ```
 
-To share the cache between instances, add the Redis driver:
+To share the cache between instances, add either the Redis driver or the PostgreSQL database driver:
 
 ```bash
-go get github.com/go-origo/origo/cache/redis
+go get github.com/go-origo/origo/cache/redis     # Redis / Valkey (go-redis)
+go get github.com/go-origo/origo/cache/database  # PostgreSQL table on origo/database
 ```
 
 See [Cache values & limit calls](/docs/how-to/cache).
+
+### Distributed event brokers
+
+Installed separately so `go-redis` and `pgx` stay out of single-process apps:
+
+```bash
+go get github.com/go-origo/origo/broker/redis     # Redis Pub/Sub core.Broker
+go get github.com/go-origo/origo/broker/postgres  # PostgreSQL LISTEN/NOTIFY core.Broker
+```
+
+See [Serve WebSocket calls → Brokers](/docs/how-to/websocket#brokers-fanout-and-slow-consumers).

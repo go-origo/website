@@ -204,7 +204,28 @@ states, err := migrate.Status(ctx, opts)
 seeded, err := migrate.Seed(ctx, opts, "roles")
 ```
 
-`ctx` must come from the app (a command or `dbtest`).
+`ctx` must come from the app (a command or `dbtest`). Wrap `ctx` with `db.Connection(ctx, "analytics")` to migrate or seed a [named connection](/docs/how-to/database/setup#named-connections).
+
+## Report migration failures
+
+Set `Options.OnFailure` to forward failed `migrate`, `migrate:fresh` or `db:seed` runs to an error tracker or metrics:
+
+```go
+migrate.Options{
+	Migrations: migrations.All,
+	OnFailure: func(ctx context.Context, f migrate.Failure) {
+		slog.ErrorContext(ctx, "migration failed",
+			"op", f.Op,           // "migrate", "migrate:fresh" or "db:seed"
+			"name", f.Name,       // failing migration or seeder, or "" before any ran
+			"target", f.Target,   // scheme://host/path, without credentials
+			"applied", len(f.Applied),
+			"error", f.Err,
+		)
+	},
+}
+```
+
+`OnFailure` runs with `context.WithoutCancel(ctx)` before the error is returned, so reporting still completes when the failure was a timeout or cancellation.
 
 ## Rules
 

@@ -78,6 +78,24 @@ create routes/routes.go
 
 The target directory must not exist or must be empty: `origo new` never overwrites a file. A development build of `origo` has no version of its own, so it needs `--origo-version` or `--replace`.
 
+## Add channels and modules to an app
+
+`origo add` adds channels or modules to an existing app laid out by `origo new`:
+
+```bash
+origo add ws cron db
+origo add --dry-run grpc hash cache
+```
+
+Features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc`, `hash`, `cache`.
+
+- Adding a channel (`http`, `cli`, `mcp`, `ws`, `cron`, `grpc`) inserts its field and import into `origo.Config` in `config/origo.go` (`ws` also adds `http`, `db` also adds `cli`).
+- `db` creates `database/migrations`.
+- Features the app already has are skipped, so running `origo add` twice changes nothing.
+- Any remaining step (`go get` at the framework version, `db` bootstrap wiring, `hash`/`cache` imports) is printed clearly. `origo add` never overwrites a file.
+
+`add` is one of `origo`'s own commands: run `origo -- add` to reach an app command of that name.
+
 ## Reload on every change
 
 `origo dev` builds the app, runs it, and rebuilds and restarts it whenever a file of its module changes:
@@ -200,6 +218,15 @@ origo make:module payments
 ```
 
 It writes a package that registers an [origo module](/docs/how-to/modules), with its `Config`, its environment variables, `Start`, `Stop`, `Deploy` and `From`, and a test that starts it. The last element of the directory names the module and its variables (`PAYMENTS_*`). The directory must hold no package yet.
+
+### A parity test for an existing command
+
+```bash
+origo make:test todos.Complete
+origo make:test --channels=http,cli todos.Complete
+```
+
+`make:test` reads an existing command or stream command's signature with `go/parser` and writes `<dir>/<func>_test.go` using `origotest.Parity` (or `origotest.StreamParity` for stream commands), binding it to the channels in `--channels` (some of `http`, `cli`, `mcp`; default all three) besides `Call`. It refuses to overwrite an existing test file or reuse a `Test<Name>` already declared in the package.
 
 ### Database code
 
