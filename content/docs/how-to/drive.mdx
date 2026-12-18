@@ -1,6 +1,6 @@
 ---
 title: Store files
-description: Store, read and serve files on in-memory, local or external disks, with signed download and upload URLs and drivetest fakes.
+description: Store, read and serve files on in-memory, local, S3-compatible or external disks, with signed download and upload URLs and drivetest fakes.
 ---
 
 ## Install
@@ -11,7 +11,7 @@ go get github.com/go-origo/origo/drive
 
 In an app made by `origo new`, [`origo add drive`](/docs/how-to/origo-command#add-channels-and-modules-to-an-app) does not edit code for it: it prints the `go get` (at the version of origo your `go.mod` requires) and how to call it.
 
-A separate module with no dependencies beyond the standard library and `origo`. Cloud SDKs stay in [external drivers](#add-an-external-driver). Importing the package registers the `"drive"` [module](/docs/how-to/modules) in every app.
+A separate module with no dependencies beyond the standard library and `origo`. Cloud SDKs stay in separate modules, such as [`drive/s3`](#s3-compatible-object-storage-drives3) or your own [external driver](#add-an-external-driver). Importing the package registers the `"drive"` [module](/docs/how-to/modules) in every app.
 
 <Callout type="warn" title="Memory by default">
   `DRIVE_DRIVER` defaults to `memory`, so apps and tests work without any setup, but files are lost on restart and not shared between instances. `deploy:check` warns about it. Use `local` or an external driver to keep files.
@@ -132,7 +132,8 @@ A raw handler checks nothing by itself: put it behind your [auth middleware](/do
 | --- | --- | --- |
 | `memory` (default) | in the process | tests and local development |
 | `local` | under one directory (`DRIVE_ROOT`) | one instance, or a shared volume |
-| [external](#add-an-external-driver) | where the driver puts them | object storage such as S3 or GCS |
+| [`s3`](#s3-compatible-object-storage-drives3) (`origo/drive/s3`) | in an S3-compatible bucket | AWS S3, Cloudflare R2, MinIO |
+| [external](#add-an-external-driver) | where the driver puts them | other storage, such as GCS |
 
 ### Local disk
 
@@ -146,6 +147,105 @@ DRIVE_ROOT=storage/app
 - **Visibility is the file mode.** Private files are `0600` in `0700` directories, public ones `0644` in `0755` directories. `Put` and `SetVisibility` apply the mode explicitly regardless of the process umask; a file is `Public` when others can read it.
 - **No metadata files.** `WithContentType` is not stored on disk. `Open` and `Stat` sniff the first 512 bytes for `FileInfo.ContentType`; `List` estimates it from the extension without opening every file.
 - **Lazy.** The directory is created on the first read or write, so starting the app or running `route:list` touches nothing. Deleting files leaves their directories.
+
+### S3-compatible object storage (`drive/s3`)
+
+The S3 driver stores files in AWS S3, Cloudflare R2, MinIO and other S3-compatible services, using the AWS SDK for Go v2. It is a separate module, so the SDK stays out of apps that only use `memory` or `local`:
+
+```bash
+go get github.com/go-origo/origo/drive/s3
+```
+
+Register it in `Configure`. Commands do not change:
+
+```go title="bootstrap/app.go"
+import "github.com/go-origo/origo/drive/s3"
+
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
+},
+```
+
+Then select it with `DRIVE_DRIVER` and `DRIVE_URL`, in the form `s3://[key:secret@]bucket[/prefix]`. A named disk uses `DRIVE_<NAME>_DRIVER` and `DRIVE_<NAME>_URL`.
+
+For AWS S3, leave the credentials out to use the default AWS chain (environment, shared config files or an IAM role):
+
+```dotenv title=".env"
+DRIVE_DRIVER=s3
+DRIVE_URL=s3://my-bucket?region=eu-central-1
+# or keep every object under a key prefix:
+# DRIVE_URL=s3://my-bucket/uploads?region=eu-central-1
+```
+
+For Cloudflare R2:
+
+```dotenv title=".env"
+DRIVE_DRIVER=s3
+DRIVE_URL=s3://access:secret@my-bucket?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto
+```
+
+For MinIO:
+
+```dotenv title=".env"
+DRIVE_DRIVER=s3
+DRIVE_URL=s3://minioadmin:minioadmin@my-bucket?endpoint=http://127.0.0.1:9000&region=us-east-1&path_style=true
+```
+
+| Query parameter | Sets |
+| --- | --- |
+| `region` | Bucket region. Without it, the AWS config provides it (such as `AWS_REGION`). One of the two is required |
+| `endpoint` | `http` or `https` address of a service other than AWS S3 |
+| `path_style` | `true` to address the bucket in the path instead of the host name, as MinIO needs |
+| `acl` | `true` to use [object ACLs](#object-acls) (default `false`) |
+| `session_token` | Token of temporary credentials; only with a key and secret in the URL |
+
+Percent-encode reserved characters in the key, secret and token: `/` is `%2F`, `#` is `%23`, and `+` in `session_token` is `%2B`. An unknown, duplicate or malformed query parameter, or an invalid value, fails startup. These errors never quote the credentials or the query values. Starting the app sends no request to the bucket.
+
+#### Object ACLs
+
+ACLs are off by default, which matches AWS S3 buckets with Object Ownership set to Bucket owner enforced, and Cloudflare R2. Every file then reads as `private`, and `SetVisibility` fails with `drive.ErrUnsupported`.
+
+With `acl=true`, writes send the `public-read` or `private` canned ACL, `Stat` and `Open` read the visibility back with one more request, and `SetVisibility` works. `List` still reports every file as `private`. With or without ACLs, `List` returns no `ContentType`.
+
+For [public URLs](#public-urls), set `DRIVE_VISIBILITY=public` and point `DRIVE_BASE_URL` at the bucket or CDN, including the key prefix if you use one. Those settings only build the URL: without `acl=true`, make the objects readable with a bucket policy or your CDN.
+
+#### Large uploads
+
+A file of up to 5 MiB is sent with one `PutObject`. A larger one switches to a multipart upload that keeps only a part or two in memory, and is aborted when the upload fails or passes the size limit. That limit is `DRIVE_MAX_FILE_BYTES`, 50 MiB by default: raise it to store larger files.
+
+#### Presigned URLs
+
+The S3 store is a `drive.Signer`: [`TemporaryURL`](#signed-download-urls) and [`TemporaryUploadURL`](#signed-upload-urls) return SigV4 presigned URLs that point at the bucket. They need no `DRIVE_SIGNING_KEY` and no `ServeHandler`. The ttl must be between 1 second and 7 days (fractions are truncated to whole seconds), and a URL signed with temporary credentials stops working when they expire.
+
+For an upload, send every header in `upload.Headers` with the `PUT`. A browser on another origin also needs a CORS rule on the bucket.
+
+<Callout type="warn" title="Size and content sniffing are not enforced on presigned S3 uploads">
+  `drive.WithMaxBytes` and `DRIVE_MAX_FILE_BYTES` are not enforced by S3 on a presigned `PUT`. `drive.WithAllowedTypes` requires `drive.WithContentType` to be set to an allowed type (otherwise signing fails with `drive.ErrDisallowedType`), and S3 checks only the request's `Content-Type` header—not the uploaded bytes. Check the object after the upload, or receive the file in your app with [`PutUpload`](#accept-uploads).
+</Callout>
+
+#### Use your own client
+
+For AssumeRole, a custom HTTP transport or a different part size, build an `*s3.Client` with the AWS SDK and pass it to `s3.NewStore`. Set the store as `drive.Config.Store`: it becomes the default disk, whatever `DRIVE_DRIVER` says:
+
+```go title="bootstrap/app.go"
+import "github.com/go-origo/origo/drive/s3"
+
+// client is an *s3.Client of github.com/aws/aws-sdk-go-v2/service/s3.
+store, err := s3.NewStore(client, s3.Options{
+	Bucket:   "my-bucket",
+	Prefix:   "uploads", // optional
+	UseACL:   false,     // the same as acl in DRIVE_URL
+	PartSize: 16 << 20,  // 0 is 5 MiB, the smallest S3 accepts
+})
+if err != nil {
+	panic(err)
+}
+
+// In Configure:
+origo.Section[drive.Config](cfg).Store = store
+```
+
+`s3.Options.PresignClient` replaces the presigner of the URLs above, which is otherwise built from `client`.
 
 ## Configure it
 
@@ -245,7 +345,7 @@ Without it `TemporaryURL` and `TemporaryUploadURL` fail with `drive.ErrNoSigning
 
 To rotate the key without breaking links already sent, set the new one in `DRIVE_SIGNING_KEY` and move the old one to `DRIVE_PREVIOUS_SIGNING_KEYS`. New URLs use the new key; drop the old one after your longest ttl.
 
-A driver that implements `drive.Signer` returns its own presigned URLs instead, and needs neither the key nor `ServeHandler`.
+A driver that implements `drive.Signer`, such as [`s3`](#presigned-urls), returns its own presigned URLs instead, and needs neither the key nor `ServeHandler`.
 
 ### Signed upload URLs
 

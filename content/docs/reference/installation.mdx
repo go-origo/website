@@ -117,6 +117,12 @@ Zero external dependencies (in-memory and local disks, signed URLs, and `drivete
 go get github.com/go-origo/origo/drive
 ```
 
+To keep files in AWS S3, Cloudflare R2, MinIO or another S3-compatible service, add the S3 driver (AWS SDK for Go v2):
+
+```bash
+go get github.com/go-origo/origo/drive/s3
+```
+
 See [Store files](/docs/how-to/drive).
 
 ### Distributed event brokers
