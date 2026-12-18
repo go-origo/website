@@ -1,6 +1,6 @@
 ---
 title: Installation & packages
-description: Install the origo command, then the framework packages and the optional gRPC, database, hash and cache modules.
+description: Install the origo command, then the framework packages and the optional gRPC, database, hash, cache, mail and drive modules.
 ---
 
 ## Requirements
@@ -108,6 +108,16 @@ go get github.com/go-origo/origo/mail
 ```
 
 See [Send emails](/docs/how-to/mail).
+
+### File storage
+
+Zero external dependencies (in-memory and local disks, signed URLs, and `drivetest` fakes):
+
+```bash
+go get github.com/go-origo/origo/drive
+```
+
+See [Store files](/docs/how-to/drive).
 
 ### Distributed event brokers
 

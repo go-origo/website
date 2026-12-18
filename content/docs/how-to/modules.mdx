@@ -3,7 +3,7 @@ title: Write a module
 description: Package a service such as a mail client as an origo module, configured from env vars and Configure, started with the app and read from any command's ctx.
 ---
 
-A module is a package that every app configures and starts on its own. `hash` and `database` are modules: importing them is all the setup. Write your own for a shared client (mail, storage, payments) that commands reach through `ctx`.
+A module is a package that every app configures and starts on its own. `hash`, `cache`, `mail`, [`drive`](/docs/how-to/drive) and `database` are modules: importing them is all the setup. Write your own for a shared client (search, SMS, payments) that commands reach through `ctx`.
 
 ## Register the module
 

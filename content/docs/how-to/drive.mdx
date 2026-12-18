@@ -1,0 +1,446 @@
+---
+title: Store files
+description: Store, read and serve files on in-memory, local or external disks, with signed download and upload URLs and drivetest fakes.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/drive
+```
+
+In an app made by `origo new`, [`origo add drive`](/docs/how-to/origo-command#add-channels-and-modules-to-an-app) does not edit code for it: it prints the `go get` (at the version of origo your `go.mod` requires) and how to call it.
+
+A separate module with no dependencies beyond the standard library and `origo`. Cloud SDKs stay in [external drivers](#add-an-external-driver). Importing the package registers the `"drive"` [module](/docs/how-to/modules) in every app.
+
+<Callout type="warn" title="Memory by default">
+  `DRIVE_DRIVER` defaults to `memory`, so apps and tests work without any setup, but files are lost on restart and not shared between instances. `deploy:check` warns about it. Use `local` or an external driver to keep files.
+</Callout>
+
+## Store and read a file
+
+Call the package from a command, with its invocation `ctx`:
+
+```go
+import "github.com/go-origo/origo/drive"
+
+err := drive.Put(ctx, "reports/2026.csv", data)
+
+raw, err := drive.Get(ctx, "reports/2026.csv")
+```
+
+For large files, stream instead of holding the bytes in memory:
+
+```go
+err := drive.PutStream(ctx, "backups/dump.sql", r)
+
+rc, info, err := drive.Open(ctx, "backups/dump.sql")
+if err != nil {
+	return err
+}
+defer rc.Close()
+```
+
+`Stat` returns a `drive.FileInfo` (`Path`, `Size`, `ContentType`, `ModTime`, `Visibility`) without reading the file, and `Exists` and `Missing` report whether it is there:
+
+```go
+info, err := drive.Stat(ctx, "reports/2026.csv")
+ok, err := drive.Exists(ctx, "reports/2026.csv")
+gone, err := drive.Missing(ctx, "reports/2025.csv")
+```
+
+Every function takes the `ctx` of a command (or of `Call`). With `context.Background()` it fails.
+
+### Paths
+
+A path is relative and uses `/`, such as `avatars/ada.png`. Empty paths, a leading or trailing `/`, backslashes, control characters, `.`, `..` and empty segments, and paths over 1024 bytes fail with `drive.ErrInvalidPath`, on every driver.
+
+## List, copy, move and delete
+
+```go
+files, err := drive.List(ctx, "reports")                    // files directly in reports/
+all, err := drive.List(ctx, "reports", drive.Recursive())   // and in its subdirectories
+everything, err := drive.List(ctx, "", drive.Recursive())   // "" is the disk root
+
+err = drive.Copy(ctx, "reports/2026.csv", "archive/2026.csv")
+err = drive.Move(ctx, "tmp/upload", "docs/contract.pdf")
+err = drive.Delete(ctx, "tmp/a", "tmp/b")
+err = drive.DeleteDirectory(ctx, "tmp")
+```
+
+- `List` returns files only, not directories, sorted by path on the built-in drivers.
+- `Copy` overwrites the target and keeps the content type and visibility. `Move` is a copy and then a delete, so it is not atomic. Both work within one disk.
+- `Delete` ignores paths that don't exist. It checks every path before deleting the first one, but deleting several is not atomic.
+- `DeleteDirectory` deletes every file under the prefix.
+
+<Callout type="warn" title="An empty prefix is the whole disk">
+  `drive.DeleteDirectory(ctx, "")` deletes every file on the disk. Check a prefix built from input before passing it.
+</Callout>
+
+## Accept uploads
+
+`PutFile` and `PutUpload` choose a random file name, so two uploads never overwrite each other. They keep the extension of the original name when it is made of at most 15 letters and digits, and return the stored path:
+
+```go
+path, err := drive.PutFile(ctx, "avatars", "photo.png", r) // avatars/<random>.png
+```
+
+Commands don't take multipart form data, so receive a browser upload in a raw [`Handler`](/docs/how-to/http-openapi#mount-a-raw-httphandler) and pass its `*multipart.FileHeader` to `PutUpload`. The request context is the command's `ctx`:
+
+```go
+app.HTTP("POST /avatar").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
+	_, header, err := r.FormFile("avatar")
+	if err != nil {
+		http.Error(w, "invalid upload", http.StatusBadRequest)
+		return
+	}
+	path, err := drive.PutUpload(r.Context(), "avatars", header,
+		drive.WithAllowedTypes("image/png", "image/jpeg"),
+		drive.WithMaxBytes(5<<20),
+	)
+	if err != nil {
+		http.Error(w, "upload rejected", http.StatusBadRequest)
+		return
+	}
+	_, _ = io.WriteString(w, path)
+}))
+```
+
+A raw handler checks nothing by itself: put it behind your [auth middleware](/docs/how-to/middleware-and-di) like any other route.
+
+### Options of a write
+
+`Put`, `PutStream`, `PutFile`, `PutUpload` and `TemporaryUploadURL` take `PutOption`s:
+
+| Option | Does |
+| --- | --- |
+| `drive.WithContentType("text/csv")` | Sets the MIME type instead of detecting it |
+| `drive.WithVisibility(drive.Public)` | Overrides the disk's default visibility |
+| `drive.WithMaxBytes(n)` | Lowers the size limit for this write. It can't raise it above `DRIVE_MAX_FILE_BYTES` (50 MiB by default) |
+| `drive.WithAllowedTypes("image/png", "image/*")` | Rejects other content with `drive.ErrDisallowedType` |
+
+`WithAllowedTypes` checks the type sniffed from the first 512 bytes, not the one the client declares. Extension refinement applies only when sniffing yields plain text (for formats such as CSV, JSON, XML, CSS or SVG); unrecognized binary bytes stay `application/octet-stream` and cannot pass as `image/png` by filename alone.
+
+<Callout type="warn" title="An allow-list is not a full format check">
+  Sniffing checks only the leading 512 bytes: decode untrusted images yourself if they must be valid end to end. List exact types rather than `image/*`, which also allows SVG, and never allow SVG or HTML from users when you serve files from your app's origin: they can run scripts there.
+</Callout>
+
+## Choose a driver
+
+| Driver | Files live | Use it for |
+| --- | --- | --- |
+| `memory` (default) | in the process | tests and local development |
+| `local` | under one directory (`DRIVE_ROOT`) | one instance, or a shared volume |
+| [external](#add-an-external-driver) | where the driver puts them | object storage such as S3 or GCS |
+
+### Local disk
+
+```dotenv title=".env"
+DRIVE_DRIVER=local
+DRIVE_ROOT=storage/app
+```
+
+- **Sandboxed.** All access goes through Go's [`os.Root`](https://pkg.go.dev/os#Root), so neither a path nor a symlink can reach outside `Root`.
+- **Atomic writes.** A file is written to a temporary sibling and then renamed, so readers see the old content or the new one, never half of it. A failed or oversized write leaves the old file.
+- **Visibility is the file mode.** Private files are `0600` in `0700` directories, public ones `0644` in `0755` directories. `Put` and `SetVisibility` apply the mode explicitly regardless of the process umask; a file is `Public` when others can read it.
+- **No metadata files.** `WithContentType` is not stored on disk. `Open` and `Stat` sniff the first 512 bytes for `FileInfo.ContentType`; `List` estimates it from the extension without opening every file.
+- **Lazy.** The directory is created on the first read or write, so starting the app or running `route:list` touches nothing. Deleting files leaves their directories.
+
+## Configure it
+
+Set the default disk with environment variables:
+
+| Variable | Sets |
+| --- | --- |
+| `DRIVE_DRIVER` | `memory` (default), `local`, or the name of an external driver |
+| `DRIVE_ROOT` | Directory of the `local` driver |
+| `DRIVE_URL` | Address of an external driver |
+| `DRIVE_BASE_URL` | `http` or `https` prefix of public and signed URLs |
+| `DRIVE_VISIBILITY` | Default visibility of new files: `private` (default) or `public` |
+| `DRIVE_SIGNING_KEY` | Base64 32-byte key for signed URLs |
+| `DRIVE_PREVIOUS_SIGNING_KEYS` | Older keys still accepted, comma-separated |
+| `DRIVE_MAX_FILE_BYTES` | Size limit of one file (default 50 MiB; `0` selects the default) |
+| `DRIVE_DISKS` | Names of more disks, comma-separated |
+
+Or set the same values in Go, with `origo.Section`. `Configure` runs after the environment, so what it sets wins:
+
+```go title="bootstrap/app.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	d := origo.Section[drive.Config](cfg)
+	d.MaxFileBytes = 10 << 20
+},
+```
+
+All fields are in [Configuration → Drive](/docs/reference/configuration#drive-driveconfig). A wrong value, such as an unknown driver, `local` without a root or a signing key that is not 32 bytes, fails startup and shows in `env:check`.
+
+### Named disks
+
+List the names in `DRIVE_DISKS` (lower case letters, digits and `_`, starting with a letter) and configure each with `DRIVE_<NAME>_DRIVER`, `_ROOT`, `_URL`, `_BASE_URL` and `_VISIBILITY`:
+
+```dotenv title=".env"
+DRIVE_DRIVER=local
+DRIVE_ROOT=storage/app
+DRIVE_DISKS=public
+
+DRIVE_PUBLIC_DRIVER=local
+DRIVE_PUBLIC_ROOT=storage/public
+DRIVE_PUBLIC_VISIBILITY=public
+DRIVE_PUBLIC_BASE_URL=https://cdn.example.com
+```
+
+Or declare them in Go:
+
+```go
+d := origo.Section[drive.Config](cfg)
+if d.Disks == nil {
+	d.Disks = map[string]drive.DiskConfig{}
+}
+d.Disks["exports"] = drive.DiskConfig{Driver: drive.Local, Root: "storage/exports"}
+```
+
+`drive.Disk(name)` has the same methods as the package:
+
+```go
+path, err := drive.Disk("public").PutFile(ctx, "avatars", "photo.png", r)
+files, err := drive.Disk("exports").List(ctx, "", drive.Recursive())
+```
+
+A named disk doesn't inherit the default disk's driver, root or base URL: it starts as a private `memory` disk. The signing keys, size limit and clock are shared. A name that isn't configured fails with `drive.ErrUnknownDisk`.
+
+## Build URLs
+
+Both kinds of URL need `BaseURL` on the disk. To have [your app serve them](#serve-files-over-http), end it with the handler's path, such as `https://example.com/files`.
+
+### Public URLs
+
+```go
+url, err := drive.URL(ctx, "logos/acme.png") // https://cdn.example.com/logos/acme.png
+```
+
+`URL` joins `BaseURL` and the path. It fails with `drive.ErrUnsupported` unless the disk has a `BaseURL` and its visibility is `public`. It does not check the file.
+
+<Callout type="info" title="Named public disks">
+  On `memory` and `local` disks, `drive.Disk(name).URL` appends `?disk=<name>` so a single `ServeHandler` mount can serve both the default disk and named public disks. To serve a named public disk under its own path without `?disk=`, mount a dedicated `ServeHandler` with `ServeOptions{Prefix: "/public/", Disk: "public", AllowPublic: true}`, or serve the directory from your web server or CDN. External `Signer` drivers receive no `?disk=` query parameter.
+</Callout>
+
+### Signed download URLs
+
+A signed URL gives its holder access to one private file until it expires:
+
+```go
+url, err := drive.TemporaryURL(ctx, "invoices/42.pdf", 15*time.Minute,
+	drive.WithDownloadFilename("invoice-42.pdf"),    // Content-Disposition: attachment
+	drive.WithResponseContentType("application/pdf"), // Content-Type of the response
+)
+```
+
+The `memory` and `local` drivers sign with HMAC-SHA256, and need a key:
+
+```bash
+openssl rand -base64 32   # DRIVE_SIGNING_KEY
+```
+
+Without it `TemporaryURL` and `TemporaryUploadURL` fail with `drive.ErrNoSigningKey`. The signature covers the path, disk, expiry, content type and download name, so changing any of them is refused. The URL works for anyone who has it: keep the ttl short.
+
+To rotate the key without breaking links already sent, set the new one in `DRIVE_SIGNING_KEY` and move the old one to `DRIVE_PREVIOUS_SIGNING_KEYS`. New URLs use the new key; drop the old one after your longest ttl.
+
+A driver that implements `drive.Signer` returns its own presigned URLs instead, and needs neither the key nor `ServeHandler`.
+
+### Signed upload URLs
+
+`TemporaryUploadURL` lets a client send a file straight to storage with one `PUT`:
+
+```go
+upload, err := drive.TemporaryUploadURL(ctx, "uploads/"+id+".pdf", 10*time.Minute,
+	drive.WithContentType("application/pdf"),
+	drive.WithMaxBytes(20<<20),
+)
+// upload.Method, upload.URL, upload.Headers, upload.ExpiresAt
+```
+
+The client sends the body with `upload.Method` to `upload.URL`, with every header in `upload.Headers`. The app needs [`ServeHandler`](#serve-files-over-http) with `AllowUpload`.
+
+<Callout type="warn" title="Signed uploads are reusable until expiry">
+  On `memory` and `local` disks, `TemporaryUploadURL` signs the path, disk, expiry, size limit, `Content-Type`, `WithVisibility` and `WithAllowedTypes`, and `ServeHandler` enforces all of them (including sniffing the uploaded bytes for `WithAllowedTypes`). However, the URL can be used more than once until it expires, overwriting the file: choose the path yourself and keep the ttl short. External `Signer` drivers receive all the options and decide what to enforce.
+</Callout>
+
+## Serve files over HTTP
+
+`drive.ServeHandler` returns an `http.Handler` for signed `GET`/`HEAD` downloads and, when enabled, public files and signed uploads. It needs the built app, so mount it in `web.Config.Mounts` with a handler you assign once the app exists:
+
+```go title="bootstrap/app.go"
+var files http.Handler // assigned in Routes, before the app serves
+
+return origo.Options[core.App]{
+	Config: origo.Config{HTTP: &web.Config{}},
+	Configure: func(cfg *origo.Config, _ *origo.Env) {
+		cfg.HTTP.Mounts = append(cfg.HTTP.Mounts, web.Mount{
+			Path: "/files/",
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				files.ServeHTTP(w, r)
+			}),
+		})
+	},
+	Routes: func(app *core.App) {
+		h, err := drive.ServeHandler(app, drive.ServeOptions{AllowUpload: true})
+		if err != nil {
+			panic(err)
+		}
+		files = h
+		routes.Register(app)
+	},
+}
+```
+
+A mount runs no command middleware. To put the handler behind some, register it as raw routes instead:
+
+```go
+app.HTTP("GET /files/{path...}").Handler(h)
+app.HTTP("PUT /files/{path...}").Handler(h)
+```
+
+| Option | Default | Does |
+| --- | --- | --- |
+| `Prefix` | `"/files/"` | Path prefix removed before the storage path. Match your mount and `BaseURL` |
+| `Disk` | `""` (default disk) | Disk served when a request has no `disk` query parameter |
+| `AllowUpload` | `false` | Accepts signed `PUT`s from `TemporaryUploadURL` |
+| `AllowPublic` | `false` | Serves public files of public disks without a signature |
+| `Now` | the disk's clock | Clock that checks expiry |
+
+With `AllowPublic`, both the disk and the file must be public. A bad or expired signature gets `403`, a missing file or disk `404`, an upload that is too large `413`, and one with the wrong `Content-Type` `415`.
+
+Every file is sent with `X-Content-Type-Options: nosniff`, and signed downloads with `Cache-Control: private, no-store`. Range and conditional requests are not supported, and the handler answers no CORS preflight: for uploads from a browser on another origin, add CORS middleware or use an external driver.
+
+## Handle errors
+
+Match a failure with `errors.Is`:
+
+| Error | When |
+| --- | --- |
+| `drive.ErrNotFound` | The file doesn't exist. It also matches `fs.ErrNotExist` |
+| `drive.ErrInvalidPath` | A bad path, or a bad argument such as a ttl of zero or an unknown visibility |
+| `drive.ErrUnknownDisk` | `Disk` names a disk that isn't configured |
+| `drive.ErrFileTooLarge` | A write, upload or `Get` over the size limit |
+| `drive.ErrDisallowedType` | The content doesn't match `WithAllowedTypes` |
+| `drive.ErrNoSigningKey` | Signing without `DRIVE_SIGNING_KEY` |
+| `drive.ErrInvalidSignature`, `drive.ErrExpiredURL` | Returned by `drive.VerifyURL` when a signed URL's signature is invalid or its expiry has passed. `ServeHandler` answers both with `403` |
+| `drive.ErrUnsupported` | The disk can't do it, such as `URL` on a private disk or a URL without `BaseURL` |
+
+The errors are `*drive.Error` values (`Kind`, `Disk`, `Op`, `Path`), and their messages quote no signing key or driver URL.
+
+A drive error returned as it is reaches clients as a generic `500`. Map the ones a client should see to a [typed error](/docs/how-to/typed-errors):
+
+```go
+type ReportNotFound struct{ core.NotFound[ReportNotFound] }
+
+func Download(ctx context.Context, in DownloadReport) (Report, core.Err[ReportNotFound]) {
+	data, err := drive.Get(ctx, "reports/"+in.Name)
+	if errors.Is(err, drive.ErrNotFound) {
+		return Report{}, ReportNotFound{}
+	}
+	return Report{Data: data}, err
+}
+```
+
+## Add an external driver
+
+A driver is a name and a function that opens a `drive.Store` from the disk's URL. Register it in `Config.Drivers` and select it with `DRIVE_DRIVER` and `DRIVE_URL` (or `DRIVE_<NAME>_DRIVER` and `_URL`):
+
+```go
+var Driver = drive.Driver{
+	Name: "bucket",
+	Open: func(url string) (drive.Store, error) { return newStore(url) },
+}
+```
+
+```go
+origo.Section[drive.Config](cfg).Drivers = []drive.Driver{bucket.Driver}
+```
+
+A `Store` has six methods:
+
+```go
+type Store interface {
+	Put(ctx context.Context, path string, r io.Reader, opts drive.PutOptions) error
+	Open(ctx context.Context, path string) (io.ReadCloser, drive.FileInfo, error)
+	Stat(ctx context.Context, path string) (drive.FileInfo, error)
+	Delete(ctx context.Context, path string) error
+	List(ctx context.Context, prefix string, recursive bool) ([]drive.FileInfo, error)
+	SetVisibility(ctx context.Context, path string, vis drive.Visibility) error
+}
+```
+
+- Paths arrive already validated.
+- `Put` must enforce `opts.MaxBytes` and return `drive.ErrFileTooLarge`: the module passes the limit on.
+- A missing file must match `drive.ErrNotFound` and `fs.ErrNotExist`. Returning `&drive.Error{Kind: drive.ErrNotFound, Path: path}` does both. `Delete` of a missing file returns nil.
+- `Open` must not quote the URL or credentials in its errors.
+- A store that implements `io.Closer` is closed when the app stops.
+- Implement `drive.Signer` (`TemporaryURL` and `TemporaryUploadURL`) to return the provider's presigned URLs.
+
+To use a store you built yourself for the default disk, set `Config.Store`; you close it then. Check any store with [`drivetest.Run`](#test-with-drivetest).
+
+## Test with `drivetest`
+
+`drivetest.Isolate` replaces the default and every configured disk with an in-memory `*drivetest.Fake`, whatever `DRIVE_DRIVER` says:
+
+```go
+import (
+	"testing"
+
+	"github.com/go-origo/origo/drive"
+	"github.com/go-origo/origo/drive/drivetest"
+	origotest "github.com/go-origo/origo/testing"
+)
+
+func TestExportStoresReport(t *testing.T) {
+	opts, files := drivetest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+
+	c.CLI("report", "export").OK()
+
+	drivetest.AssertExists(t, files, "reports/2026.csv")
+	drivetest.AssertVisibility(t, files, "reports/2026.csv", drive.Private)
+	drivetest.AssertCount(t, files, 1)
+	drivetest.AssertMissing(t, files.Disk("public"), "reports/2026.csv")
+}
+```
+
+- `files.Disk(name)` is the fake of a named disk.
+- `AssertExists`, `AssertMissing`, `AssertContent`, `AssertVisibility` and `AssertCount` (all files, at any depth) check one fake. `files.Reset()` empties it and its disks.
+- The other settings of each disk, such as visibility and `BaseURL`, stay. To test signed URLs, set a signing key and a base URL.
+- File times and signed URL expiry follow the app's clock, so [`origotest.FreezeTime`](/docs/how-to/testing#freeze-and-move-the-clock) makes them deterministic.
+- `drivetest.New()` returns a fake to put in `Config.Store` yourself.
+
+`drivetest.Run(t, store)` checks a custom `Store` against the basic contract: write, read, stat, list, visibility, delete, the missing-file error and a canceled `ctx`. It writes under `contract/` and deletes what it wrote.
+
+## Operate
+
+[`about`](/docs/how-to/inspect-an-app) names the default disk's driver and the other disks, never a URL or key:
+
+```text
+Modules      drive (local (storage/app) (disks: public))
+```
+
+[`env:check`](/docs/how-to/inspect-an-app#check-the-environment) lists the `DRIVE_*` variables and reports a wrong configuration without opening a disk. [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) warns when:
+
+- a disk uses the `memory` driver,
+- a `BaseURL` uses plain `http`,
+- a `memory` or `local` disk has a `BaseURL` and `DRIVE_SIGNING_KEY` is not set.
+
+## Reference
+
+| Function | Does |
+| --- | --- |
+| `drive.Disk(name)` | a `DiskRef` with the methods below on a named disk |
+| `Put` / `PutStream` | writes bytes or a reader to a path |
+| `PutFile` / `PutUpload` | stores under a random name, returns the path |
+| `Get` / `Open` | reads bytes, or a stream and its `FileInfo` |
+| `Stat` / `Exists` / `Missing` | metadata and presence |
+| `List(ctx, prefix, drive.Recursive())` | files under a prefix |
+| `Copy` / `Move` / `Delete` / `DeleteDirectory` | manage files on one disk |
+| `SetVisibility` | makes a file `Public` or `Private` |
+| `URL` / `TemporaryURL` / `TemporaryUploadURL` / `VerifyURL` | public, signed download, signed upload URLs and verification |
+| `ServeHandler(app, opts)` | serves those URLs over HTTP |
+| `drivetest.Isolate(opts)` / `drivetest.New()` | in-memory fakes for tests |
+| `drivetest.Run(t, store)` | contract suite for a `Store` |

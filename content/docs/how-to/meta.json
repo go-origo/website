@@ -14,6 +14,7 @@
     "hash",
     "cache",
     "mail",
+    "drive",
     "http-openapi",
     "cli",
     "mcp",

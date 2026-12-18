@@ -238,6 +238,27 @@ The [`mail` module](/docs/how-to/mail), read with `origo.Section[mail.Config](cf
 | `Logger` | `slog.Default()` | `*slog.Logger` used by the `log` driver |
 | `Now` | `core.Now` (`time.Now`) | Clock for the RFC 5322 `Date` header; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
 
+## Drive (`drive.Config`)
+
+The [`drive` module](/docs/how-to/drive), read with `origo.Section[drive.Config](cfg)`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `drive.Memory` | Driver of the default disk (`DRIVE_DRIVER`): `memory`, `local`, or the name of one of `Drivers` |
+| `Root` | `""` | Directory of the `local` driver (`DRIVE_ROOT`) |
+| `URL` | `""` | Address for an external driver (`DRIVE_URL`) |
+| `BaseURL` | `""` | `http` or `https` prefix of public and signed URLs (`DRIVE_BASE_URL`) |
+| `Visibility` | `drive.Private` | Default visibility of new files (`DRIVE_VISIBILITY`): `private` or `public` |
+| `Disks` | `nil` | More disks (`map[string]drive.DiskConfig`) selected with `drive.Disk(name)`. Env: `DRIVE_DISKS` and `DRIVE_<NAME>_*` |
+| `SigningKey` | `""` | Base64 32-byte HMAC-SHA256 key of signed URLs (`DRIVE_SIGNING_KEY`) |
+| `PreviousSigningKeys` | `nil` | Older keys still accepted, for rotation (`DRIVE_PREVIOUS_SIGNING_KEYS`) |
+| `MaxFileBytes` | `50 MiB` (`drive.DefaultMaxFileBytes`) | Size limit of one file (`DRIVE_MAX_FILE_BYTES`); `0` selects the default |
+| `Drivers` | `nil` | External `drive.Driver`s besides `memory` and `local` |
+| `Store` | `nil` | Your own `drive.Store` for the default disk (such as `drivetest.Fake`), used instead of `Driver`. Whoever sets it closes it |
+| `Now` | `core.Now` (`time.Now`) | Clock of file times and signed URL expiry; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
+
+A `drive.DiskConfig` has its own `Driver`, `Root`, `URL`, `BaseURL`, `Visibility` and `Store`, and inherits none of them from the default disk.
+
 ## Environment variables & `.env`
 
 When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:
@@ -341,6 +362,20 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `MAIL_ALWAYS_TO` | `mail.Config.AlwaysTo.Email` | staging override email address |
 | `MAIL_TIMEOUT` | `mail.Config.Timeout` | Go duration (`"15s"`) |
 | `MAIL_MAX_ATTACHMENT_BYTES` | `mail.Config.MaxAttachmentBytes` | integer (bytes) |
+| `DRIVE_DRIVER` | `drive.Config.Driver` | `memory`, `local`, or a registered driver name |
+| `DRIVE_ROOT` | `drive.Config.Root` | directory of the `local` driver |
+| `DRIVE_URL` | `drive.Config.URL` | driver URL |
+| `DRIVE_BASE_URL` | `drive.Config.BaseURL` | `http` or `https` URL |
+| `DRIVE_VISIBILITY` | `drive.Config.Visibility` | `private` or `public` |
+| `DRIVE_SIGNING_KEY` | `drive.Config.SigningKey` | base64 32-byte key (`openssl rand -base64 32`) |
+| `DRIVE_PREVIOUS_SIGNING_KEYS` | `drive.Config.PreviousSigningKeys` | comma-separated keys |
+| `DRIVE_MAX_FILE_BYTES` | `drive.Config.MaxFileBytes` | integer (bytes), `0` for the default |
+| `DRIVE_DISKS` | `drive.Config.Disks` | comma-separated disk names (`public,exports`) |
+| `DRIVE_<NAME>_DRIVER` | `drive.Config.Disks[name].Driver` | driver name for each disk in `DRIVE_DISKS` |
+| `DRIVE_<NAME>_ROOT` | `drive.Config.Disks[name].Root` | directory for each disk |
+| `DRIVE_<NAME>_URL` | `drive.Config.Disks[name].URL` | driver URL for each disk |
+| `DRIVE_<NAME>_BASE_URL` | `drive.Config.Disks[name].BaseURL` | `http` or `https` URL for each disk |
+| `DRIVE_<NAME>_VISIBILITY` | `drive.Config.Disks[name].Visibility` | `private` or `public` |
 
 ### Check the environment
 

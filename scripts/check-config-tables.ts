@@ -22,6 +22,7 @@ const sources: Record<string, string> = {
   hash: "hash/hash.go",
   cache: "cache/cache.go",
   mail: "mail/mail.go",
+  drive: "drive/drive.go",
 };
 
 function goFields(file: string): Set<string> {
