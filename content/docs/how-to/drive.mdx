@@ -199,7 +199,7 @@ DRIVE_URL=s3://minioadmin:minioadmin@my-bucket?endpoint=http://127.0.0.1:9000&re
 | `acl` | `true` to use [object ACLs](#object-acls) (default `false`) |
 | `session_token` | Token of temporary credentials; only with a key and secret in the URL |
 
-Percent-encode reserved characters in the key, secret and token: a `/` in a secret key is `%2F`. An unknown or repeated query parameter, or an invalid value, fails startup. These errors never quote the credentials or the query values. Starting the app sends no request to the bucket.
+Percent-encode reserved characters in the key, secret and token: `/` is `%2F`, `#` is `%23`, and `+` in `session_token` is `%2B`. An unknown, duplicate or malformed query parameter, or an invalid value, fails startup. These errors never quote the credentials or the query values. Starting the app sends no request to the bucket.
 
 #### Object ACLs
 
@@ -215,12 +215,12 @@ A file of up to 5 MiB is sent with one `PutObject`. A larger one switches to a m
 
 #### Presigned URLs
 
-The S3 store is a `drive.Signer`: [`TemporaryURL`](#signed-download-urls) and [`TemporaryUploadURL`](#signed-upload-urls) return SigV4 presigned URLs that point at the bucket. They need no `DRIVE_SIGNING_KEY` and no `ServeHandler`. The ttl is at most 7 days, and a URL signed with temporary credentials stops working when they expire.
+The S3 store is a `drive.Signer`: [`TemporaryURL`](#signed-download-urls) and [`TemporaryUploadURL`](#signed-upload-urls) return SigV4 presigned URLs that point at the bucket. They need no `DRIVE_SIGNING_KEY` and no `ServeHandler`. The ttl must be between 1 second and 7 days (fractions are truncated to whole seconds), and a URL signed with temporary credentials stops working when they expire.
 
 For an upload, send every header in `upload.Headers` with the `PUT`. A browser on another origin also needs a CORS rule on the bucket.
 
-<Callout type="warn" title="Size and type limits are not enforced on presigned uploads">
-  `drive.WithMaxBytes`, `DRIVE_MAX_FILE_BYTES` and `drive.WithAllowedTypes` have no effect on a URL from the S3 store: whoever holds it can upload a file of another size or content. Check the object after the upload, or receive the file in your app with [`PutUpload`](#accept-uploads).
+<Callout type="warn" title="Size and content sniffing are not enforced on presigned S3 uploads">
+  `drive.WithMaxBytes` and `DRIVE_MAX_FILE_BYTES` are not enforced by S3 on a presigned `PUT`. `drive.WithAllowedTypes` requires `drive.WithContentType` to be set to an allowed type (otherwise signing fails with `drive.ErrDisallowedType`), and S3 checks only the request's `Content-Type` header—not the uploaded bytes. Check the object after the upload, or receive the file in your app with [`PutUpload`](#accept-uploads).
 </Callout>
 
 #### Use your own client
