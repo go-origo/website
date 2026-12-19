@@ -166,7 +166,7 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 
 ## Database (`db.Config`)
 
-Not a channel: the `database` module reads its section with `origo.Section[db.Config](cfg)` inside `Configure`. See [Connect PostgreSQL](/docs/how-to/database/setup).
+Not a channel: the `database` module reads its section with `origo.Section[db.Config](cfg)` inside `Configure`. See [Connect a database](/docs/how-to/database/setup).
 
 ```go
 Configure: func(cfg *origo.Config, _ *origo.Env) {
@@ -181,7 +181,7 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 | `URL` | `""` (env `DATABASE_URL`) | Connection URL; its scheme selects the driver. Empty keeps the default connection dormant (`db.ErrNotConfigured`) |
 | `Connections` | `nil` | Named databases besides the default one (`map[string]string`, name to URL) selected with `db.Connection(ctx, name)`. Shares `Drivers` and pool limits unless overridden in `ConnectionPools`, one pool per connection. Env: `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` |
 | `ConnectionPools` | `nil` | Per-connection `db.PoolConfig` overrides (`MaxConnections`, `MaxIdleConnections`, `MaxLifetime`, `MaxIdleTime`; nil fields inherit the shared pool limit). Env: `DATABASE_<NAME>_MAX_*` |
-| `Drivers` | `nil` | Drivers the URL may use, such as `postgres.Driver` |
+| `Drivers` | `nil` | Drivers the URL may use, such as `postgres.Driver` or `sqlite.Driver` |
 | `MaxConnections` | `10` | Maximum open connections |
 | `MaxIdleConnections` | `2` | Maximum idle connections (`0` to `MaxConnections`) |
 | `MaxLifetime` | `30m` | Close connections older than this (`0` keeps them) |
@@ -224,16 +224,16 @@ The [`mail` module](/docs/how-to/mail), read with `origo.Section[mail.Config](cf
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Driver` | `mail.Log` | Default mailer driver (`MAIL_DRIVER`): `log`, `smtp`, `failover`, or the name of one of `Drivers` |
-| `URL` | `""` | Address for the default driver (`MAIL_URL`), such as `smtp://user:pass@smtp.example.com:587` or `smtps://...` |
+| `URL` | `""` | Address for the default driver (`MAIL_URL`), such as `smtp://user:pass@smtp.example.com:587`, `resend://re_xxx` or `ses://default?region=eu-west-1` |
 | `Failover` | `nil` | Named mailers tried in order when `Driver` is `mail.Failover` (`MAIL_FAILOVER`) |
 | `Mailers` | `nil` | Additional named mailers (`map[string]mail.MailerConfig`) selected with `mail.Use(name)`. Env: `MAIL_MAILERS` and `MAIL_<NAME>_*` |
 | `From` | zero `mail.Address` | Default sender when a message omits `From` (`MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`) |
 | `ReplyTo` | zero `mail.Address` | Optional default `Reply-To` address (`MAIL_REPLY_TO`) |
 | `AlwaysTo` | zero `mail.Address` | Staging override (`MAIL_ALWAYS_TO`) that reroutes every outgoing email to one address |
-| `Timeout` | `15s` (`mail.DefaultTimeout`) | Caps each delivery when `ctx` has no shorter deadline (`MAIL_TIMEOUT`) |
+| `Timeout` | `15s` (`mail.DefaultTimeout`) | Caps each delivery when `ctx` has no shorter deadline (`MAIL_TIMEOUT`). With `failover`, it applies to each mailer in turn |
 | `MaxAttachmentBytes` | `10 MiB` (`mail.DefaultMaxAttachmentBytes`) | Caps total attachment bytes per message (`MAIL_MAX_ATTACHMENT_BYTES`) |
 | `Templates` | `nil` | Optional `fs.FS` of `.html`/`.gohtml` and `.txt`/`.gotxt` templates precompiled at startup for `mail.Render` |
-| `Drivers` | `nil` | Additional external `mail.Driver` implementations besides `log`, `smtp` and `failover` |
+| `Drivers` | `nil` | The drivers `Driver` may name besides `log`, `smtp` and `failover`, such as `resend.Driver` or `ses.Driver` |
 | `Transport` | `nil` | Custom `mail.Transport` replacing the default driver (such as `mailtest.Fake`); whoever sets it closes it |
 | `Logger` | `slog.Default()` | `*slog.Logger` used by the `log` driver |
 | `Now` | `core.Now` (`time.Now`) | Clock for the RFC 5322 `Date` header; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
@@ -327,7 +327,7 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `WS_WRITE_TIMEOUT` | `ws.Config.WriteTimeout` | positive Go duration, or `"none"` / `"off"` (`ws.NoTimeout`) |
 | `CRON_LOCATION` | `cron.Config.Location` | IANA timezone (`"UTC"`, `"Europe/Rome"`) |
 | `CRON_OVERLAP` | `cron.Config.Overlap` | boolean |
-| `DATABASE_URL` | `db.Config.URL` | connection URL (`postgres://user:pass@host:5432/name`) |
+| `DATABASE_URL` | `db.Config.URL` | connection URL (`postgres://user:pass@host:5432/name`, `sqlite://storage/app.db`) |
 | `DATABASE_CONNECTIONS` | `db.Config.Connections` | comma-separated named connections (`analytics,replica`) |
 | `DATABASE_<NAME>_URL` | `db.Config.Connections[name]` | connection URL for each name in `DATABASE_CONNECTIONS` |
 | `DATABASE_<NAME>_MAX_CONNECTIONS` | `db.Config.ConnectionPools[name].MaxConnections` | positive integer |
@@ -349,8 +349,8 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `CACHE_URL` | `cache.Config.URL` | driver URL (`redis://...`) or table name (`cache`, `app.cache`) |
 | `CACHE_PREFIX` | `cache.Config.Prefix` | string |
 | `CACHE_MAX_ENTRIES` | `cache.Config.MaxEntries` | positive integer, or `0` for the default (`100000`) |
-| `MAIL_DRIVER` | `mail.Config.Driver` | `log`, `smtp`, `failover`, or a registered driver name |
-| `MAIL_URL` | `mail.Config.URL` | SMTP or driver URL (`smtp://...`, `smtps://...`) |
+| `MAIL_DRIVER` | `mail.Config.Driver` | `log`, `smtp`, `failover`, or a registered driver name such as `resend` or `ses` |
+| `MAIL_URL` | `mail.Config.URL` | SMTP or driver URL (`smtp://...`, `smtps://...`, `resend://...`, `ses://...`) |
 | `MAIL_FAILOVER` | `mail.Config.Failover` | comma-separated named mailers |
 | `MAIL_MAILERS` | `mail.Config.Mailers` | comma-separated named mailers (`primary,backup`) |
 | `MAIL_<NAME>_DRIVER` | `mail.Config.Mailers[name].Driver` | driver name for each named mailer |

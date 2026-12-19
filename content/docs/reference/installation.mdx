@@ -63,16 +63,17 @@ Installed separately so `grpc-go` stays out of your dependency tree unless neede
 go get github.com/go-origo/origo/grpc
 ```
 
-### PostgreSQL driver & migrations
+### Database drivers & migrations
 
-Installed separately so `pgx` and Goose stay out of your dependency tree unless needed:
+Installed separately so `pgx`, SQLite and Goose stay out of your dependency tree unless needed:
 
 ```bash
 go get github.com/go-origo/origo/database/postgres  # pgx v5 driver
+go get github.com/go-origo/origo/database/sqlite    # pure Go SQLite driver
 go get github.com/go-origo/origo/database/migrate   # Goose runner + migrate CLI commands
 ```
 
-See [Connect PostgreSQL](/docs/how-to/database/setup).
+The SQLite driver is not in a release yet: see [Use SQLite](/docs/how-to/database/setup#use-sqlite) to install it from `main`. For the rest, see [Connect a database](/docs/how-to/database/setup).
 
 ### Password hashing & encryption
 
@@ -101,13 +102,19 @@ See [Cache values & limit calls](/docs/how-to/cache).
 
 ### Mail
 
-Zero external dependencies (stdlib SMTP, log, failover, templates, and `mailtest` fakes):
+Zero external dependencies (stdlib SMTP, Resend, log, failover, templates, and `mailtest` fakes):
 
 ```bash
 go get github.com/go-origo/origo/mail
 ```
 
-See [Send emails](/docs/how-to/mail).
+To send through Amazon SES, add its driver (AWS SDK for Go v2):
+
+```bash
+go get github.com/go-origo/origo/mail/ses
+```
+
+The SES driver is not in a release yet: see [Amazon SES](/docs/how-to/mail#amazon-ses-mailses) to install it from `main`. For the rest, see [Send emails](/docs/how-to/mail).
 
 ### File storage
 

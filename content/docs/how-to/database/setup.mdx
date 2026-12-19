@@ -1,16 +1,18 @@
 ---
-title: Connect PostgreSQL
-description: Add the database module to an app, point it at PostgreSQL with DATABASE_URL, and query it from any command.
+title: Connect a database
+description: Add the database module to an app, point it at PostgreSQL or SQLite with DATABASE_URL, and query it from any command.
 ---
 
 ## Install
 
-The query builder, models and schema builder live in the root module. The PostgreSQL driver (pgx) and the migration runner (Goose) are separate modules, so your `go.mod` only gets them when you import them.
+The query builder, models and schema builder live in the root module. The drivers (PostgreSQL on pgx, SQLite in pure Go) and the migration runner (Goose) are separate modules, so your `go.mod` only gets them when you import them.
 
 ```bash
 go get github.com/go-origo/origo/database/postgres
 go get github.com/go-origo/origo/database/migrate   # optional, for migrations
 ```
+
+This page uses PostgreSQL. For a file or in-memory database without a server, see [Use SQLite](#use-sqlite).
 
 ## Configure the module
 
@@ -47,6 +49,51 @@ DATABASE_MAX_CONNECTIONS=20
 - With `Options.EnvPrefix = "BLOG_"`, the variable becomes `BLOG_DATABASE_URL`.
 
 All settings are in [Configuration → Database](/docs/reference/configuration#database-dbconfig).
+
+## Use SQLite
+
+The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), with no cgo and no server:
+
+```bash
+go get github.com/go-origo/origo/database/sqlite
+```
+
+<Callout type="warn" title="Not released yet">
+  Until the first release after `v0.3.0`, install origo, the driver and the migration runner from `main`: `go get github.com/go-origo/origo@main github.com/go-origo/origo/database/sqlite@main github.com/go-origo/origo/database/migrate@main`.
+</Callout>
+
+```go title="bootstrap/options.go"
+import "github.com/go-origo/origo/database/sqlite"
+
+c.Drivers = []db.Driver{sqlite.Driver}
+```
+
+List it next to `postgres.Driver` to accept both: the scheme of `DATABASE_URL` picks the driver.
+
+| `DATABASE_URL` | Database |
+| --- | --- |
+| `sqlite:///var/lib/app/app.db` | file at an absolute path; its directory must exist |
+| `sqlite://storage/app.db` | file relative to the working directory |
+| `sqlite://:memory:` | new in-memory database, lost when the app stops; `deploy:check` warns about it |
+
+| Query parameter | Values |
+| --- | --- |
+| `busy_timeout` | milliseconds to wait for a lock (default `5000`) |
+| `journal_mode` | `wal` (default for files), `delete`, `truncate`, `persist` |
+| `synchronous` | `off`, `normal`, `full`, `extra` |
+
+Foreign keys are on, `LIKE` matches case as on PostgreSQL, and new files are readable by their owner only (`0600`).
+
+The query builder, models, schema builder, migrations and `dbtest` work unchanged, with these differences:
+
+- **One writer at a time.** A transaction holds the write lock of the whole database until it ends, so `ForUpdate`, `ForShare` and `SkipLocked` are left out of the SQL. A lock not acquired within `busy_timeout` fails with SQLSTATE `40001`, which [`db.Attempts`](/docs/how-to/database/transactions) retries.
+- **Two patterns always fail with `40001`.** A write on `db.Outside(ctx)` inside a transaction waits for that same transaction: use `db.AfterCommit`. In memory, or without WAL, so does a write while a `Cursor` or stream is open: read the rows first, or use a WAL file.
+- **Types.** Raw `numeric` columns round to a float: keep exact decimals as text, or as an integer of the smallest unit. An expression such as `max(created_at)` returns text, not a `time.Time`: select the column itself.
+- **Order.** `NULL` sorts first in ascending order, last on PostgreSQL.
+- **Raw SQL** runs as written, so write it for SQLite. `ToSQL` returns the PostgreSQL form.
+- **PostgreSQL only.** `schema.CreateIndexConcurrently` and the [database cache driver](/docs/how-to/cache) fail with `db.ErrUnsupported`, and the PostgreSQL [event broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) refuses a `sqlite://` URL.
+
+For schema changes, see [Migrate on SQLite](/docs/how-to/database/migrations#migrate-on-sqlite).
 
 ## Named connections
 

@@ -1,6 +1,6 @@
 ---
 title: Send emails
-description: Send plain, HTML, and template-rendered emails over SMTP, log, or failover mailers with attachments, named mailers, staging rerouting, and mailtest fakes.
+description: Send plain, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, log, or failover mailers with attachments, named mailers, staging rerouting, and mailtest fakes.
 ---
 
 ## Install
@@ -110,6 +110,94 @@ MAIL_FROM_NAME="Acme App"
 - Pass `?helo=app.example.com` to customize the `EHLO` hostname.
 - Errors never quote `MAIL_URL`, usernames or passwords. `about` shows only the redacted scheme and host (`smtp (smtp.example.com:587)`).
 
+## Deliver through Resend or Amazon SES
+
+Both drivers are registered in `Configure`, then selected with environment variables. Commands do not change:
+
+```go title="bootstrap/options.go"
+import (
+	"github.com/go-origo/origo/mail"
+	"github.com/go-origo/origo/mail/resend"
+	"github.com/go-origo/origo/mail/ses"
+)
+
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver, ses.Driver}
+},
+```
+
+List only the ones you use. A `MAIL_DRIVER` that is not registered fails at startup with the list of available drivers.
+
+### Resend (`mail/resend`)
+
+Part of the `mail` module, with nothing else to install. The URL is the API key after `resend://`:
+
+```dotenv title=".env"
+MAIL_DRIVER=resend
+MAIL_URL=resend://re_xxxxxxxx
+MAIL_FROM_ADDRESS=noreply@example.com
+```
+
+A key that does not start with `re_` or has reserved characters goes in the longer form, percent-encoded: `resend://API_KEY@default`.
+
+Sends are never retried for you. To make your own retry safe, give the send an idempotency key (at most 256 bytes, which Resend keeps for 24 hours):
+
+```go
+ctx = resend.WithIdempotencyKey(ctx, "welcome/"+user.ID)
+err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
+```
+
+Use one key per email, and send the same content with it. A message needs 1 to 50 `To` recipients.
+
+### Amazon SES (`mail/ses`)
+
+A separate module, so the AWS SDK for Go v2 stays out of apps that do not use it:
+
+```bash
+go get github.com/go-origo/origo/mail/ses
+```
+
+<Callout type="warn" title="Not released yet">
+  Until the first release after `v0.3.0`, install both modules from `main`: `go get github.com/go-origo/origo/mail@main github.com/go-origo/origo/mail/ses@main`.
+</Callout>
+
+```dotenv title=".env"
+MAIL_DRIVER=ses
+MAIL_URL=ses://default?region=eu-west-1
+MAIL_FROM_ADDRESS=noreply@example.com
+```
+
+| Query parameter | Sets |
+| --- | --- |
+| `region` | SES region. Without it, the AWS config provides it (such as `AWS_REGION`). One of the two is required |
+| `configuration_set` | SES configuration set, for event publishing |
+| `endpoint` | `http` or `https` address of a VPC endpoint or a local emulator. `deploy:check` warns about `http` |
+
+Credentials come only from the standard AWS chain (environment, `AWS_PROFILE` or an IAM role), never from the URL.
+
+<Callout type="warn" title="AWS variables in .env">
+  The AWS SDK reads the process environment, not origo's `.env` file. To keep `AWS_*` variables there, call `env.Export()` in `Configure` and handle its error.
+</Callout>
+
+- Only throttled requests are retried. After a 5xx or a lost connection SES may already have accepted the email.
+- SES does not support non-ASCII addresses: they are refused before the request. Write internationalized domains in Punycode.
+- For a client of your own (AssumeRole, custom HTTP client), set `Config.Transport` to `ses.NewTransport(client)`. It keeps its own retryer.
+
+### Tags and provider errors
+
+On both providers, `Message.Metadata` entries become tags and each of `Message.Tags` becomes a tag with value `true`. Both take only ASCII letters, digits, `_` and `-`, at most 256 bytes.
+
+A failed send matches `mail.ErrDelivery` and, when the provider gives a reason, one of these:
+
+| Error | Cause | `failover` |
+| --- | --- | --- |
+| `mail.ErrUnauthorized` | invalid key or missing credentials | tries the next mailer |
+| `mail.ErrRateLimited` | the provider is throttling you | tries the next mailer |
+| `mail.ErrRejected` | the provider refused the message, or it breaks one of the provider's limits | tries the next mailer |
+| `mail.ErrIdempotencyConflict` | another send holds the Resend idempotency key | stops: that send may still deliver |
+
+`errors.AsType[*resend.APIError](err)` gives the status, the error name and `RetryAfter`. With SES, the SDK errors stay wrapped.
+
 ## Named mailers, failover & staging rerouting
 
 Configure additional mailers with `MAIL_MAILERS` and route specific sends with `mail.Use`:
@@ -132,8 +220,24 @@ err := mail.Use("backup").To(user).Send(ctx, InvoiceMail{ID: invoice.ID})
 ```
 
 - **`failover`** tries each listed mailer in order on delivery errors (`mail.ErrDelivery`) and stops immediately on message validation errors or `ctx` cancellation. Unknown names and failover cycles fail `Module.Validate`.
+- `MAIL_TIMEOUT` (default 15s) applies to each mailer in turn, so one that hangs leaves time for the next.
+- After a timeout or a 5xx, the first provider may already have accepted the email: `failover` can then deliver it twice.
 - Naming an unconfigured mailer in `mail.Use` returns `mail.ErrUnknownMailer`.
 - **`MAIL_ALWAYS_TO`** (`Config.AlwaysTo`) reroutes every outgoing message in staging to a single test inbox (clearing `Cc` and `Bcc`) while still validating the original recipients first. `deploy:check` warns when `MAIL_ALWAYS_TO` is set.
+
+The same variables mix providers. For Resend with SES as backup, with both drivers registered:
+
+```dotenv title=".env"
+MAIL_DRIVER=failover
+MAIL_FAILOVER=resend,ses
+MAIL_MAILERS=resend,ses
+
+MAIL_RESEND_DRIVER=resend
+MAIL_RESEND_URL=resend://re_xxxxxxxx
+
+MAIL_SES_DRIVER=ses
+MAIL_SES_URL=ses://default?region=eu-west-1
+```
 
 To plug in a custom provider transport, register a `mail.Driver` in `Config.Drivers` or set `Config.Transport` in `Configure`. All fields are in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
 
@@ -177,6 +281,8 @@ func TestSignUpSendsWelcomeMail(t *testing.T) {
 | `mail.Render(ctx, name, data)` | renders precompiled `.html`/`.txt` templates from `Config.Templates` |
 | `mail.RenderFS(fsys, name, data)` | renders templates from an arbitrary `fs.FS` |
 | `mail.AttachBytes(name, ct, data)` / `mail.AttachFS(...)` | builds an `Attachment` |
+| `mail.EncodeMIME(...)` | encodes a validated message as raw MIME, for custom transports |
+| `resend.WithIdempotencyKey(ctx, key)` | makes a repeated Resend send deliver once |
 | `mailtest.Isolate(opts)` | wires an in-memory `*mailtest.Fake` for default and named mailers |
 | `mailtest.AssertSent[M](t, fake, match...)` | asserts a matching `Mailable` of type `M` was sent |
 | `mailtest.AssertNotSent[M](t, fake, match...)` | asserts no matching `Mailable` of type `M` was sent |
