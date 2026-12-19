@@ -22,6 +22,7 @@ func newTestApp(t *testing.T) (origo.Options[core.App], *dbtest.DB) {
 - Call `Isolate` before `origo.New` or `origotest.New`.
 - Every connection of the app uses the test schema (`d.Schema` for `DATABASE_URL`, and `d.Schemas[name]` for each [named connection](/docs/how-to/database/setup#named-connections)), so HTTP, CLI, MCP and `Call` all see the same isolated data and every statement counts in `d.Stats()`. The test is skipped only when both `DATABASE_URL` and `Connections` are empty.
 - Use a disposable database.
+- On [SQLite](/docs/how-to/database/setup#use-sqlite), each test gets a new database file in `t.TempDir()` instead of a schema, so `TEST_DATABASE_URL=sqlite://test.db` needs no server.
 
 ## Create the tables
 

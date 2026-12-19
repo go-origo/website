@@ -299,6 +299,7 @@ CACHE_URL=cache
 CACHE_PREFIX=blog:
 ```
 
+- PostgreSQL only: on SQLite every call fails with `db.ErrUnsupported`.
 - `CACHE_URL` names the table (`cache` or `app.cache`), validated as SQL identifiers and quoted.
 - Every statement runs through `db.Outside(ctx)`: rolling back a command's `db.Transaction` undoes neither a lock, nor a limit's count, nor a cached value. Each call uses a free connection from the pool besides the transaction's.
 - Expiry follows PostgreSQL's `clock_timestamp()`, shared by every instance. Expired rows read as missing; call `cachedb.Prune(ctx, "cache")` periodically (for example from a [cron job](/docs/how-to/cron)) to delete them.

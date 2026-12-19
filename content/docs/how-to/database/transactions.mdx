@@ -166,7 +166,7 @@ err := db.Transaction(ctx, func(tx context.Context) error {
 })
 ```
 
-It needs a second free connection in the pool.
+It needs a second free connection in the pool. On [SQLite](/docs/how-to/database/setup#use-sqlite), which allows one writer at a time, a write on `db.Outside` inside a transaction always fails: use `db.AfterCommit`.
 
 ## Rules
 
