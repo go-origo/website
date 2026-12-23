@@ -46,7 +46,7 @@ Next:
   origo dev
 ```
 
-The app serves HTTP, CLI and MCP; add `--with=http,cli,mcp,ws,cron,db,grpc` for more channels. `hello/greet.go` holds the example command, and `routes/routes.go` binds it once to every channel:
+The app serves HTTP, CLI and MCP; add `--with=http,cli,mcp,ws,cron,db,grpc` for more channels, or, after `v0.4.0`, `sqlite` instead of `db` for a database without a server. `hello/greet.go` holds the example command, and `routes/routes.go` binds it once to every channel:
 
 ```go title="routes/routes.go"
 a.HTTP("POST /hello").CLI("hello").MCP("hello").

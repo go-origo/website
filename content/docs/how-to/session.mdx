@@ -6,7 +6,7 @@ description: Keep data between HTTP requests, rotate the session ID at login, fl
 ## Install
 
 ```bash
-go get github.com/go-origo/origo@main github.com/go-origo/origo/session@main
+go get github.com/go-origo/origo/session
 ```
 
 Importing `github.com/go-origo/origo/session` registers the [module](/docs/how-to/modules). It adds its own HTTP middleware. The default driver keeps sessions in memory, so a restart ends them.
@@ -64,8 +64,8 @@ With `memory` or `file`, the cookie holds a random token. For files, set `SESSIO
 To share sessions across instances, install the driver you need and register it in `Configure`:
 
 ```bash
-go get github.com/go-origo/origo/session/database@main
-go get github.com/go-origo/origo/session/redis@main
+go get github.com/go-origo/origo/session/database
+go get github.com/go-origo/origo/session/redis
 ```
 
 ```go
@@ -90,7 +90,7 @@ See [Session configuration](/docs/reference/configuration#session-sessionconfig)
 
 ## Read a session over WebSocket
 
-A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, origo checks expiry and, for server-side stores, whether the session still exists. A logout or rotation takes effect on the next call. A failed store read hides the session for that call only. `SetUser`, `Regenerate` and `Invalidate` return `session.ErrReadOnly` on a read-only session.
+A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, origo checks expiry and, for server-side stores, whether the session still exists. When the session ends, by a logout, a change of ID or its expiry, the connection [closes with code `1008`](/docs/how-to/websocket#close-connections-when-access-ends) (after `v0.4.0`; in `v0.4.0` it stays open and its calls lose the session). With the `cookie` driver, a connection opened with a copied cookie ends only when the session expires. A failed store read hides the session for that call only. `SetUser`, `Regenerate` and `Invalidate` return `session.ErrReadOnly` on a read-only session.
 
 ## Test a session
 

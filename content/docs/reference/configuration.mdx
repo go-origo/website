@@ -140,6 +140,7 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `DisableMethods` | `false` | Disable the built-in `$methods` and `$topics` discovery calls |
 | `MaxPending` | `64` | Bounded outbound push queue per connection; overflow closes with code `1013` |
 | `MaxSubscriptions` | `32` | Max active subscriptions per connection |
+| `ConnectionKeys` | `nil` | Names each connection, for example by user, so [`ws.CloseConnections`](/docs/how-to/websocket#close-connections-when-access-ends) can close it. Runs again every minute. Released after `v0.4.0` |
 
 ## gRPC (`grpc.Config`)
 
