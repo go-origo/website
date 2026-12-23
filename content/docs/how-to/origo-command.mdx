@@ -70,7 +70,7 @@ create routes/routes.go
 
 | Flag | Meaning |
 | --- | --- |
-| `--with=...` | Comma-separated channels and parts: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc` (default `http,cli,mcp`). `db` adds the database module and a `database/migrations` package; `db` and `grpc` add their nested modules to `go.mod` |
+| `--with=...` | Comma-separated channels and parts: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `sqlite`, `grpc` (default `http,cli,mcp`). `db` adds the database module on PostgreSQL and a `database/migrations` package; `sqlite` is the same on a [SQLite](/docs/how-to/database/setup#use-sqlite) file, with no server (after `v0.4.0`); `db`, `sqlite` and `grpc` add their nested modules to `go.mod` |
 | `--module path` | The module path (default: the directory's name) |
 | `--origo-version v` | The origo version `go.mod` requires (default: the version `origo` was built from) |
 | `--replace dir` | Point `go.mod` at an origo checkout in `dir` |
@@ -87,12 +87,12 @@ origo add ws cron db
 origo add --dry-run grpc hash cache
 ```
 
-Features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `grpc`, `hash`, `cache`, `mail`, `drive`, [`session`](/docs/how-to/session), [`queue`](/docs/how-to/queue).
+Features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `sqlite`, `grpc`, `hash`, `cache`, `mail`, `drive`, [`session`](/docs/how-to/session), [`queue`](/docs/how-to/queue).
 
-- Adding a channel (`http`, `cli`, `mcp`, `ws`, `cron`, `grpc`) inserts its field and import into `origo.Config` in `config/origo.go` (`ws` also adds `http`, `db` also adds `cli`).
-- `db` creates `database/migrations`.
+- Adding a channel (`http`, `cli`, `mcp`, `ws`, `cron`, `grpc`) inserts its field and import into `origo.Config` in `config/origo.go` (`ws` also adds `http`, `db` and `sqlite` also add `cli`).
+- `db` and `sqlite` create `database/migrations`.
 - Features the app already has are skipped, so running `origo add` twice changes nothing.
-- Any remaining step (`go get` at the framework version, `db` bootstrap wiring, `hash`/`cache`/`mail`/`drive`/`session` imports, `queue` channel and migration) is printed clearly. `origo add` never overwrites a file.
+- Any remaining step (`go get` at the framework version, the bootstrap wiring of `db` or `sqlite`, `hash`/`cache`/`mail`/`drive`/`session` imports, `queue` channel and migration) is printed clearly. `origo add` never overwrites a file.
 
 `add` is one of `origo`'s own commands: run `origo -- add` to reach an app command of that name.
 

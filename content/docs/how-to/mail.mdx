@@ -157,10 +157,6 @@ A separate module, so the AWS SDK for Go v2 stays out of apps that do not use it
 go get github.com/go-origo/origo/mail/ses
 ```
 
-<Callout type="warn" title="Not released yet">
-  Until the first release after `v0.3.0`, install both modules from `main`: `go get github.com/go-origo/origo/mail@main github.com/go-origo/origo/mail/ses@main`.
-</Callout>
-
 ```dotenv title=".env"
 MAIL_DRIVER=ses
 MAIL_URL=ses://default?region=eu-west-1

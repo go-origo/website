@@ -52,15 +52,13 @@ All settings are in [Configuration → Database](/docs/reference/configuration#d
 
 ## Use SQLite
 
+After `v0.4.0`, `origo new --with=http,cli,sqlite` creates an app that is already set up this way, and `origo add sqlite` prints the steps for an existing one.
+
 The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), with no cgo and no server:
 
 ```bash
 go get github.com/go-origo/origo/database/sqlite
 ```
-
-<Callout type="warn" title="Not released yet">
-  Until the first release after `v0.3.0`, install origo, the driver and the migration runner from `main`: `go get github.com/go-origo/origo@main github.com/go-origo/origo/database/sqlite@main github.com/go-origo/origo/database/migrate@main`.
-</Callout>
 
 ```go title="bootstrap/options.go"
 import "github.com/go-origo/origo/database/sqlite"

@@ -279,6 +279,39 @@ A client with a valid `session` cookie gets the output. An anonymous client stil
 
 The `Origin` check is not authentication either: clients that send no `Origin` header (most non-browser clients) are never blocked by it. Protect every method that needs a user with a resolver like the one above.
 
+## Close connections when access ends
+
+A connection opened with a session of [`origo/session`](/docs/how-to/session) closes by itself, with code `1008`, when that session ends: at a logout, a login or another change of session ID, or its expiry. Other devices of the same user stay connected.
+
+<Callout type="warn" title="Not released yet">
+  Until the first release after `v0.4.0`, install origo and the session module from `main`: `go get github.com/go-origo/origo@main github.com/go-origo/origo/session@main`.
+</Callout>
+
+To close connections for another reason, such as a blocked user, give each one a key when it opens:
+
+```go
+cfg.WS = &ws.Config{ConnectionKeys: func(ctx context.Context) []string {
+	return []string{session.UserID(ctx)}
+}}
+```
+
+Then close them by key from any command, middleware or worker of the app:
+
+```go
+if err := users.Block(ctx, in.ID); err != nil {
+	return err
+}
+if err := ws.CloseConnections(ctx, strconv.FormatInt(in.ID, 10)); err != nil {
+	return err
+}
+```
+
+- Revoke access first and close after: the client reconnects at once, and must then be refused.
+- Closing ends the subscriptions of the connection and cancels its running calls, including the calling command if it runs on one of them.
+- Inside a [`db.Transaction`](/docs/how-to/database/transactions), connections close after the commit.
+- With several instances, set `origo.Config.Broker` to a [shared broker](#brokers-fanout-and-slow-consumers), which carries the close to the others. Without it, only the connections of the current process close.
+- `ConnectionKeys` runs again every minute, and a connection closes when a key it had is missing. That also covers a message the broker lost. Return the same keys when you can't tell, for example because a lookup failed.
+
 ## Configure a public endpoint
 
 Every handshake goes through two checks before the upgrade. A request that fails either one gets `403 host or origin not allowed`.
@@ -338,6 +371,7 @@ The connection itself closes with these codes:
 | `1001` | Server shutdown, or no frame (pongs included) within `IdleTimeout` |
 | `1002` | Protocol violation (unknown opcode, bad fragmentation, reserved bits) |
 | `1007` | Text message that is not valid UTF-8, or invalid compressed data |
+| `1008` | The session of the connection ended, or [`ws.CloseConnections`](#close-connections-when-access-ends) closed it |
 | `1009` | Message larger than `MaxMessageBytes`, or too many fragments |
 | `1013` | Slow consumer (`MaxPending` outbound push queue overflow) |
 
@@ -382,6 +416,7 @@ class OrigoSocket {
       for (const p of this.pending.values()) p.reject({ code: "disconnected" });
       this.pending.clear();
       // 1001: server shutdown or idle timeout. 1013: slow consumer. Reconnect and re-subscribe.
+      // 1008: the session ended. Send the user to the login page instead.
       if (e.code === 1001 || e.code === 1006 || e.code === 1013) setTimeout(() => this.connect(), 1000);
     };
   }

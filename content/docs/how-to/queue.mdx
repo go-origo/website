@@ -8,8 +8,8 @@ description: Dispatch typed commands in a PostgreSQL transaction, run workers, r
 The queue channel runs on River and the app's default [PostgreSQL connection](/docs/how-to/database/setup). SQLite returns `db.ErrUnsupported`.
 
 ```bash
-go get github.com/go-origo/origo@main github.com/go-origo/origo/queue@main \
-  github.com/go-origo/origo/database/postgres@main github.com/go-origo/origo/database/migrate@main
+go get github.com/go-origo/origo/queue \
+  github.com/go-origo/origo/database/postgres github.com/go-origo/origo/database/migrate
 ```
 
 Import `github.com/go-origo/origo/queue` and add `queue.New()` to `origo.Config.Channels`:
