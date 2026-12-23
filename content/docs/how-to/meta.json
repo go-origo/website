@@ -13,6 +13,8 @@
     "database",
     "hash",
     "cache",
+    "session",
+    "queue",
     "mail",
     "drive",
     "http-openapi",

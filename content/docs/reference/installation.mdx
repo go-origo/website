@@ -1,6 +1,6 @@
 ---
 title: Installation & packages
-description: Install the origo command, then the framework packages and the optional gRPC, database, hash, cache, mail and drive modules.
+description: Install the origo command, then the framework packages and the optional gRPC, database, hash, cache, mail, drive, session and queue modules.
 ---
 
 ## Requirements
@@ -131,6 +131,23 @@ go get github.com/go-origo/origo/drive/s3
 ```
 
 See [Store files](/docs/how-to/drive).
+
+### Sessions
+
+```bash
+go get github.com/go-origo/origo@main github.com/go-origo/origo/session@main
+```
+
+Memory, file and encrypted-cookie sessions come with the module. See [Keep browser sessions](/docs/how-to/session) for the database and Redis drivers.
+
+### Background jobs
+
+```bash
+go get github.com/go-origo/origo@main github.com/go-origo/origo/queue@main \
+  github.com/go-origo/origo/database/postgres@main github.com/go-origo/origo/database/migrate@main
+```
+
+See [Run background jobs](/docs/how-to/queue) to migrate the PostgreSQL tables and start workers.
 
 ### Distributed event brokers
 

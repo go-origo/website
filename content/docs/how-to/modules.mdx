@@ -61,7 +61,7 @@ func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.NoErrors) {
 }
 ```
 
-`From` needs the `ctx` of a command, or of `Call`. Outside one it fails:
+`From` needs the `ctx` of a command, of a direct `Call`, or of an HTTP request in middleware and mounted handlers. With an unrelated context it fails:
 
 ```text
 origo: mail: ctx is not from a command of an origo app
@@ -203,6 +203,12 @@ Modules      database (postgres, postgres://db:5432/todos), mail (smtp.example.c
 ```
 
 `about --json` lists each module with its description under `moduleInfo`. The database module describes itself as its driver and the database without credentials or options, or `not configured`. `Describe` may be nil.
+
+## Add HTTP middleware
+
+Set `Middleware` on `origo.Module[C, T]` when the module needs to wrap every HTTP request. It takes the state returned by `Start` and returns a `func(http.Handler) http.Handler`. It runs inside `web.Config.Middleware`, around routes and mounted handlers. Apps without HTTP skip it.
+
+The [session module](/docs/how-to/session) uses this hook to load a session before the command and save it before the response headers go out.
 
 ## Shutdown
 

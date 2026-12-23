@@ -23,6 +23,8 @@ const sources: Record<string, string> = {
   cache: "cache/cache.go",
   mail: "mail/mail.go",
   drive: "drive/drive.go",
+  session: "session/session.go",
+  queue: "queue/queue.go",
 };
 
 function goFields(file: string): Set<string> {
