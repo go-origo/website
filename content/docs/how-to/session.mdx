@@ -1,0 +1,106 @@
+---
+title: Keep browser sessions
+description: Keep data between HTTP requests, rotate the session ID at login, flash a message and share sessions across instances with a database or Redis.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo@main github.com/go-origo/origo/session@main
+```
+
+Importing `github.com/go-origo/origo/session` registers the [module](/docs/how-to/modules). It adds its own HTTP middleware. The default driver keeps sessions in memory, so a restart ends them.
+
+## Read and write a value
+
+In the command that saves a preference:
+
+```go
+session.Put(ctx, "theme", "dark")
+```
+
+On the next request from the same browser:
+
+```go
+theme := session.ValueOr(ctx, "theme", "light")
+```
+
+Use `session.Value[string](ctx, "theme")` for the value and a boolean, `Pull[string]` to read it once and remove it, or `Forget(ctx, "theme")` to remove it without reading it.
+
+A new visitor gets a cookie only when you store something. The middleware loads the session before the command and saves it once, just before sending the headers. A failed load or save returns a `500` problem response. Concurrent requests don't wait for each other. The last write wins.
+
+<Callout type="warn" title="Write before the first item">
+  A [stream](/docs/how-to/http-openapi) sends the headers with its first item. Later writes such as <code>Put</code> are dropped and logged. <code>SetUser</code>, <code>Regenerate</code> and <code>Invalidate</code> return <code>session.ErrCommitted</code>.
+</Callout>
+
+## Log in and out
+
+Once you've checked the credentials, pass the user's ID as a string:
+
+```go
+if err := session.SetUser(ctx, strconv.FormatInt(user.ID, 10)); err != nil {
+	return err
+}
+```
+
+`SetUser` changes the session ID and restarts the absolute lifetime. Read the user back with `session.UserID(ctx)` (empty for a guest). To log out, return the error from `session.Invalidate(ctx)`. Use `session.Regenerate(ctx)` to change the ID without changing the user.
+
+By default a session expires after two hours of inactivity or 24 hours from creation or login, whichever comes first. The cookie is `Secure` and `HttpOnly`, with `SameSite=Lax`.
+
+An unsafe cross-origin request carrying the session cookie gets a `403` by default. Without the cookie it runs without a session, so `SetUser` returns `session.ErrNoSession`. To trust a frontend on another origin, set `session.Config.CrossOrigin` in `Configure`. If you also set `web.Config.CrossOrigin`, both checks apply.
+
+## Show a message once
+
+```go
+session.Flash(ctx, "notice", "Profile saved")
+```
+
+Read it with `session.Value[string](ctx, "notice")`. It disappears after the next request that uses the session. For another redirect, call `session.Keep(ctx, "notice")` or `session.Reflash(ctx)` for all flash data.
+
+## Choose a store
+
+With `memory` or `file`, the cookie holds a random token. For files, set `SESSION_DRIVER=file` and `SESSION_URL` to the directory.
+
+To share sessions across instances, install the driver you need and register it in `Configure`:
+
+```bash
+go get github.com/go-origo/origo/session/database@main
+go get github.com/go-origo/origo/session/redis@main
+```
+
+```go
+import (
+	"github.com/go-origo/origo/session/database"
+	"github.com/go-origo/origo/session/redis"
+)
+
+origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver, redis.Driver}
+```
+
+- **Database.** Set `SESSION_DRIVER=database` and call `database.CreateTable(ctx)` in a [migration](/docs/how-to/database/migrations). The default table is `sessions`. The driver uses the default PostgreSQL or SQLite connection outside your transaction, so a rollback doesn't undo a login.
+- **Redis.** Set `SESSION_DRIVER=redis` and `SESSION_URL=redis://localhost:6379/0`. Give each app sharing the database its own `SESSION_PREFIX`.
+
+With `SESSION_DRIVER=cookie`, the browser holds the encrypted data. Generate a key with `openssl rand -base64 32` and set `SESSION_KEY`. To rotate it, keep the old key in `SESSION_PREVIOUS_KEYS` until the old sessions expire.
+
+<Callout type="warn" title="Revoking a cookie">
+  A copy of an encrypted cookie still works after logout until it expires. Choose a server-side store when logout must revoke the token.
+</Callout>
+
+See [Session configuration](/docs/reference/configuration#session-sessionconfig) for the other settings.
+
+## Read a session over WebSocket
+
+A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, origo checks expiry and, for server-side stores, whether the session still exists. A logout or rotation takes effect on the next call. A failed store read hides the session for that call only. `SetUser`, `Regenerate` and `Invalidate` return `session.ErrReadOnly` on a read-only session.
+
+## Test a session
+
+Use `sessiontest.NewBrowser(c)` from `github.com/go-origo/origo/session/sessiontest` to keep cookies between requests of an [origotest client](/docs/how-to/testing). For a direct `Call`, give it a session in the context:
+
+```go
+ctx := sessiontest.Start(t, map[string]any{"theme": "dark"})
+_, err := login.Call(ctx, in)
+if err != nil {
+	t.Fatal(err)
+}
+sessiontest.AssertRegenerated(ctx, t)
+```

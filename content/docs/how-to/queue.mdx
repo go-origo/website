@@ -1,0 +1,144 @@
+---
+title: Run background jobs
+description: Dispatch typed commands in a PostgreSQL transaction, run workers, retry failed jobs and test dispatches without a database.
+---
+
+## Install
+
+The queue channel runs on River and the app's default [PostgreSQL connection](/docs/how-to/database/setup). SQLite returns `db.ErrUnsupported`.
+
+```bash
+go get github.com/go-origo/origo@main github.com/go-origo/origo/queue@main \
+  github.com/go-origo/origo/database/postgres@main github.com/go-origo/origo/database/migrate@main
+```
+
+Import `github.com/go-origo/origo/queue` and add `queue.New()` to `origo.Config.Channels`:
+
+```go
+Channels: []core.Channel{queue.New()},
+```
+
+Add a [migration](/docs/how-to/database/migrations) for River's tables and `queue_batches`. River runs its own migration steps, so leave the outer transaction off:
+
+```go
+migrate.Migration{
+	Name:          "2026_01_02_150405_create_queue_tables",
+	Run:           queue.Migrate,
+	NoTransaction: true,
+}
+```
+
+Run `migrate` before starting the workers.
+
+## Dispatch a command
+
+Give the job a name and the input type of its command:
+
+```go title="emails/welcome.go"
+type WelcomeInput struct {
+	UserID int64 `json:"user_id" validate:"required"`
+}
+
+var Welcome = queue.Job[WelcomeInput]("emails.welcome")
+```
+
+Bind the command in `routes.Register`:
+
+```go
+a.Queue("emails.welcome", queue.Attempts(5)).Command(emails.SendWelcome)
+```
+
+From the command that creates the user:
+
+```go
+return emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: user.ID},
+	queue.Delay(time.Minute))
+```
+
+Inside `db.Transaction`, use the transaction's `ctx`. The worker sees the job only after commit. A rollback drops it. Dispatch inside a transaction on a named connection fails.
+
+`Dispatch` checks the input type and validation rules before inserting the job. The worker runs the command with its hooks, middleware, resolvers and validation. An `InTransform` or `Validate` method runs only on the worker.
+
+<Callout type="warn" title="A job can run twice">
+  A worker can stop after sending the email and before recording completion. Make the command safe to repeat. The input is stored as plain JSON and the error text is saved with the job. Pass IDs and keep secrets out of both.
+</Callout>
+
+## Schedule a job and skip duplicates
+
+Pass `queue.At(when)` instead of `queue.Delay(d)` to run a job at a given time. To skip a second welcome email while the first is waiting, running or due for retry:
+
+```go
+return emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: user.ID}, queue.Unique())
+```
+
+`queue.Unique()` compares the job name and input. Use `queue.UniqueBy(key)` to compare a key instead of the input. Once the first job finishes, a new dispatch can run again.
+
+For a search index that changes with every edit, `queue.Debounce(key, 5*time.Second, time.Minute)` replaces the waiting job with the latest edit. It waits five seconds after the last edit and at most a minute from the first. Leave out `Delay` and `At` when using `Debounce`.
+
+## Run workers
+
+Serving the app also runs up to five jobs at a time on `default`. To give email its own workers, name both queues in `.env`:
+
+```dotenv
+QUEUE_QUEUES=default=5,mail=2
+```
+
+Add `queue.On("mail")` to the binding:
+
+```go
+a.Queue("emails.welcome", queue.On("mail"), queue.Attempts(5)).Command(emails.SendWelcome)
+```
+
+A queue missing from the list fails `Build()`. A count of zero lets that process dispatch without running jobs. Workers share the database pool with commands. Leave room in `DATABASE_MAX_CONNECTIONS` for jobs that need another connection inside a transaction.
+
+To run workers separately, enable the CLI and embed `queue.Console[App]` next to `core.Core[App]`. For example, with a binary named `app`:
+
+```bash
+QUEUE_QUEUES=default=0,mail=0 ./app
+QUEUE_QUEUES=default=5,mail=2 ./app queue:work
+```
+
+Run these in separate processes. Use `queue:work --queue=mail --stop-when-empty` to drain just the mail queue. See [Queue configuration](/docs/reference/configuration#queue-queueconfig) for timeouts and polling.
+
+## Handle failures
+
+By default a worker tries a job up to 25 times with increasing delays. Override the policy on the binding with `queue.Attempts`, `queue.Backoff` and `queue.Timeout`.
+
+- Return `queue.Discard(err)` to give up immediately. An error in the `invalid` category is final too.
+- Return `queue.Snooze(time.Minute)` to try later without spending an attempt. A rate limit with a `Retry-After` header works the same way.
+- Use `queue.AttemptOf(ctx)` to inspect the current attempt and `queue.OnFailure` to run a callback when the job is given up.
+
+Failed jobs stay in PostgreSQL. Inspect them and retry one by ID:
+
+```bash
+./app queue:stats
+./app queue:failed
+./app queue:retry --id=42
+```
+
+`queue:forget --id=42` deletes one failed job. `queue:flush` removes failed jobs and finished batches. `queue:clear --queue=mail` deletes waiting jobs. To stop taking new jobs without deleting them, use `queue:pause --queue=mail` and then `queue:resume --queue=mail`.
+
+## Queue an event listener
+
+Bind the listener to a job name. Dispatching the event queues the listener in the caller's transaction:
+
+```go
+a.On(orders.Paid).Queue("orders.invoice").Command(orders.SendInvoice)
+```
+
+For work that must run in order, build each job with `job.With(in)` and call `queue.Chain(first, second).Dispatch(ctx)`. The next job is queued when the previous one completes successfully. For independent jobs, `queue.Batch` groups them with `Then`, `Catch` and `Finally` callbacks.
+
+## Test a dispatch
+
+Use `github.com/go-origo/origo/queue/queuetest` with an [origotest client](/docs/how-to/testing). The fake records jobs after commit without a queue database:
+
+```go
+opts, jobs := queuetest.Isolate(bootstrap.Options())
+c := origotest.New(t, opts)
+c.HTTP("POST /users", origotest.JSON(in)).OK()
+queuetest.AssertDispatched(t, jobs, emails.Welcome, func(in emails.WelcomeInput) bool {
+	return in.UserID == 1
+})
+```
+
+Call `jobs.Drain(t)` to run the recorded jobs.

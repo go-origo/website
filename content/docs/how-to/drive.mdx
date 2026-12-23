@@ -90,11 +90,12 @@ Commands don't take multipart form data, so receive a browser upload in a raw [`
 ```go
 app.HTTP("POST /avatar").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
-	_, header, err := r.FormFile("avatar")
+	file, header, err := r.FormFile("avatar")
 	if err != nil {
 		http.Error(w, "invalid upload", http.StatusBadRequest)
 		return
 	}
+	defer file.Close()
 	path, err := drive.PutUpload(r.Context(), "avatars", header,
 		drive.WithAllowedTypes("image/png", "image/jpeg"),
 		drive.WithMaxBytes(5<<20),
@@ -106,6 +107,8 @@ app.HTTP("POST /avatar").Handler(http.HandlerFunc(func(w http.ResponseWriter, r 
 	_, _ = io.WriteString(w, path)
 }))
 ```
+
+origo removes temporary multipart files when the handler returns, including behind `RequestID`. Finish copying the upload before returning. For a [background job](/docs/how-to/queue), pass the stored path.
 
 A raw handler checks nothing by itself: put it behind your [auth middleware](/docs/how-to/middleware-and-di) like any other route.
 

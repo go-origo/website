@@ -28,7 +28,7 @@ origo.Run(origo.Options[core.App]{
 | `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
 | `Broker` | `nil` | Shared `core.Broker` required for WS subscriptions or a nonempty `Broadcast` list |
 | `Broadcast` | `nil` | `[]core.EventSpec` for publishing events without local WS subscriptions. Grants no client access |
-| `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)`. They are added after the channels above |
+| `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)` and `queue.New()`. They are added after the channels above |
 | `Clock` | `nil` (`time.Now`) | `func() time.Time` returned by `core.Now(ctx)` in invocations and used by `schedule:list` (domain time only, never server timeouts). Frozen in tests with [`origotest.FreezeTime`](/docs/how-to/testing) |
 
 `origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
@@ -259,6 +259,46 @@ The [`drive` module](/docs/how-to/drive), read with `origo.Section[drive.Config]
 
 A `drive.DiskConfig` has its own `Driver`, `Root`, `URL`, `BaseURL`, `Visibility` and `Store`, and inherits none of them from the default disk.
 
+## Session (`session.Config`)
+
+The [`session` module](/docs/how-to/session), read with `origo.Section[session.Config](cfg)`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `session.Memory` | memory, file, cookie or a registered driver |
+| `Drivers` | `nil` | Additional drivers |
+| `URL` | `""` | Directory, table name or Redis URL |
+| `Prefix` | `""` | Key prefix for shared stores |
+| `Store` | `nil` | Custom store in place of the driver |
+| `Lifetime` | `2h` | Idle lifetime |
+| `AbsoluteLifetime` | `24h` | Maximum lifetime since creation or login, negative to disable |
+| `ExpireOnClose` | `false` | Drop the cookie on browser close |
+| `SaveUninitialized` | `false` | Start a session even without a write |
+| `Encrypt` | `false` | Encrypt stored data (always on for cookie) |
+| `Key` | `""` | Base64-encoded 32-byte encryption key |
+| `PreviousKeys` | `nil` | Comma-separated keys for decryption |
+| `Cipher` | `nil` | Custom cipher in place of the keys |
+| `CookieName` | `"origo_session"` | Cookie name |
+| `Path` | `"/"` | Cookie path |
+| `Domain` | `""` | Cookie domain |
+| `Secure` | `true` | Send over HTTPS only |
+| `HTTPOnly` | `true` | Hide the cookie from scripts |
+| `SameSite` | `"lax"` | lax, strict or none |
+| `Partitioned` | `false` | Keep a separate cookie per top-level site |
+| `CrossOrigin` | `nil` | Cross-origin protection for session requests, no other origin trusted by default |
+
+## Queue (`queue.Config`)
+
+The [`queue` module](/docs/how-to/queue), read with `origo.Section[queue.Config](cfg)`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Queues` | `nil` | Worker counts by queue, e.g. default=5,mail=2 (default=5 when unset) |
+| `Attempts` | `25` | Maximum attempts per job |
+| `Timeout` | `1m` | Time limit per attempt |
+| `PollInterval` | `1s` | Time between polls by idle workers |
+| `ShutdownTimeout` | `30s` | Time for running jobs to finish on shutdown |
+
 ## Environment variables & `.env`
 
 When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:
@@ -376,6 +416,27 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `DRIVE_<NAME>_URL` | `drive.Config.Disks[name].URL` | driver URL for each disk |
 | `DRIVE_<NAME>_BASE_URL` | `drive.Config.Disks[name].BaseURL` | `http` or `https` URL for each disk |
 | `DRIVE_<NAME>_VISIBILITY` | `drive.Config.Disks[name].Visibility` | `private` or `public` |
+| `SESSION_DRIVER` | `session.Config.Driver` | memory, file, cookie or a registered driver |
+| `SESSION_URL` | `session.Config.URL` | Directory, table name or Redis URL |
+| `SESSION_PREFIX` | `session.Config.Prefix` | Key prefix for shared stores |
+| `SESSION_LIFETIME` | `session.Config.Lifetime` | Idle lifetime |
+| `SESSION_ABSOLUTE_LIFETIME` | `session.Config.AbsoluteLifetime` | Maximum lifetime since creation or login, negative to disable |
+| `SESSION_EXPIRE_ON_CLOSE` | `session.Config.ExpireOnClose` | Drop the cookie on browser close |
+| `SESSION_ENCRYPT` | `session.Config.Encrypt` | Encrypt stored data (always on for cookie) |
+| `SESSION_KEY` | `session.Config.Key` | Base64-encoded 32-byte encryption key |
+| `SESSION_PREVIOUS_KEYS` | `session.Config.PreviousKeys` | Comma-separated keys for decryption |
+| `SESSION_COOKIE` | `session.Config.CookieName` | Cookie name |
+| `SESSION_PATH` | `session.Config.Path` | Cookie path |
+| `SESSION_DOMAIN` | `session.Config.Domain` | Cookie domain |
+| `SESSION_SECURE_COOKIE` | `session.Config.Secure` | Send over HTTPS only |
+| `SESSION_HTTP_ONLY` | `session.Config.HTTPOnly` | Hide the cookie from scripts |
+| `SESSION_SAME_SITE` | `session.Config.SameSite` | lax, strict or none |
+| `SESSION_PARTITIONED_COOKIE` | `session.Config.Partitioned` | Keep a separate cookie per top-level site |
+| `QUEUE_QUEUES` | `queue.Config.Queues` | Worker counts by queue, e.g. default=5,mail=2 (default=5 when unset) |
+| `QUEUE_ATTEMPTS` | `queue.Config.Attempts` | Maximum attempts per job |
+| `QUEUE_TIMEOUT` | `queue.Config.Timeout` | Time limit per attempt |
+| `QUEUE_POLL_INTERVAL` | `queue.Config.PollInterval` | Time between polls by idle workers |
+| `QUEUE_SHUTDOWN_TIMEOUT` | `queue.Config.ShutdownTimeout` | Time for running jobs to finish on shutdown |
 
 ### Check the environment
 

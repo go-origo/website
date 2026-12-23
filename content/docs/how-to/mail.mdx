@@ -241,6 +241,26 @@ MAIL_SES_URL=ses://default?region=eu-west-1
 
 To plug in a custom provider transport, register a `mail.Driver` in `Config.Drivers` or set `Config.Transport` in `Configure`. All fields are in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
 
+## Send in the background
+
+With the [queue channel](/docs/how-to/queue) installed, bind `mail.Deliver` once in `routes.Register`:
+
+```go
+a.Queue("mail.send").Command(mail.Deliver)
+```
+
+Build and validate the message in the calling command, then dispatch it with the same `ctx` so it joins the current database transaction:
+
+```go
+msg, err := mail.To(user).Queued(ctx, WelcomeMail{Name: user.Name})
+if err != nil {
+	return err
+}
+return queue.Job[mail.Queued]("mail.send").Dispatch(ctx, msg)
+```
+
+The job stores the whole message in PostgreSQL, including attachments and any links in the body. A retry can deliver the same email twice.
+
 ## Test with `mailtest`
 
 `mailtest.Isolate` replaces the default and named mailers with an in-memory `*mailtest.Fake` ready for [`origotest`](/docs/how-to/testing):
