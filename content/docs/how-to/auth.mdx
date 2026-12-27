@@ -50,7 +50,7 @@ type App struct {
 Every command reachable by clients (HTTP, WebSocket, MCP, or gRPC) must declare who may call it, or `Build()` fails at startup:
 
 - **Take the user as an input (`ext:"auth"`):** `User models.User` requires a login (guests get `401 Unauthenticated`); `User *models.User` is optional (`nil` for a guest).
-- **Guard without taking the user:** put the command or branch behind `.WithAuth()`.
+- **Guard without taking the user:** put the command or branch behind `.WithAuth()` (or `.WithVerified()` to also require a verified email address).
 - **Allow anyone:** mark the command or branch `.Public()`.
 
 ```go title="routes/routes.go"
@@ -123,6 +123,108 @@ func ChangePassword(ctx context.Context, in ChangePasswordInput) (core.NoOutput,
 ```
 
 `UpdatePassword` updates the password with a compare-and-swap on the previous hash (so a concurrent password change is never overwritten), keeps the current session logged in, calls `session.DestroyOtherSessions`, invalidates remember cookies on other devices, and closes WebSocket connections opened under other sessions.
+
+## Reset a forgotten password
+
+Password reset needs no session and does not depend on `origo/mail`: your app delivers the token in a callback (ideally queued so timing does not reveal whether an account exists).
+
+Create the token table in a [migration](/docs/how-to/database/migrations):
+
+```go title="database/migrations/migrations.go"
+migrate.Migration{
+	Name: "2026_12_26_100000_create_password_reset_tokens_table",
+	Run:  auth.CreatePasswordResetTokensTable,
+}
+```
+
+Issue tokens with `auth.SendPasswordReset` and consume them with `auth.ResetPassword`:
+
+```go title="users/reset.go"
+type ForgotInput struct {
+	Email string `json:"email" validate:"required,email"`
+}
+
+// POST /forgot-password (Public)
+func ForgotPassword(ctx context.Context, in ForgotInput) (core.NoOutput, core.NoErrors) {
+	err := auth.SendPasswordReset(ctx, in.Email, func(ctx context.Context, user *models.User, token string) error {
+		msg, err := mail.To(user).Queued(ctx, mails.ResetPassword{Email: user.Email, Token: token})
+		if err != nil {
+			return err
+		}
+		return jobs.SendMail.Dispatch(ctx, msg)
+	})
+	return core.NoOutput{}, err
+}
+
+type ResetInput struct {
+	Email    string `json:"email" validate:"required,email"`
+	Token    string `json:"token" validate:"required"`
+	Password string `json:"password" validate:"required,min=12"`
+}
+
+// POST /reset-password (Public)
+func ResetPassword(ctx context.Context, in ResetInput) (core.NoOutput, core.NoErrors) {
+	user, err := auth.ResetPassword[models.User](ctx, in.Email, in.Token, in.Password)
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	// Optional: log the user in immediately (previous sessions are revoked; this one stays)
+	err = auth.Login(ctx, user, false)
+	return core.NoOutput{}, err
+}
+```
+
+- `SendPasswordReset` throttles per folded login in `origo/cache` (`PasswordResetConfig.Throttle`, default `60s`) *before* looking up the account, returns `nil` for unknown accounts, stores only the SHA-256 of a 256-bit token (`TTL`, default `60m`), and deletes the token and clears the throttle if delivery fails.
+- `ResetPassword` validates the token before hashing the new password (avoiding argon2id DoS on bogus tokens), atomically consumes the token without deleting valid tokens on wrong guesses, updates the password via compare-and-swap, rotates `remember_token`, and after commit calls `session.DestroyUserSessions` to revoke every session and WebSocket connection.
+- Schedule `auth.PrunePasswordResetTokens(ctx)` in a daily [cron job](/docs/how-to/cron) to remove expired rows. For tests or apps without a database, set `PasswordReset.Tokens = auth.MemoryResetTokens()`.
+
+## Verify email addresses
+
+Email verification needs no extra database table: tokens are encrypted with `origo/hash` (`HASH_KEY`, accepting `HASH_PREVIOUS_KEYS` on rotation) and domain-separated from remember cookies.
+
+Add a nullable `email_verified_at` timestamp column to `users` and implement `auth.Verifiable` on your user model:
+
+```go title="models/user.go"
+func (u User) EmailForVerification() string { return u.Email }
+func (u User) EmailVerified() bool          { return u.EmailVerifiedAt != nil }
+```
+
+`auth.ModelUsers[U]` implements `auth.EmailVerifier[U]` automatically (updating `email_verified_at` via a `FOR UPDATE` compare-and-swap in `db.Transaction`).
+
+```go title="users/verify.go"
+// POST /email/verification-notification
+func ResendVerification(ctx context.Context, in struct {
+	User models.User `ext:"auth"`
+}) (core.NoOutput, core.NoErrors) {
+	err := auth.SendEmailVerification(ctx, &in.User, func(ctx context.Context, u *models.User, token string) error {
+		return mail.To(u).Send(ctx, mails.VerifyEmail{Name: u.Name, Token: token})
+	})
+	return core.NoOutput{}, err
+}
+
+// POST /email/verify (works behind WithAuth or on a Public route for cross-device links)
+func VerifyEmail(ctx context.Context, in struct {
+	Token string `json:"token" query:"token"`
+}) (models.User, core.NoErrors) {
+	u, err := auth.VerifyEmail[models.User](ctx, in.Token)
+	if err != nil {
+		return models.User{}, err
+	}
+	return *u, nil
+}
+```
+
+Protect commands or branches that require a verified address with `.WithVerified()`:
+
+```go title="routes/routes.go"
+verified := a.WithVerified().Branch()
+verified.HTTP("POST /posts").Command(posts.Create)
+```
+
+- Guests get `401 Unauthenticated`; signed-in unverified users get `403 EmailUnverified` (`"Your email address is not verified."`). Using `WithVerified()` when the user model does not implement `auth.Verifiable` fails `Build()`.
+- Tokens bind both the user ID and the trimmed, lowercased email address, so changing the user's email invalidates earlier links (including accented variants).
+- `SendEmailVerification` is a no-op for already-verified users and throttles per user (`EmailVerificationConfig.Throttle`, default `60s`, returning `429` with `Retry-After` and clearing the limit if delivery fails).
+- `VerifyEmail` rejects tokens belonging to another user when someone is logged in, works without a session on `Public()` routes, verifies idempotently, refreshes `auth.User(ctx)` in the same request, and dispatches `EmailVerified` after commit.
 
 ## Request guards (`auth.Via`)
 
@@ -208,11 +310,11 @@ a.On(auth.Event[auth.LoginFailed[models.User]]()).Command(audit.RecordFailure)
 a.On(auth.Event[auth.LoginThrottled]()).Command(audit.AlertThrottle)
 ```
 
-Available events: `Registered[U]` (for your app to dispatch after sign-up), `AttemptingLogin`, `CredentialsValidated[U]`, `LoginFailed[U]`, `LoginThrottled`, `LoggedIn[U]`, `UserAuthenticated[U]`, `LoggedOut[U]`, `CurrentDeviceLoggedOut[U]`, and `OtherDevicesLoggedOut[U]`. The `User` field carries `json:"-"`, so queued listeners receive only non-user fields unless you dispatch your own payload.
+Available events: `Registered[U]` (for your app to dispatch after sign-up), `AttemptingLogin`, `CredentialsValidated[U]`, `LoginFailed[U]`, `LoginThrottled`, `LoggedIn[U]`, `UserAuthenticated[U]`, `LoggedOut[U]`, `CurrentDeviceLoggedOut[U]`, `OtherDevicesLoggedOut[U]`, `PasswordResetRequested[U]`, `PasswordResetThrottled`, `PasswordReset[U]`, `EmailVerificationSent[U]`, `EmailVerificationThrottled`, and `EmailVerified[U]`. The `User` field carries `json:"-"`, so queued listeners receive only non-user fields unless you dispatch your own payload.
 
 ## WebSocket behavior
 
-On [WebSocket](/docs/how-to/websocket), the session is read-only (`Attempt`, `Login`, `Logout`, and `UpdatePassword` return `session.ErrReadOnly`). Logging out or changing a password closes affected WebSocket connections with code `1008`, propagating across instances through `origo.Config.Broker` and checked periodically against the store. For credentials authenticated by `Config.Guard`, register your own keys in `ws.Config.ConnectionKeys`.
+On [WebSocket](/docs/how-to/websocket), the session is read-only (`Attempt`, `Login`, `Logout`, and `UpdatePassword` return `session.ErrReadOnly`). Logging out, changing a password, or resetting a password closes affected WebSocket connections with code `1008`, propagating across instances through `origo.Config.Broker` and checked periodically against the store. For credentials authenticated by `Config.Guard`, register your own keys in `ws.Config.ConnectionKeys`.
 
 ## Test authenticated commands
 
