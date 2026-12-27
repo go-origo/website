@@ -152,28 +152,19 @@ cache.Throttle[core.NoInput]("export", nil, cache.Limit{Max: 10, Per: time.Hour}
 
 ### Limit by client address
 
-The address is not a command input, so HTTP middleware puts it in the context:
+`core.ClientNetwork(ctx)` returns the caller's network—the IPv4 address or the IPv6 `/64` prefix—on HTTP, WebSocket, MCP over HTTP, and gRPC (and the zero `netip.Prefix` on CLI, Cron, and direct `Call`):
 
 ```go
-type clientIPKey struct{}
-
-func withClientIP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip)))
-	})
+func byClientNetwork(ctx context.Context, _ core.NoInput) string {
+	return core.ClientNetwork(ctx).String()
 }
 
-func byClientIP(ctx context.Context, _ core.NoInput) string {
-	ip, _ := ctx.Value(clientIPKey{}).(string)
-	return ip
-}
+a.HTTP("POST /login").
+	With(cache.Throttle("login", byClientNetwork, cache.Limit{Max: 20, Per: time.Minute})).
+	Command(users.Login)
 ```
 
-Add `withClientIP` to `web.Config.Middleware`. Behind a proxy, put `middleware.RealIP` before it, or every client shares the proxy's address. Calls from other channels have no address and share one count.
+Use `core.ClientAddr(ctx)` when you need the exact `netip.Addr` (for audit logs or events) instead of the `/64` bucket. Behind a reverse proxy, add `middleware.RealIP` to `web.Config.Middleware` so both functions see the client's address rather than the proxy's. Calls from channels without a network address share one count.
 
 ## Limit failed logins
 

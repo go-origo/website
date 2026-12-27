@@ -25,6 +25,7 @@ const sources: Record<string, string> = {
   drive: "drive/drive.go",
   session: "session/session.go",
   queue: "queue/queue.go",
+  auth: "auth/auth.go",
 };
 
 function goFields(file: string): Set<string> {

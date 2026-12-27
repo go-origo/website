@@ -300,6 +300,17 @@ The [`queue` module](/docs/how-to/queue), read with `origo.Section[queue.Config]
 | `PollInterval` | `1s` | Time between polls by idle workers |
 | `ShutdownTimeout` | `30s` | Time for running jobs to finish on shutdown |
 
+## Auth (`auth.Config`)
+
+The [`auth` module](/docs/how-to/auth), read with `origo.Section[auth.Config](cfg)`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Username` | `"email"` | Column users log in with, and the field `Attempt` reports credential errors on |
+| `RememberFor` | `400d` | Lifetime of the encrypted `remember_web` cookie (at least `1s`) |
+| `Users` | `auth.ModelUsers[U]` | Custom `auth.Users[U]` implementation for finding and updating users |
+| `Guard` | session only | Request guard chain built with `auth.Via(...).Or(...).OrSession()` |
+
 ## Environment variables & `.env`
 
 When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:

@@ -140,6 +140,16 @@ go get github.com/go-origo/origo/session
 
 Memory, file and encrypted-cookie sessions come with the module. See [Keep browser sessions](/docs/how-to/session) for the database and Redis drivers.
 
+### Authentication
+
+Installed separately so `golang.org/x/text` and `golang.org/x/crypto` (via `hash`) stay out of the root module:
+
+```bash
+go get github.com/go-origo/origo/auth
+```
+
+See [Authenticate & authorize users](/docs/how-to/auth).
+
 ### Background jobs
 
 ```bash

@@ -1,0 +1,228 @@
+---
+title: Authenticate & authorize users
+description: Log users in with sessions or custom request guards, require login on commands, write policies as plain functions, and test as any user.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/auth
+```
+
+`origo/auth` integrates with [sessions](/docs/how-to/session), [password hashing](/docs/how-to/hash), [cache](/docs/how-to/cache), and [origo/database](/docs/how-to/database/setup). Importing it registers the `auth` [module](/docs/how-to/modules).
+
+## Wire your user model and app
+
+Implement `auth.Authenticatable` on value receivers of your user model:
+
+```go title="models/user.go"
+type User struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Email         string    `json:"email"`
+	Password      string    `json:"-"`
+	RememberToken *string   `json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+func (u User) AuthPassword() string   { return u.Password }
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+	return *u.RememberToken
+}
+```
+
+Embed `auth.Auth[App, models.User]` in your `App` type. Put it before any extension whose hooks read the logged-in user, because hooks run in field order:
+
+```go title="app/app.go"
+type App struct {
+	core.Core[App]
+	auth.Auth[App, models.User]
+}
+```
+
+## Protect commands
+
+Every command reachable by clients (HTTP, WebSocket, MCP, or gRPC) must declare who may call it, or `Build()` fails at startup:
+
+- **Take the user as an input (`ext:"auth"`):** `User models.User` requires a login (guests get `401 Unauthenticated`); `User *models.User` is optional (`nil` for a guest).
+- **Guard without taking the user:** put the command or branch behind `.WithAuth()`.
+- **Allow anyone:** mark the command or branch `.Public()`.
+
+```go title="routes/routes.go"
+a.Public().HTTP("POST /login").Command(users.Login)
+a.HTTP("GET /me").Command(users.Me) // takes User models.User `ext:"auth"`
+
+member := a.WithAuth().Branch()
+member.HTTP("POST /logout").Command(users.Logout)
+member.HTTP("POST /posts").Command(posts.Create)
+```
+
+```go title="users/me.go"
+type MeInput struct {
+	User models.User `ext:"auth"`
+}
+
+func Me(_ context.Context, in MeInput) (models.User, core.NoErrors) {
+	return in.User, nil
+}
+```
+
+Inside helpers or listeners below the command, read the current user with `auth.User[models.User](ctx)`, `auth.Check(ctx)`, `auth.ID(ctx)`, `auth.Authenticated(ctx)`, or `auth.ViaRemember(ctx)`. For CLI commands, cron jobs, or scripts without a logged-in user, attach one with `auth.WithUser(ctx, &user)`.
+
+## Log in, remember me, and log out
+
+`Attempt` and `AttemptThrottled` check credentials against `origo/hash` and start a browser session with `origo/session`:
+
+```go title="users/login.go"
+type LoginInput struct {
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required"`
+	Remember bool   `json:"remember"`
+}
+
+func Login(ctx context.Context, in LoginInput) (core.NoOutput, core.NoErrors) {
+	err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember,
+		cache.Limit{Max: 5, Per: time.Minute})
+	return core.NoOutput{}, err
+}
+```
+
+- Wrong credentials return a `422` validation error on `Config.Username` (`"email"` by default). An unknown account takes as long as a wrong password.
+- `AttemptThrottled` counts attempts per folded login (ignoring case, accents, and surrounding whitespace) and [`core.ClientNetwork(ctx)`](/docs/how-to/cache#limit-by-client-address), clearing the count on success.
+- If the stored hash uses older `HASH_*` parameters, `Attempt` rehashes it on login. Use `auth.Validate[models.User](ctx, login, password)` to check credentials without logging in or rehashing, and `auth.Login(ctx, &user, remember)` to log a user in directly (for example after registration).
+- Passing `remember: true` sets an encrypted `remember_web` cookie (400 days by default, requiring `HASH_KEY`). Passing `false` clears any existing remember cookie.
+- `auth.Logout(ctx)` ends the session and rotates `remember_token` so remember cookies on every device stop working. `auth.LogoutCurrentDevice(ctx)` ends only this browser's session.
+
+<Callout type="info" title="Session safety">
+  Sessions and remember cookies carry a SHA-256 fingerprint of the user's password hash. Changing the password immediately invalidates other sessions on every store, and looking up the user never consumes flash data or adds `Vary: Cookie` unless the command depends on the user.
+</Callout>
+
+## Change a password
+
+Verify the existing password in input validation with `auth.CurrentPassword` (or `auth.CheckPassword(ctx, password)`), then call `auth.UpdatePassword(ctx, newPassword)`:
+
+```go
+type ChangePasswordInput struct {
+	CurrentPassword string `json:"current_password" validate:"required"`
+	NewPassword     string `json:"new_password" validate:"required,min=12"`
+}
+
+func (in ChangePasswordInput) Validate(ctx context.Context) error {
+	return auth.CurrentPassword(ctx, "current_password", in.CurrentPassword)
+}
+
+func ChangePassword(ctx context.Context, in ChangePasswordInput) (core.NoOutput, core.NoErrors) {
+	err := auth.UpdatePassword(ctx, in.NewPassword)
+	return core.NoOutput{}, err
+}
+```
+
+`UpdatePassword` updates the password with a compare-and-swap on the previous hash (so a concurrent password change is never overwritten), keeps the current session logged in, calls `session.DestroyOtherSessions`, invalidates remember cookies on other devices, and closes WebSocket connections opened under other sessions.
+
+## Request guards (`auth.Via`)
+
+To authenticate API tokens, JWTs, or custom headers instead of (or alongside) browser sessions, set `auth.Config.Guard` with `auth.Via`:
+
+```go title="bootstrap/app.go"
+type Bearer struct {
+	Header string `http:"header=Authorization" ws:"header=Authorization" grpc:"meta=authorization"`
+}
+
+func byAPIToken(ctx context.Context, in Bearer) (*models.User, error) {
+	raw, ok := strings.CutPrefix(in.Header, "Bearer ")
+	if !ok || raw == "" {
+		return nil, nil
+	}
+	return apitokens.FindUser(ctx, raw) // nil, nil lets the next guard try
+}
+
+// Inside Configure:
+origo.Section[auth.Config](cfg).Guard = auth.Via(byAPIToken).OrSession()
+```
+
+- Guards run in order before any middleware (`BeforeResolving`), so middleware, resolvers, listeners, and the command all see the same user.
+- Return `(nil, nil)` to fall through to the next `.Or(...)` guard or `.OrSession()`.
+- Return a non-nil error to fail the request immediately (for example on a database outage), never silently turning an authenticated caller into a guest.
+
+## Authorize with policies
+
+Policies are plain functions returning `auth.Ability[models.User]` (guests are refused before running it) or `auth.GuestAbility[models.User]` (runs with `nil` for guests):
+
+```go title="policies/post.go"
+func UpdatePost(post *models.Post) auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return auth.Allow(user.ID == post.UserID)
+	}
+}
+
+func ViewPost(post *models.Post) auth.GuestAbility[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		if !post.Draft || (user != nil && user.ID == post.UserID) {
+			return nil
+		}
+		return auth.DenyAsNotFound() // 404, hiding that the draft exists
+	}
+}
+```
+
+Check a policy inside a command with `auth.Authorize` or `auth.Can` (or `auth.AuthorizeFor` / `auth.Allows` for an explicit user):
+
+```go
+if err := auth.Authorize[models.User](ctx, policies.UpdatePost(&post)); err != nil {
+	return models.Post{}, err
+}
+```
+
+Refusal helpers (`auth.Allow(false)`, `auth.Deny("reason")`, `auth.DenyAsNotFound()`, `auth.DenyWithStatus(status)`) return `*auth.Denial`, which every channel encodes automatically without declaring it in `core.Err[...]`.
+
+## Customize user lookup
+
+By default `auth.ModelUsers[U]` queries the model's table by `id` and `Config.Username` (`"email"`). Embed it in your own type to override individual methods—for example to exclude suspended accounts:
+
+```go
+type ActiveUsers struct{ auth.ModelUsers[models.User] }
+
+func (ActiveUsers) Find(ctx context.Context, id string) (*models.User, error) {
+	u, err := model.Query[models.User]().
+		Where(db.Eq("id", id), db.IsNull("suspended_at")).
+		First(ctx)
+	return auth.Found(&u, err)
+}
+
+// Inside Configure:
+origo.Section[auth.Config](cfg).Users = ActiveUsers{}
+```
+
+## Events
+
+Listen to authentication events with `auth.Event[E]()`:
+
+```go
+a.On(auth.Event[auth.LoggedIn[models.User]]()).Command(audit.RecordLogin)
+a.On(auth.Event[auth.LoginFailed[models.User]]()).Command(audit.RecordFailure)
+a.On(auth.Event[auth.LoginThrottled]()).Command(audit.AlertThrottle)
+```
+
+Available events: `Registered[U]` (for your app to dispatch after sign-up), `AttemptingLogin`, `CredentialsValidated[U]`, `LoginFailed[U]`, `LoginThrottled`, `LoggedIn[U]`, `UserAuthenticated[U]`, `LoggedOut[U]`, `CurrentDeviceLoggedOut[U]`, and `OtherDevicesLoggedOut[U]`. The `User` field carries `json:"-"`, so queued listeners receive only non-user fields unless you dispatch your own payload.
+
+## WebSocket behavior
+
+On [WebSocket](/docs/how-to/websocket), the session is read-only (`Attempt`, `Login`, `Logout`, and `UpdatePassword` return `session.ErrReadOnly`). Logging out or changing a password closes affected WebSocket connections with code `1008`, propagating across instances through `origo.Config.Broker` and checked periodically against the store. For credentials authenticated by `Config.Guard`, register your own keys in `ws.Config.ConnectionKeys`.
+
+## Test authenticated commands
+
+Use `authtest.ActingAs` from `github.com/go-origo/origo/auth/authtest` with an [origotest client](/docs/how-to/testing) to send a request as a user without logging in through a password form:
+
+```go
+c.HTTP("GET /me", authtest.ActingAs(t.Context(), &ana)).OK().JSON("name", "Ana")
+c.HTTP("POST /posts", authtest.ActingAs(t.Context(), &ana), origotest.JSON(in)).OK()
+```
+
+For full login/cookie flows across requests, pair `origotest` with `sessiontest.NewBrowser(c)`.
+
+See [Auth configuration](/docs/reference/configuration#auth-authconfig) for all fields.
