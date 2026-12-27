@@ -300,6 +300,19 @@ The [`queue` module](/docs/how-to/queue), read with `origo.Section[queue.Config]
 | `PollInterval` | `1s` | Time between polls by idle workers |
 | `ShutdownTimeout` | `30s` | Time for running jobs to finish on shutdown |
 
+## Notifications (`notifications.Config`)
+
+The [`notifications` module](/docs/how-to/notifications), read with `origo.Section[notifications.Config](cfg)`.
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Channels` | `nil` | Custom `notifications.Channel`s added by name, or replacing a built-in channel |
+| `SlackURL` | `""` | Default Slack incoming webhook URL used by `notifications.DefaultRoute` (`NOTIFICATIONS_SLACK_URL`) |
+| `WebhookURL` | `""` | Default webhook URL used by `notifications.DefaultRoute` (`NOTIFICATIONS_WEBHOOK_URL`) |
+| `Timeout` | `10s` (`notifications.DefaultTimeout`) | Caps each webhook and Slack HTTP request (`NOTIFICATIONS_TIMEOUT`) |
+| `AllowInsecureURLs` | `false` | Allows `http://`, `HTTP_PROXY`/`HTTPS_PROXY`, and non-public IP addresses for webhooks and Slack (`NOTIFICATIONS_ALLOW_INSECURE_URLS`); `deploy:check` warns when set |
+| `Logger` | `slog.Default()` | `*slog.Logger` used by the `log` channel and event listener errors |
+
 ## Environment variables & `.env`
 
 When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the current working directory (if present) and overlay the process environment. Precedence is:
@@ -438,6 +451,10 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `QUEUE_TIMEOUT` | `queue.Config.Timeout` | Time limit per attempt |
 | `QUEUE_POLL_INTERVAL` | `queue.Config.PollInterval` | Time between polls by idle workers |
 | `QUEUE_SHUTDOWN_TIMEOUT` | `queue.Config.ShutdownTimeout` | Time for running jobs to finish on shutdown |
+| `NOTIFICATIONS_SLACK_URL` | `notifications.Config.SlackURL` | Default Slack incoming webhook URL for `notifications.DefaultRoute` |
+| `NOTIFICATIONS_WEBHOOK_URL` | `notifications.Config.WebhookURL` | Default webhook URL for `notifications.DefaultRoute` |
+| `NOTIFICATIONS_TIMEOUT` | `notifications.Config.Timeout` | Go duration (`"10s"`) capping each webhook/Slack request |
+| `NOTIFICATIONS_ALLOW_INSECURE_URLS` | `notifications.Config.AllowInsecureURLs` | Boolean allowing `http://`, proxies, and non-public IP addresses |
 
 ### Check the environment
 

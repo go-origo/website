@@ -128,6 +128,8 @@ a.On(orders.Paid).Queue("orders.invoice").Command(orders.SendInvoice)
 
 For work that must run in order, build each job with `job.With(in)` and call `queue.Chain(first, second).Dispatch(ctx)`. The next job is queued when the previous one completes successfully. For independent jobs, `queue.Batch` groups them with `Then`, `Catch` and `Finally` callbacks.
 
+To queue emails or multi-channel notifications in the same transaction, bind `mail.Deliver` or `notifications.Deliver`: see [Send emails](/docs/how-to/mail#queue-emails-with-origoqueue) and [Send notifications](/docs/how-to/notifications#queue-per-channel-jobs).
+
 ## Test a dispatch
 
 Use `github.com/go-origo/origo/queue/queuetest` with an [origotest client](/docs/how-to/testing). The fake records jobs after commit without a queue database:

@@ -16,6 +16,7 @@
     "session",
     "queue",
     "mail",
+    "notifications",
     "drive",
     "http-openapi",
     "cli",

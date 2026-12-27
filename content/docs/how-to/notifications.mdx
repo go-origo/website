@@ -1,0 +1,215 @@
+---
+title: Send notifications
+description: Send one notification over mail, database, WebSocket broadcast, Slack, webhooks, and custom channels, queue per-channel jobs, and test with notificationtest.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/notifications
+```
+
+Importing `github.com/go-origo/origo/notifications` registers the `notifications` [module](/docs/how-to/modules). It depends only on `origo` and [`origo/mail`](/docs/how-to/mail), so apps do not pull River, database drivers, or cloud SDKs unless they use them.
+
+## Define a notification
+
+A `notifications.Notification` returns a stable `Type()` name and the channels to deliver on in `Via(ctx, notifiable)`, plus one method per channel it supports:
+
+```go title="notifications/invoice_paid.go"
+type InvoicePaid struct {
+	Invoice models.Invoice
+	AppURL  string
+}
+
+func (InvoicePaid) Type() string { return "invoice.paid" }
+
+func (InvoicePaid) Via(_ context.Context, _ any) []string {
+	return []string{
+		notifications.ChannelMail,
+		notifications.ChannelDatabase,
+		notifications.ChannelBroadcast,
+	}
+}
+
+func (n InvoicePaid) ToMail(_ context.Context, _ any) (mail.Mailable, error) {
+	return mail.Message{
+		Subject: fmt.Sprintf("Invoice #%d paid", n.Invoice.ID),
+		Text:    fmt.Sprintf("Thanks! Amount: %s", n.Invoice.Amount),
+	}, nil
+}
+
+func (n InvoicePaid) ToDatabase(_ context.Context, _ any) (any, error) {
+	return map[string]any{"invoice_id": n.Invoice.ID, "amount": n.Invoice.Amount}, nil
+}
+
+func (n InvoicePaid) ToBroadcast(ctx context.Context, to any) (any, error) {
+	return n.ToDatabase(ctx, to)
+}
+```
+
+Implement `MailerNotification` (`Mailer() string`) to send a notification through a named mailer from `mail.Config.Mailers`.
+
+## Route recipients
+
+A recipient tells each channel how to reach it:
+
+- **`mail.Addresser`** (`MailAddress() mail.Address`): works out of the box with `ChannelMail`, so existing user models need no extra methods.
+- **`notifications.Notifiable`** (`NotificationKey() string`): required by `ChannelDatabase` and `ChannelBroadcast`. Format keys with `notifications.Key("user", u.ID)` (`"user:42"`).
+- **`notifications.Router`** (`NotificationRoute(channel string) any`): supplies a webhook/Slack URL, custom channel address, or overrides a built-in route.
+
+```go title="models/user.go"
+func (u User) MailAddress() mail.Address { return mail.Addr(u.Email, u.Name) }
+func (u User) NotificationKey() string   { return notifications.Key("user", u.ID) }
+func (u User) NotificationRoute(channel string) any {
+	if channel == notifications.ChannelSlack {
+		return u.SlackWebhookURL
+	}
+	return nil
+}
+```
+
+To notify an address without a model, use `notifications.Route`. On-demand routes deliver over the channels they name and ignore `Via`:
+
+```go
+err := notifications.Route(notifications.ChannelMail, "ops@example.com").
+	Route(notifications.ChannelSlack, notifications.DefaultRoute).
+	Send(ctx, IncidentAlert{ID: id})
+```
+
+A missing route fails closed with `notifications.ErrNoRoute`—it is never silently skipped, and never falls back to `NOTIFICATIONS_SLACK_URL` or `NOTIFICATIONS_WEBHOOK_URL` unless you explicitly pass `notifications.DefaultRoute`. Let `Via` omit channels a user opted out of.
+
+## Send and handle partial failures
+
+```go
+err := notifications.Send(ctx, user, InvoicePaid{Invoice: inv})
+err = notifications.SendMany(ctx, admins, IncidentAlert{ID: id})
+err = notifications.To(user).Via(notifications.ChannelMail).Send(ctx, n)
+```
+
+`Send` builds and checks every `(recipient, channel)` message before sending the first one, so an unknown channel, missing route, invalid header/URL, or unconfigured database sends nothing at all. Once delivery starts, one channel failing does not stop the others, and `*notifications.SendError` lists both `Sent` and `Failed`:
+
+```go
+if err != nil {
+	if se, ok := errors.AsType[*notifications.SendError](err); ok {
+		slog.WarnContext(ctx, "partial delivery", "sent", len(se.Sent), "failed", len(se.Failed))
+	}
+}
+```
+
+Calling `Via()` with no arguments suppresses delivery completely.
+
+## Queue per-channel jobs
+
+With [origo/queue](/docs/how-to/queue), bind `notifications.Deliver` to a job and fan out one job per `(recipient, channel)` with `Queued` or `QueuedMany`:
+
+```go title="routes/routes.go"
+var Notify = queue.Job[notifications.Queued]("notifications.send")
+
+a.Queue("notifications.send").Command(notifications.Deliver)
+```
+
+```go title="invoices/pay.go"
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := markPaid(ctx, inv); err != nil {
+		return err
+	}
+	jobs, err := notifications.To(customer).Queued(ctx, InvoicePaid{Invoice: inv})
+	if err != nil {
+		return err
+	}
+	return Notify.DispatchMany(ctx, jobs) // rolls back if the transaction fails
+})
+```
+
+Each channel retries independently:
+
+- Permanently invalid or rejected messages (`ErrInvalid`, `ErrRejected`, HTTP 3xx/4xx, or `mail.ErrRejected` across all mailers) return `InvalidNotification`, so River discards the job at once.
+- A `429` response with `Retry-After` returns `RateLimited`, so River snoozes the job without using an attempt.
+- Retries are safe for `database` (idempotent `Upsert` on `id`, leaving `read_at` untouched) and `webhook` (each retry sends the same `Idempotency-Key` header).
+- Using `notifications.DefaultRoute` keeps configured Slack/webhook URLs out of the queued job JSON.
+
+## Store and read database notifications
+
+Create the `notifications` table in a [migration](/docs/how-to/database/migrations) (works on both PostgreSQL and SQLite):
+
+```go title="database/migrations/migrations.go"
+migrate.Migration{
+	Name: "2026_12_27_100000_create_notifications_table",
+	Run:  notifications.CreateNotificationsTable,
+}
+```
+
+Read and update a recipient's inbox through `notifications.For(user)`. Every method scopes queries to that recipient's `(notifiable_type, notifiable_id)`, so client-supplied IDs can never reach another user's rows:
+
+```go
+page, err := notifications.For(in.User).Unread().List(ctx, db.Cursor(in.Cursor, 20))
+unread, err := notifications.For(in.User).UnreadCount(ctx)
+err = notifications.For(in.User).MarkAsRead(ctx, in.ID)      // NotificationNotFound if not theirs
+n, err := notifications.For(in.User).MarkAllAsRead(ctx)
+err = notifications.For(in.User).Delete(ctx, in.ID)
+```
+
+Run `notifications.Prune(ctx, 90*24*time.Hour)` from a daily [cron job](/docs/how-to/cron) to delete old rows across all recipients.
+
+## Push over WebSocket
+
+`ChannelBroadcast` dispatches `notifications.Broadcast` (`core.KeyedEvent[BroadcastMessage]`) on `origo.Config.Broker`, keyed by the recipient's `NotificationKey`. Subscribe clients to their own key in `routes.Register`:
+
+```go
+a.WS("notifications").Subscribe(notifications.Broadcast, func(_ context.Context, in struct {
+	User models.User `ext:"auth"`
+}) (string, core.NoErrors) {
+	return in.User.NotificationKey(), nil
+})
+```
+
+The broadcast message carries the same `ID` as the database row, so a connected frontend can immediately mark it as read.
+
+## Webhooks and Slack
+
+Implement `WebhookNotification` (`ToWebhook`) or `SlackNotification` (`ToSlack`):
+
+```go
+func (n InvoicePaid) ToSlack(_ context.Context, _ any) (notifications.SlackMessage, error) {
+	return notifications.SlackMessage{Text: fmt.Sprintf("Invoice #%d paid", n.Invoice.ID)}.
+		Header("Invoice paid").
+		Section("*" + notifications.EscapeSlack(n.Invoice.Customer) + "* paid " + n.Invoice.Amount).
+		Button("View invoice", n.AppURL+"/invoices/"+strconv.FormatInt(n.Invoice.ID, 10)), nil
+}
+```
+
+<Callout type="info" title="SSRF protection">
+  By default, <code>webhook</code> and <code>slack</code> require <code>https://</code>, forbid credentials in URLs, disable proxies and redirect following, and check the resolved IP in <code>net.Dialer.Control</code> after DNS on every connection (blocking loopback, private, link-local, CGNAT, and RFC 6890 non-global ranges). Error messages never quote webhook URLs. Set <code>NOTIFICATIONS_ALLOW_INSECURE_URLS=true</code> only for local development or trusted internal networks (<code>deploy:check</code> warns when enabled).
+</Callout>
+
+## Add custom channels and listen to events
+
+Register custom channels (or replace a built-in one) in `Configure` via `notifications.Config.Channels`:
+
+```go
+origo.Section[notifications.Config](cfg).Channels = map[string]notifications.Channel{
+	"sms": smsChannel,
+}
+```
+
+Implement `notifications.QueueableChannel` (`Prepare` and `Deliver`) as well if the channel supports `Queued`. Listen to `notifications.Sent` and `notifications.Failed` with `a.On(...)` for metrics and alerts.
+
+## Test notifications
+
+Use `notificationtest.Isolate` from `github.com/go-origo/origo/notifications/notificationtest` with [origotest](/docs/how-to/testing). Messages are still built and validated, then recorded instead of sent:
+
+```go
+opts, sent := notificationtest.Isolate(bootstrap.Options())
+c := origotest.New(t, opts)
+c.HTTP("POST /invoices/1/pay").OK()
+
+notificationtest.AssertSentTo(t, sent, user, func(n InvoicePaid) bool {
+	return n.Invoice.ID == 1
+})
+notificationtest.AssertSentOn[InvoicePaid](t, sent, notifications.ChannelMail)
+notificationtest.AssertCount(t, sent, 3)
+```
+
+For custom channels, call `notificationtest.Run(t, ch, recipient, sample)` to verify the channel contract (including `QueueableChannel` when implemented).
+
+See [Notifications configuration](/docs/reference/configuration#notifications-notificationsconfig) for all settings and environment variables.
