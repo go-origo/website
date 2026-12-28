@@ -50,7 +50,7 @@ type App struct {
 Every command reachable by clients (HTTP, WebSocket, MCP, or gRPC) must declare who may call it, or `Build()` fails at startup:
 
 - **Take the user as an input (`ext:"auth"`):** `User models.User` requires a login (guests get `401 Unauthenticated`); `User *models.User` is optional (`nil` for a guest).
-- **Guard without taking the user:** put the command or branch behind `.WithAuth()` (or `.WithVerified()` to also require a verified email address).
+- **Guard without taking the user:** put the command or branch behind `.WithAuth()` (or `.RequireVerifiedEmail()` to also require a verified email address).
 - **Allow anyone:** mark the command or branch `.Public()`.
 
 ```go title="routes/routes.go"
@@ -137,7 +137,7 @@ migrate.Migration{
 }
 ```
 
-Issue tokens with `auth.SendPasswordReset` and consume them with `auth.ResetPassword`:
+Issue tokens with `auth.SendResetLinkWith` and consume them with `auth.ResetPassword`:
 
 ```go title="users/reset.go"
 type ForgotInput struct {
@@ -146,7 +146,7 @@ type ForgotInput struct {
 
 // POST /forgot-password (Public)
 func ForgotPassword(ctx context.Context, in ForgotInput) (core.NoOutput, core.NoErrors) {
-	err := auth.SendPasswordReset(ctx, in.Email, func(ctx context.Context, user *models.User, token string) error {
+	err := auth.SendResetLinkWith(ctx, in.Email, func(ctx context.Context, user *models.User, token string) error {
 		msg, err := mail.To(user).Queued(ctx, mails.ResetPassword{Email: user.Email, Token: token})
 		if err != nil {
 			return err
@@ -174,19 +174,21 @@ func ResetPassword(ctx context.Context, in ResetInput) (core.NoOutput, core.NoEr
 }
 ```
 
-- `SendPasswordReset` throttles per folded login in `origo/cache` (`PasswordResetConfig.Throttle`, default `60s`) *before* looking up the account, returns `nil` for unknown accounts, stores only the SHA-256 of a 256-bit token (`TTL`, default `60m`), and deletes the token and clears the throttle if delivery fails.
+- `SendResetLinkWith` finds the user with `Users.FindByEmail` (the `email` column, also when users log in with a username) and returns `nil` without calling your function when no account has the address, or when the user got a token less than `PasswordResetConfig.Throttle` ago (default `60s`). Answer the same in every case. The wait belongs to the user, so to limit a client that tries many addresses, add [`cache.Throttle`](/docs/how-to/cache) to the command.
+- Only the SHA-256 of a 256-bit token is stored, one per user (`TTL`, default `60m`). When delivery fails, the token and the wait are cleared. A token stops working once the address it was requested for no longer belongs to the user.
 - `ResetPassword` validates the token before hashing the new password (avoiding argon2id DoS on bogus tokens), atomically consumes the token without deleting valid tokens on wrong guesses, updates the password via compare-and-swap, rotates `remember_token`, and after commit calls `session.DestroyUserSessions` to revoke every session and WebSocket connection.
+- To say that a link has expired before the user types a password, call `auth.ValidateResetToken[models.User](ctx, in.Email, in.Token)`. It returns the same validation error as `ResetPassword` and does not use the token up.
 - Schedule `auth.PrunePasswordResetTokens(ctx)` in a daily [cron job](/docs/how-to/cron) to remove expired rows. For tests or apps without a database, set `PasswordReset.Tokens = auth.MemoryResetTokens()`.
 
 ## Verify email addresses
 
 Email verification needs no extra database table: tokens are encrypted with `origo/hash` (`HASH_KEY`, accepting `HASH_PREVIOUS_KEYS` on rotation) and domain-separated from remember cookies.
 
-Add a nullable `email_verified_at` timestamp column to `users` and implement `auth.Verifiable` on your user model:
+Add a nullable `email_verified_at` timestamp column to `users` and implement `auth.MustVerifyEmail` on your user model:
 
 ```go title="models/user.go"
 func (u User) EmailForVerification() string { return u.Email }
-func (u User) EmailVerified() bool          { return u.EmailVerifiedAt != nil }
+func (u User) HasVerifiedEmail() bool       { return u.EmailVerifiedAt != nil }
 ```
 
 `auth.ModelUsers[U]` implements `auth.EmailVerifier[U]` automatically (updating `email_verified_at` via a `FOR UPDATE` compare-and-swap in `db.Transaction`).
@@ -196,7 +198,7 @@ func (u User) EmailVerified() bool          { return u.EmailVerifiedAt != nil }
 func ResendVerification(ctx context.Context, in struct {
 	User models.User `ext:"auth"`
 }) (core.NoOutput, core.NoErrors) {
-	err := auth.SendEmailVerification(ctx, &in.User, func(ctx context.Context, u *models.User, token string) error {
+	err := auth.SendVerificationLinkWith(ctx, &in.User, func(ctx context.Context, u *models.User, token string) error {
 		return mail.To(u).Send(ctx, mails.VerifyEmail{Name: u.Name, Token: token})
 	})
 	return core.NoOutput{}, err
@@ -214,16 +216,29 @@ func VerifyEmail(ctx context.Context, in struct {
 }
 ```
 
-Protect commands or branches that require a verified address with `.WithVerified()`:
+Limit the resend command with [`cache.Throttle`](/docs/how-to/cache), which answers `429` with `Retry-After`:
 
 ```go title="routes/routes.go"
-verified := a.WithVerified().Branch()
+type caller struct {
+	User models.User `ext:"auth"`
+}
+
+a.With(cache.Throttle("resend-verification",
+	func(_ context.Context, in caller) string { return in.User.AuthIdentifier() },
+	cache.Limit{Max: 6, Per: time.Minute})).
+	HTTP("POST /email/verification-notification").Command(users.ResendVerification)
+```
+
+Protect commands or branches that require a verified address with `.RequireVerifiedEmail()`:
+
+```go title="routes/routes.go"
+verified := a.RequireVerifiedEmail().Branch()
 verified.HTTP("POST /posts").Command(posts.Create)
 ```
 
-- Guests get `401 Unauthenticated`; signed-in unverified users get `403 EmailUnverified` (`"Your email address is not verified."`). Using `WithVerified()` when the user model does not implement `auth.Verifiable` fails `Build()`.
-- Tokens bind both the user ID and the trimmed, lowercased email address, so changing the user's email invalidates earlier links (including accented variants).
-- `SendEmailVerification` is a no-op for already-verified users and throttles per user (`EmailVerificationConfig.Throttle`, default `60s`, returning `429` with `Retry-After` and clearing the limit if delivery fails).
+- Guests get `401 Unauthenticated`; signed-in unverified users get `403 EmailUnverified` (`"Your email address is not verified."`). Using `RequireVerifiedEmail()` when the user model does not implement `auth.MustVerifyEmail` fails `Build()`.
+- A token is bound to the user ID and the email address exactly as stored, so changing the address in any way invalidates earlier links. Clear `email_verified_at` in the same update that changes `email`: otherwise the new address counts as verified.
+- `SendVerificationLinkWith` does nothing for users who are already verified. It has no limit of its own, so a user who corrects a wrong address gets the new link at once; limit the resend command as above.
 - `VerifyEmail` rejects tokens belonging to another user when someone is logged in, works without a session on `Public()` routes, verifies idempotently, refreshes `auth.User(ctx)` in the same request, and dispatches `EmailVerified` after commit.
 
 ## Request guards (`auth.Via`)
@@ -310,7 +325,7 @@ a.On(auth.Event[auth.LoginFailed[models.User]]()).Command(audit.RecordFailure)
 a.On(auth.Event[auth.LoginThrottled]()).Command(audit.AlertThrottle)
 ```
 
-Available events: `Registered[U]` (for your app to dispatch after sign-up), `AttemptingLogin`, `CredentialsValidated[U]`, `LoginFailed[U]`, `LoginThrottled`, `LoggedIn[U]`, `UserAuthenticated[U]`, `LoggedOut[U]`, `CurrentDeviceLoggedOut[U]`, `OtherDevicesLoggedOut[U]`, `PasswordResetRequested[U]`, `PasswordResetThrottled`, `PasswordReset[U]`, `EmailVerificationSent[U]`, `EmailVerificationThrottled`, and `EmailVerified[U]`. The `User` field carries `json:"-"`, so queued listeners receive only non-user fields unless you dispatch your own payload.
+Available events: `Registered[U]` (for your app to dispatch after sign-up), `AttemptingLogin`, `CredentialsValidated[U]`, `LoginFailed[U]`, `LoginThrottled`, `LoggedIn[U]`, `UserAuthenticated[U]`, `LoggedOut[U]`, `CurrentDeviceLoggedOut[U]`, `OtherDevicesLoggedOut[U]`, `PasswordResetLinkSent[U]`, `PasswordResetThrottled`, `PasswordReset[U]`, `EmailVerificationSent[U]`, and `EmailVerified[U]`. The `User` field carries `json:"-"`, so queued listeners receive only non-user fields unless you dispatch your own payload.
 
 ## WebSocket behavior
 

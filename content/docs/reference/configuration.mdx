@@ -310,8 +310,8 @@ The [`auth` module](/docs/how-to/auth), read with `origo.Section[auth.Config](cf
 | `RememberFor` | `400d` | Lifetime of the encrypted `remember_web` cookie (at least `1s`) |
 | `Users` | `auth.ModelUsers[U]` | Custom `auth.Users[U]` implementation for finding and updating users |
 | `Guard` | session only | Request guard chain built with `auth.Via(...).Or(...).OrSession()` |
-| `PasswordReset` | `TTL: 60m`, `Throttle: 60s`, `Table: "password_reset_tokens"` | `auth.PasswordResetConfig` (`TTL`, `Throttle`, `DisableThrottle`, `Table`, `Tokens`) for `SendPasswordReset` and `ResetPassword` |
-| `EmailVerification` | `TTL: 60m`, `Throttle: 60s` | `auth.EmailVerificationConfig` (`TTL`, `Throttle`, `DisableThrottle`) for `SendEmailVerification` and `VerifyEmail` |
+| `PasswordReset` | `TTL: 60m`, `Throttle: 60s`, `Table: "password_reset_tokens"` | `auth.PasswordResetConfig` (`TTL`, `Throttle`, `DisableThrottle`, `Table`, `Tokens`) for `SendResetLinkWith` and `ResetPassword` |
+| `EmailVerification` | `TTL: 60m` | `auth.EmailVerificationConfig` (`TTL`) for `SendVerificationLinkWith` and `VerifyEmail` |
 
 ## Environment variables & `.env`
 
