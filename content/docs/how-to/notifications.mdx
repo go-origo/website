@@ -123,9 +123,10 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 
 Each channel retries independently:
 
-- Permanently invalid or rejected messages (`ErrInvalid`, `ErrRejected`, HTTP 3xx/4xx, or `mail.ErrRejected` across all mailers) return `InvalidNotification`, so River discards the job at once.
+- Permanently invalid or rejected messages (`ErrInvalid`, `ErrRejected`, an HTTP 3xx or 4xx other than those below, or `mail.ErrRejected` across all mailers) return `InvalidNotification`, so River discards the job at once.
+- `408`, `409`, `425`, `429`, and `5xx` responses are retried. A `409` can mean that an earlier try with the same `Idempotency-Key` is still running.
 - A `429` response with `Retry-After` returns `RateLimited`, so River snoozes the job without using an attempt.
-- Retries are safe for `database` (idempotent `Upsert` on `id`, leaving `read_at` untouched) and `webhook` (each retry sends the same `Idempotency-Key` header).
+- Retries are safe for `database` (idempotent `Upsert` on `id`, leaving `read_at` untouched) and for `webhook` and mail sent through Resend (each retry sends the same `Idempotency-Key` header). An email of another provider or a Slack message can arrive twice.
 - Using `notifications.DefaultRoute` keeps configured Slack/webhook URLs out of the queued job JSON.
 
 ## Store and read database notifications
@@ -181,6 +182,25 @@ func (n InvoicePaid) ToSlack(_ context.Context, _ any) (notifications.SlackMessa
 <Callout type="info" title="SSRF protection">
   By default, <code>webhook</code> and <code>slack</code> require <code>https://</code>, forbid credentials in URLs, disable proxies and redirect following, and check the resolved IP in <code>net.Dialer.Control</code> after DNS on every connection (blocking loopback, private, link-local, CGNAT, and RFC 6890 non-global ranges). Error messages never quote webhook URLs. Set <code>NOTIFICATIONS_ALLOW_INSECURE_URLS=true</code> only for local development or trusted internal networks (<code>deploy:check</code> warns when enabled).
 </Callout>
+
+Slack messages that Slack would refuse fail before they are queued: more than 50 blocks, a header over 150 characters, a button text over 75, or another text or a button URL over 3000.
+
+To sign a webhook, encode the body yourself and pass it as a `jsontext.Value` (from `encoding/json/jsontext`). It is posted byte for byte, also from a queue; any other `Payload` is encoded for you, so you can't know its exact bytes:
+
+```go
+func (n InvoicePaid) ToWebhook(_ context.Context, _ any) (notifications.WebhookMessage, error) {
+	body, err := json.Marshal(map[string]any{"invoice_id": n.Invoice.ID})
+	if err != nil {
+		return notifications.WebhookMessage{}, err
+	}
+	mac := hmac.New(sha256.New, n.Secret)
+	mac.Write(body)
+	return notifications.WebhookMessage{
+		Payload: jsontext.Value(body),
+		Headers: map[string]string{"X-Signature": hex.EncodeToString(mac.Sum(nil))},
+	}, nil
+}
+```
 
 ## Add custom channels and listen to events
 
