@@ -19,8 +19,6 @@ flowchart TD
 
 ## Register the module
 
-`origo make:module mail` writes this skeleton, with `Config`, its variables, `Start`, `Stop`, `Deploy`, `From` and a test that starts it. See [Use the origo command](/docs/how-to/origo-command#a-module).
-
 ```go title="mail/mail.go"
 package mail
 
@@ -94,7 +92,7 @@ origo.Run(origo.Options[core.App]{
 	Configure: func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[mail.Config](cfg).Port = 2525
 	},
-	Routes: routes.Register,
+	Register: routes.Register,
 })
 ```
 
@@ -229,7 +227,7 @@ The [session module](/docs/how-to/session) uses this hook to load a session befo
 - when `origo.Run` returns,
 - from `app.Close(ctx)` after `origo.New`,
 - automatically in `origotest` tests,
-- or when a later module, `Routes` or `Build` fails during `New`.
+- or when a later module, `Register` or `Build` fails during `New`.
 
 ## Module or extension?
 

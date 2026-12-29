@@ -190,4 +190,4 @@ queuetest.AssertDispatched(t, jobs, emails.Welcome, func(in emails.WelcomeInput)
 })
 ```
 
-Call `jobs.Drain(t)` to run the recorded jobs.
+Call `jobs.Drain(t)` to run the recorded jobs. In a generated app, [`tests.New`](/docs/how-to/testing#start-a-generated-app) runs each job as soon as it is dispatched, with the `sync` driver. Pass it `queuetest.Isolate` to record them instead.

@@ -1,15 +1,14 @@
 ---
 title: Use the origo command
-description: Install the origo developer command, create an app with origo new, rebuild it on every change with origo dev, generate commands, events, middleware, jobs and modules with the make generators, and complete them with Tab.
+description: Install the origo developer command, create an app with origo new, rebuild it on every change with origo dev, write a migration, and complete commands with Tab.
 ---
 
-`origo` is the developer command of the framework and the usual way to work on an app, as `next` or `nuxi` are for their frameworks: it creates new apps, reloads the app while you edit it, generates code, runs your app's own commands from the source tree, and checks it without running it.
+`origo` is the developer command of the framework and the usual way to work on an app, as `next` or `nuxi` are for their frameworks: it creates new apps, reloads the app while you edit it, runs your app's own commands from the source tree, and checks it without running it.
 
 ```bash
 origo new --minimal todos
 cd todos
 origo dev               # serve it on every save
-origo make:command ...  # generate the next command and its test
 origo route:list        # run one of the app's commands
 origo check             # find mistakes without running it
 ```
@@ -135,116 +134,37 @@ origo dev -- serve --verbose   # arguments after -- go to the app
 
 Without arguments after `--` the app runs without arguments, so it serves.
 
-## Generate code
-
-The `make:*` generators write code and its test, then print the line that registers it. With `--register`, `make:command`, `make:migration`, `make:model` and `make:resource` add that line themselves (see [Register what they write](#register-what-they-write)). They build the whole set of files first and write all of them or none: they never overwrite a file, and they refuse a name the package already declares. Every generator accepts `--dry-run` to list the files without writing them, and `-h` for its flags. A misspelled generator suggests the closest one (`unknown generator make:comand (did you mean make:command?)`).
-
-Package paths are relative to the module root: `hello.Farewell` writes into `hello/`, `auth.RequireAdmin` into `auth/`.
-
-### A command
-
-In a generated app, `--register` uses the `api` branch, so the resulting HTTP path starts with `/api`. In an app with auth, review the generated access policy before exposing the route.
+## Write a migration
 
 ```bash
-origo make:command --summary "says goodbye" hello.Farewell
+origo make:migration create_posts_table
+origo make:migration add_published_at_to_posts_table
+origo make:migration --table posts backfill_slugs
 ```
 
 ```text
-create hello/farewell.go
-create hello/farewell_test.go
+create database/migrations/2026_12_15_120122_create_posts_table.go
 
-Register it in routes.Register, importing "demo/hello":
+Add it to migrations.All in database/migrations:
 
-	a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
-		Doc(core.Doc{Summary: "Says goodbye"}).
-		Command(hello.Farewell)
+	{Name: "2026_12_15_120122_create_posts_table", Run: createPostsTable},
 ```
 
-The test is an [`origotest.Parity`](/docs/how-to/testing) test, so it runs the command over every channel it is bound to. `--with` picks the channels of the printed registration, some of `http`, `cli`, `mcp`, `ws`, `grpc` (default `http,cli,mcp`). `--summary` completes the sentence "Farewell ...".
+The file is named after the current UTC time and the snake_case name, the format [`migrate`](/docs/how-to/database/migrations) expects. The time is the Goose version, so when the directory already holds a migration for that second, `make:migration` takes the next free one. It never overwrites a file.
 
-### Register what they write
+- `create_<table>_table` writes a `schema.Create` for the table.
+- `add_<...>_to_<table>_table` writes a `schema.Table` that changes it.
 
-`--register` adds the printed registration to the app's files instead of printing it:
-
-```bash
-origo make:command --register --summary "says goodbye" hello.Farewell
-```
-
-```text
-create hello/farewell.go
-create hello/farewell_test.go
-update routes/routes.go
-    a.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
-    Doc(core.Doc{Summary: "Says goodbye"}).
-    Command(hello.Farewell)
-```
-
-It edits the three places an app from `origo new` keeps its registrations, and only those:
-
-| Generator | Where `--register` adds the line |
+| Flag | Meaning |
 | --- | --- |
-| `make:command` | The body of `func Register` in `routes/`, with the import of the command's package |
-| `make:migration` | The `var All` list of the migrations package |
-| `make:model` | `c.Models` in `bootstrap/`, with the imports of the model package and `database/model`, and with `--migration` the migration in `All` |
-| `make:resource` | All of the above: the model, its migration and the five commands |
+| `--create table`, `--table table` | Name the table to create or change, for any other name |
+| `--dir` | The migrations package, relative to the module root (default `database/migrations`) |
+| `--register` | Add the entry to the `var All` list of the migrations package instead of printing it |
+| `--dry-run` | List the files without writing them, and with `--register` the edit |
 
-The edit is the printed line, inserted before the closing brace, with the missing imports placed beside the import whose path is closest, and the file reformatted. An entry already in the file is skipped, so a second run changes nothing. When a file is not laid out as `origo new` writes it (no `func Register`, two `All` lists, an import name already used for another package), the generator fails and writes nothing: run it without `--register` and paste the printed line. The edits come after the new files, and a file changed in between, or any write that fails, puts every file back as it was. `--dry-run` lists the edits with the lines they add.
+When `--register` does not find one `All` list written as `origo new` writes it, it fails and writes nothing: run the command without it and paste the printed line.
 
-`make:event`, `make:middleware`, `make:job` and `make:module` still print how to use what they write: where that goes depends on the app.
-
-### A domain event
-
-```bash
-origo make:event --summary "someone is greeted" hello.Greeted
-```
-
-It writes the payload type, the `core.Event` variable and a test that dispatches it to a listener, then prints how to dispatch it, listen to it and push it to WebSocket clients through `origo.Config.Broadcast`. `--keyed` writes a `KeyedEvent`, dispatched and subscribed per key, such as a todo's id. See [Push events](/docs/how-to/websocket#push-events-with-coreevent-and-subscribe) for how events work.
-
-### Middleware
-
-```bash
-origo make:middleware --summary "requires an admin" auth.RequireAdmin
-```
-
-It writes the middleware and a test that runs a command behind it, then prints how to attach it with `a.With(auth.RequireAdmin)`, to one command, a group, or one channel with `WithHTTP`, `WithCLI`, and so on.
-
-### A scheduled job
-
-```bash
-origo make:job --schedule "0 3 * * *" hello.Cleanup
-```
-
-```text
-create hello/cleanup.go
-create hello/cleanup_test.go
-
-Schedule it in routes.Register, importing "demo/hello":
-
-	a.CRON("0 3 * * *").Doc(core.Doc{Summary: "Runs cleanup on a schedule"}).Command(hello.Cleanup)
-```
-
-The job is a command without input, and its test runs it once. `--schedule` takes five cron fields or `@every 15m`, `@daily` and the other descriptors (default `@every 1h`). The app needs the [cron channel](/docs/how-to/cron). `origo schedule:list` shows its next run and `origo schedule:run hello.Cleanup` runs it now.
-
-### A module
-
-```bash
-origo make:module payments
-```
-
-It writes a package that registers an [origo module](/docs/how-to/modules), with its `Config`, its environment variables, `Start`, `Stop`, `Deploy` and `From`, and a test that starts it. The last element of the directory names the module and its variables (`PAYMENTS_*`). The directory must hold no package yet.
-
-### A parity test for an existing command
-
-```bash
-origo make:test todos.Complete
-origo make:test --channels=http,cli todos.Complete
-```
-
-`make:test` reads an existing command or stream command's signature with `go/parser` and writes `<dir>/<func>_test.go` using `origotest.Parity` (or `origotest.StreamParity` for stream commands), binding it to the channels in `--channels` (some of `http`, `cli`, `mcp`; default all three) besides `Call`. It refuses to overwrite an existing test file or reuse a `Test<Name>` already declared in the package.
-
-### Database code
-
-`make:migration`, `make:model` and `make:resource` write migrations, models, factories and CRUD commands. See [Generate database code](/docs/how-to/database/generators).
+`make:migration` is the only generator. Write the rest of the app by hand, where your app keeps it: [a command](/docs/tutorials/quickstart#add-a-command), [a model with its commands](/docs/how-to/database/generators), [an event](/docs/how-to/websocket#push-events-with-coreevent-and-subscribe), [middleware](/docs/how-to/middleware-and-di#write-global-or-channel-specific-middleware), [a scheduled job](/docs/how-to/cron#register-scheduled-commands), [a module](/docs/how-to/modules#register-the-module) or [a parity test](/docs/how-to/testing#cross-channel-parity-checks).
 
 ## Complete commands with Tab
 
@@ -280,10 +200,9 @@ Then <kbd>Tab</kbd> completes:
 
 | You type | It completes |
 | --- | --- |
-| `origo ma` | `make:command`, `make:model`, `manifest:dump`, … with their descriptions in zsh and fish |
+| `origo ma` | `make:migration` and `manifest:dump`, with their descriptions in zsh and fish |
 | `origo dev --gr` | `--grace`, and every other flag of the command |
 | `origo new --with=cli,` | the remaining channels: `--with=cli,mcp`, `--with=cli,ws`, … |
-| `origo make:command he` | `hello.`, a package of the module, leaving the cursor for the name |
 | `origo diff --against ` | `.json` files |
 | `origo -C ` | directories |
 
@@ -291,7 +210,7 @@ Each <kbd>Tab</kbd> runs `origo __complete` with the words typed so far. It read
 
 ## Colors and plain output
 
-On a color terminal, `origo` colors its help, the findings of `origo check`, the changes of `origo diff`, the files the generators create and the headers of its tables, with the same colors as your app's own CLI help. They adapt to a dark or light background (`COLORFGBG`).
+On a color terminal, `origo` colors its help, the findings of `origo check`, the changes of `origo diff`, the files it creates and the headers of its tables, with the same colors as your app's own CLI help. They adapt to a dark or light background (`COLORFGBG`).
 
 The output is plain text, unchanged, when it goes to a pipe or a file, with `NO_COLOR` set, with `TERM=dumb`, and with every `--json`. `origo check` keeps its `file:line:col: severity code: message` form either way, so editors and CI read it. On Windows, `origo` turns on escape sequences in the console, and writes no color where it cannot.
 

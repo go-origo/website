@@ -21,7 +21,7 @@ func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
 
 origo.Run(origo.Options[core.App]{
 	Channels: []core.Channel{web.New(web.Config{Addr: ":8080", Title: "Todos"})},
-	Routes: func(app *core.App) {
+	Register: func(app *core.App) {
 		app.HTTP("GET /todos/{id}").Command(Read)
 	},
 })

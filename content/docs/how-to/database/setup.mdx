@@ -31,7 +31,7 @@ func Options() origo.Options[core.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).MaxConnections = 20
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }
 ```

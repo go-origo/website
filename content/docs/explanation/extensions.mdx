@@ -7,7 +7,7 @@ An extension is a struct that embeds `core.Ext[S]`. It can add chain methods suc
 
 ## What type does `app` have?
 
-`origo.Run` builds a pointer to your own struct and hands it to `Routes`:
+`origo.Run` builds a pointer to your own struct and hands it to `Register`:
 
 ```go
 type App struct {
@@ -17,7 +17,7 @@ type App struct {
 
 origo.Run(origo.Options[App]{
 	Channels: []core.Channel{web.New(web.Config{})},
-	Routes: func(app *App) { // app is *App
+	Register: func(app *App) { // app is *App
 		app.Public().HTTP("GET /health").Command(health)
 	},
 })
@@ -63,14 +63,14 @@ sequenceDiagram
     participant Run as origo.New / Run
     participant Mod as auth Module
     participant Ext as Auth[App].Setup
-    participant App as Routes & Build
+    participant App as Register & Build
 
     Run->>Mod: Default → AUTH_* Env → Configure → Validate → Start
     Run->>Ext: Setup(app *core.App)
     Ext->>Mod: module.Of(app)
     Mod-->>Ext: Config (Secret)
     Ext->>App: app.Resolver("auth", ...) & app.OnBuild(...)
-    Run->>App: Routes(app *App)
+    Run->>App: Register(app *App)
     Run->>App: Build() runs every OnBuild check
 ```
 
@@ -107,7 +107,7 @@ origo.Run(origo.Options[App]{
 	Channels: []core.Channel{web.New(web.Config{})},
 	// AUTH_SECRET from .env, or here:
 	Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[auth.Config](cfg).Secret = secret },
-	Routes:    routes,
+	Register:  routes,
 })
 ```
 
@@ -177,7 +177,7 @@ type App struct {
 func main() {
 	origo.Run(origo.Options[App]{
 		Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})},
-		Routes: func(app *App) {
+		Register: func(app *App) {
 			app.Public().HTTP("GET /health").Command(health)
 			app.HTTP("GET /me").CLI("whoami").Command(todos.WhoAmI)
 		},

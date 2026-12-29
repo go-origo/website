@@ -382,7 +382,7 @@ A route under the mount takes precedence. A route that partly overlaps it fails 
 `drive.ServeHandler` returns an `http.Handler` for signed `GET`/`HEAD` downloads and, when enabled, public files and signed uploads. It needs the built app, so mount it in `web.Config.Mounts` with a handler you assign once the app exists:
 
 ```go title="bootstrap/bootstrap.go"
-var files http.Handler // assigned in Routes, before the app serves
+var files http.Handler // assigned in Register, before the app serves
 
 return origo.Options[core.App]{
 	Channels: []core.Channel{web.New(web.Config{})},
@@ -395,7 +395,7 @@ return origo.Options[core.App]{
 			}),
 		})
 	},
-	Routes: func(app *core.App) {
+	Register: func(app *core.App) {
 		h, err := drive.ServeHandler(app, drive.ServeOptions{AllowUpload: true})
 		if err != nil {
 			panic(err)

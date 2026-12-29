@@ -13,7 +13,7 @@ type CreateTodo struct {
 
 origo.Run(origo.Options[core.App]{
 	Channels: []core.Channel{cli.New(cli.Config{Name: "todos"})},
-	Routes: func(app *core.App) {
+	Register: func(app *core.App) {
 		app.CLI("todo create").
 			Doc(core.Doc{Summary: "Create a todo"}).
 			Command(createTodo)

@@ -183,7 +183,7 @@ problems
 
 The source is `process`, `.env` or `options` (`Options.Env`). `--example` names the file to compare with (default `.env.example`; a missing file, or `--example=`, skips the comparison). It exits with status 1 when a variable is missing or invalid or the configuration fails.
 
-Variables that only `Routes`, a module's `Start` or a command read are not listed. A value a module's [`Validate`](/docs/how-to/modules#check-the-configuration) rejects, such as `DATABASE_MAX_CONNECTIONS=0`, is a problem; one that only `Start` checks shows as `set`.
+Variables that only `Register`, a module's `Start` or a command read are not listed. A value a module's [`Validate`](/docs/how-to/modules#check-the-configuration) rejects, such as `DATABASE_MAX_CONNECTIONS=0`, is a problem; one that only `Start` checks shows as `set`.
 
 ## List events
 

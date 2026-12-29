@@ -5,7 +5,7 @@ description: Start the app with origo.Run, list its channels in one place, and s
 
 ## Configure channels in one place
 
-`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its settings, and the `Routes` that register the commands. `Channels` lists everything that can call the app. A channel that is not listed is not there. `web.New(web.Config{})` adds one with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
+`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its settings, and the `Register` function that binds each command to what starts it: HTTP routes, console commands, events, queued and scheduled jobs. `Channels` lists everything that can call the app. A channel that is not listed is not there. `web.New(web.Config{})` adds one with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
 
 ```go
 origo.Run(origo.Options[core.App]{
@@ -16,7 +16,7 @@ origo.Run(origo.Options[core.App]{
 		cli.New(cli.Config{}),
 		mcp.New(mcp.Config{Path: "/mcp"}),
 	},
-	Routes: func(app *core.App) {
+	Register: func(app *core.App) {
 		app.HTTP("GET /todos").CLI("todo list").MCP("todo_list").Command(listTodos)
 	},
 })
@@ -46,7 +46,7 @@ For more than a handful of commands, keep `main.go` to one line and give each co
 ```text
 myapp/
 ├── main.go                  origo.Run(bootstrap.Options())
-├── bootstrap/bootstrap.go   builds origo.Options: channels, settings, routes
+├── bootstrap/bootstrap.go   builds origo.Options: channels, settings, commands
 ├── routes/routes.go         registers commands on the app
 ├── app/app.go               the App type and its extensions
 └── todos/                   domain commands, no transport imports
@@ -67,7 +67,7 @@ import (
 func main() { origo.Run(bootstrap.Options()) }
 ```
 
-`origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. `origo.Run` also stops modules such as the database pool on exit. If `main` needs its own deferred cleanup, call `origo.New(bootstrap.Options())`, `defer app.Close(ctx)` and run `app.Run()` yourself.
+`origo.Run` builds the app, registers the commands and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. `origo.Run` also stops modules such as the database pool on exit. If `main` needs its own deferred cleanup, call `origo.New(bootstrap.Options())`, `defer app.Close(ctx)` and run `app.Run()` yourself.
 </Step>
 
 <Step>
@@ -119,7 +119,7 @@ func Options() origo.Options[app.App] {
 		Configure: func(cfg *origo.Config, env *origo.Env) {
 			origo.Section[auth.Config](cfg).Secret = env.Require("SECRET")
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }
 ```
