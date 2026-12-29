@@ -112,21 +112,16 @@ MAIL_FROM_NAME="Acme App"
 
 ## Deliver through Resend or Amazon SES
 
-Both drivers are registered in `Configure`, then selected with environment variables. Commands do not change:
+Import the drivers in the bootstrap, then select one with environment variables. Commands do not change:
 
 ```go title="bootstrap/options.go"
 import (
-	"github.com/go-origo/origo/mail"
-	"github.com/go-origo/origo/mail/resend"
-	"github.com/go-origo/origo/mail/ses"
+	_ "github.com/go-origo/origo/mail/resend"
+	_ "github.com/go-origo/origo/mail/ses"
 )
-
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver, ses.Driver}
-},
 ```
 
-List only the ones you use. A `MAIL_DRIVER` that is not registered fails at startup with the list of available drivers.
+Import only the ones you use. A `MAIL_DRIVER` that is not imported fails at startup with the list of available drivers.
 
 ### Resend (`mail/resend`)
 
@@ -235,7 +230,7 @@ MAIL_SES_DRIVER=ses
 MAIL_SES_URL=ses://default?region=eu-west-1
 ```
 
-To plug in a custom provider transport, register a `mail.Driver` in `Config.Drivers` or set `Config.Transport` in `Configure`. All fields are in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
+To plug in a custom provider transport, create it with `mail.RegisterDriver` and import its package, or set `Config.Transport` in `Configure`. All fields are in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
 
 ## Send in the background
 
@@ -266,7 +261,7 @@ Use a complete URL for the button. The mailer generates a plain text body when n
 
 ## Send through Postmark
 
-Import `github.com/go-origo/origo/mail/postmark` and add `postmark.Driver` to `mail.Config.Drivers`. Test the request without delivering it:
+Import `github.com/go-origo/origo/mail/postmark` in the bootstrap. Test the request without delivering it:
 
 ```dotenv
 MAIL_URL=postmark://POSTMARK_API_TEST

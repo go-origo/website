@@ -159,14 +159,10 @@ The S3 driver stores files in AWS S3, Cloudflare R2, MinIO and other S3-compatib
 go get github.com/go-origo/origo/drive/s3
 ```
 
-Register it in `Configure`. Commands do not change:
+Import it once in the bootstrap. Commands do not change:
 
 ```go title="bootstrap/app.go"
-import "github.com/go-origo/origo/drive/s3"
-
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
-},
+import _ "github.com/go-origo/origo/drive/s3"
 ```
 
 Then select it with `DRIVE_DRIVER` and `DRIVE_URL`, in the form `s3://[key:secret@]bucket[/prefix]`. A named disk uses `DRIVE_<NAME>_DRIVER` and `DRIVE_<NAME>_URL`.
@@ -389,9 +385,10 @@ A route under the mount takes precedence. A route that partly overlaps it fails 
 var files http.Handler // assigned in Routes, before the app serves
 
 return origo.Options[core.App]{
-	Config: origo.Config{HTTP: &web.Config{}},
+	Channels: []core.Channel{web.New(web.Config{})},
 	Configure: func(cfg *origo.Config, _ *origo.Env) {
-		cfg.HTTP.Mounts = append(cfg.HTTP.Mounts, web.Mount{
+		httpCfg := origo.Section[web.Config](cfg)
+		httpCfg.Mounts = append(httpCfg.Mounts, web.Mount{
 			Path: "/files/",
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				files.ServeHTTP(w, r)
@@ -461,17 +458,19 @@ func Download(ctx context.Context, in DownloadReport) (Report, core.Err[ReportNo
 
 ## Add an external driver
 
-A driver is a name and a function that opens a `drive.Store` from the disk's URL. Register it in `Config.Drivers` and select it with `DRIVE_DRIVER` and `DRIVE_URL` (or `DRIVE_<NAME>_DRIVER` and `_URL`):
+A driver is a name and a function that opens a `drive.Store` from the disk's URL. Create it with `drive.RegisterDriver`, so that importing its package is enough, and select it with `DRIVE_DRIVER` and `DRIVE_URL` (or `DRIVE_<NAME>_DRIVER` and `_URL`):
 
 ```go
-var Driver = drive.Driver{
+package bucket
+
+var Driver = drive.RegisterDriver(drive.Driver{
 	Name: "bucket",
 	Open: func(url string) (drive.Store, error) { return newStore(url) },
-}
+})
 ```
 
-```go
-origo.Section[drive.Config](cfg).Drivers = []drive.Driver{bucket.Driver}
+```go title="bootstrap/app.go"
+import _ "example.com/myapp/bucket"
 ```
 
 A `Store` has six methods:

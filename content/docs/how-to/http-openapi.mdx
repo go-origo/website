@@ -20,9 +20,7 @@ func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
 }
 
 origo.Run(origo.Options[core.App]{
-	Config: origo.Config{
-		HTTP: &web.Config{Addr: ":8080", Title: "Todos"},
-	},
+	Channels: []core.Channel{web.New(web.Config{Addr: ":8080", Title: "Todos"})},
 	Routes: func(app *core.App) {
 		app.HTTP("GET /todos/{id}").Command(Read)
 	},
@@ -77,30 +75,26 @@ To set headers dynamically from middleware or commands (including on error repli
 OpenAPI 3.1.0 is served automatically at `GET /openapi.json`. Turn on interactive Swagger UI at `/docs` by setting `Docs`:
 
 ```go
-origo.Config{
-	HTTP: &web.Config{
-		Title: "Todos",
-		Docs:  &web.DocsConfig{}, // serves Swagger UI at /docs
-	},
-}
+web.New(web.Config{
+	Title: "Todos",
+	Docs:  &web.DocsConfig{}, // serves Swagger UI at /docs
+})
 ```
 
 Customize the path, assets, or render your own docs UI with a custom `DocsRenderer`:
 
 ```go
-origo.Config{
-	HTTP: &web.Config{
-		Title: "Todos",
-		Docs: &web.DocsConfig{
-			Path: "/swagger",
-			Renderer: web.SwaggerUI(web.SwaggerConfig{
-				Title:     "Todos Console",
-				BundleURL: "/assets/swagger-ui-bundle.js",
-				CSSURL:    "/assets/swagger-ui.css",
-			}),
-		},
+web.New(web.Config{
+	Title: "Todos",
+	Docs: &web.DocsConfig{
+		Path: "/swagger",
+		Renderer: web.SwaggerUI(web.SwaggerConfig{
+			Title:     "Todos Console",
+			BundleURL: "/assets/swagger-ui-bundle.js",
+			CSSURL:    "/assets/swagger-ui.css",
+		}),
 	},
-}
+})
 ```
 
 To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or contract tests) without starting a server:
@@ -198,14 +192,14 @@ On `SIGINT` or `SIGTERM`, `app.Run()` stops accepting new connections and waits 
 By default browsers can call paths under `/api/` from any origin without credentials. For a frontend that sends session cookies, list its origin explicitly:
 
 ```go
-HTTP: &web.Config{
+web.New(web.Config{
 	Health: "/up",
 	CORS: web.CORSConfig{
 		Paths: []string{"api/*"},
 		AllowedOrigins: []string{"https://app.example.com"},
 		AllowCredentials: true,
 	},
-},
+}),
 ```
 
 CORS answers preflight requests before middleware. Configure session and cross-origin protection separately. Use `DisableCORS: true` when a proxy sets these headers.

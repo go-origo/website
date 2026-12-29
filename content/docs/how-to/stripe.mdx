@@ -9,14 +9,14 @@ description: Map plans to Stripe prices, forward test events and handle a declin
 go get github.com/go-origo/origo/billing/stripe
 ```
 
-## Register the driver
+## Import the driver
 
 Start with the [billing tables and webhook route](/docs/how-to/billing). The driver tests use an emulator. Exercise your checkout in Stripe test mode before going live.
 
-List the driver in the bootstrap, and the environment selects it. No other code changes:
+Import the driver in the bootstrap, and the environment selects it. No other code changes:
 
 ```go
-origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
+import _ "github.com/go-origo/origo/billing/stripe"
 ```
 
 ```dotenv

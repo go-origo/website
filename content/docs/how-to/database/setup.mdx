@@ -16,22 +16,20 @@ This page uses PostgreSQL. For a file or in-memory database without a server, se
 
 ## Configure the module
 
-Importing `github.com/go-origo/origo/database` registers the `database` module in every app. Pick the driver in `Configure` and set `DATABASE_URL`:
+Importing `github.com/go-origo/origo/database` registers the `database` module in every app. Import the driver and set `DATABASE_URL`:
 
 ```go title="bootstrap/options.go"
 import (
 	"github.com/go-origo/origo"
 	db "github.com/go-origo/origo/database"
-	"github.com/go-origo/origo/database/postgres"
+	_ "github.com/go-origo/origo/database/postgres"
 )
 
 func Options() origo.Options[core.App] {
 	return origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{Addr: ":8080"}},
+		Channels: []core.Channel{web.New(web.Config{Addr: ":8080"})},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[db.Config](cfg)
-			c.Drivers = []db.Driver{postgres.Driver}
-			c.MaxConnections = 20
+			origo.Section[db.Config](cfg).MaxConnections = 20
 		},
 		Routes: routes.Register,
 	}
@@ -61,12 +59,10 @@ go get github.com/go-origo/origo/database/sqlite
 ```
 
 ```go title="bootstrap/options.go"
-import "github.com/go-origo/origo/database/sqlite"
-
-c.Drivers = []db.Driver{sqlite.Driver}
+import _ "github.com/go-origo/origo/database/sqlite"
 ```
 
-List it next to `postgres.Driver` to accept both: the scheme of `DATABASE_URL` picks the driver.
+Import it next to `database/postgres` to accept both: the scheme of `DATABASE_URL` picks the driver.
 
 | `DATABASE_URL` | Database |
 | --- | --- |

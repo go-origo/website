@@ -152,7 +152,7 @@ The `origo` command is a convenience: an app is a plain Go program. To start fro
 ```bash
 mkdir greetings && cd greetings
 go mod init example.com/greetings
-go get github.com/go-origo/origo
+go get github.com/go-origo/origo@main
 ```
 
 ```go title="main.go"
@@ -182,11 +182,11 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 
 func main() {
 	origo.Run(origo.Options[core.App]{
-		Config: origo.Config{
-			App:  origo.AppConfig{Name: "greetings"},
-			HTTP: &web.Config{Addr: ":8080"},
-			CLI:  &cli.Config{},
-			MCP:  &mcp.Config{},
+		Name: "greetings",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: ":8080"}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{}),
 		},
 		Routes: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").MCP("greet").

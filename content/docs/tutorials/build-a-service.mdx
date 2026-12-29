@@ -154,10 +154,10 @@ func routes(store *Store) func(*core.App) {
 
 func main() {
 	origo.Run(origo.Options[core.App]{
-		Config: origo.Config{
-			App:  origo.AppConfig{Name: "Todos"},
-			HTTP: &web.Config{Addr: ":8080", Docs: &web.DocsConfig{}},
-			CLI:  &cli.Config{},
+		Name: "Todos",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: ":8080", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
 		},
 		Routes: routes(&Store{}),
 	})

@@ -229,14 +229,10 @@ With the Redis driver, every instance of an app shares values, locks and limits:
 go get github.com/go-origo/origo/cache/redis
 ```
 
-Add it in `Configure`. Commands do not change:
+Import it in the bootstrap. Commands do not change:
 
 ```go
-import "github.com/go-origo/origo/cache/redis"
-
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
-},
+import _ "github.com/go-origo/origo/cache/redis"
 ```
 
 ```dotenv title=".env"
@@ -266,19 +262,14 @@ If the app already uses [`origo/database`](/docs/how-to/database/setup), the dat
 go get github.com/go-origo/origo/cache/database
 ```
 
-Register `database.Driver` in `Configure` and create the table in a [migration](/docs/how-to/database/migrations):
+Create its table in a [migration](/docs/how-to/database/migrations). Importing the package also adds the driver, so an app without the migration imports it with `_` in the bootstrap:
 
 ```go
 import (
-	"github.com/go-origo/origo/cache"
 	cachedb "github.com/go-origo/origo/cache/database"
 	"github.com/go-origo/origo/database/schema"
 )
 
-// In Configure:
-origo.Section[cache.Config](cfg).Drivers = []cache.Driver{cachedb.Driver}
-
-// In a migration:
 func CreateCacheTable(ctx context.Context) error {
 	return schema.Create(ctx, "cache", cachedb.Table)
 }

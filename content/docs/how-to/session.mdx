@@ -61,7 +61,7 @@ Read it with `session.Value[string](ctx, "notice")`. It disappears after the nex
 
 With `memory` or `file`, the cookie holds a random token. For files, set `SESSION_DRIVER=file` and `SESSION_URL` to the directory.
 
-To share sessions across instances, install the driver you need and register it in `Configure`:
+To share sessions across instances, install the driver you need and import it in the bootstrap:
 
 ```bash
 go get github.com/go-origo/origo/session/database
@@ -70,11 +70,9 @@ go get github.com/go-origo/origo/session/redis
 
 ```go
 import (
-	"github.com/go-origo/origo/session/database"
-	"github.com/go-origo/origo/session/redis"
+	_ "github.com/go-origo/origo/session/database"
+	_ "github.com/go-origo/origo/session/redis"
 )
-
-origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver, redis.Driver}
 ```
 
 - **Database.** Set `SESSION_DRIVER=database` and call `database.CreateTable(ctx)` in a [migration](/docs/how-to/database/migrations). The default table is `sessions`. The driver uses the default PostgreSQL or SQLite connection outside your transaction, so a rollback doesn't undo a login.

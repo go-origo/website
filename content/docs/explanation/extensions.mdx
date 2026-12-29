@@ -16,7 +16,7 @@ type App struct {
 }
 
 origo.Run(origo.Options[App]{
-	Config: origo.Config{HTTP: &web.Config{}},
+	Channels: []core.Channel{web.New(web.Config{})},
 	Routes: func(app *App) { // app is *App
 		app.Public().HTTP("GET /health").Command(health)
 	},
@@ -78,7 +78,7 @@ func (a *Auth[S]) Setup(app *core.App) error {
 
 ```go
 origo.Run(origo.Options[App]{
-	Config: origo.Config{HTTP: &web.Config{}},
+	Channels: []core.Channel{web.New(web.Config{})},
 	// AUTH_SECRET from .env, or here:
 	Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[auth.Config](cfg).Secret = secret },
 	Routes:    routes,
@@ -150,7 +150,7 @@ type App struct {
 
 func main() {
 	origo.Run(origo.Options[App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}},
+		Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})},
 		Routes: func(app *App) {
 			app.Public().HTTP("GET /health").Command(health)
 			app.HTTP("GET /me").CLI("whoami").Command(todos.WhoAmI)

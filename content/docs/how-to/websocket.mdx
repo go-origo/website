@@ -5,13 +5,13 @@ description: Multiplex typed commands and server-pushed topic events over a sing
 
 ## Register WebSocket methods
 
-Set `WS` next to `HTTP` in `origo.Config` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
+List `ws.New` next to `web.New` in `Channels` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
 
 ```go
 origo.Run(origo.Options[core.App]{
-	Config: origo.Config{
-		HTTP: &web.Config{Addr: ":8080"},
-		WS:   &ws.Config{},
+	Channels: []core.Channel{
+		web.New(web.Config{Addr: ":8080"}),
+		ws.New(ws.Config{}),
 	},
 	Routes: func(app *core.App) {
 		todos := app.WS("todo").Branch()
@@ -77,9 +77,7 @@ Clients can call `$methods` to list all registered methods (with input and outpu
 Both discovery calls respond before middleware runs. Disable them together when you do not want public discovery:
 
 ```go
-origo.Config{
-	WS: &ws.Config{DisableMethods: true},
-}
+ws.New(ws.Config{DisableMethods: true})
 ```
 
 ## Push events with `core.Event` and `Subscribe`
@@ -103,11 +101,11 @@ var (
 hub := core.NewMemoryBroker()
 
 origo.Run(origo.Options[core.App]{
-	Config: origo.Config{
-		HTTP:   &web.Config{Addr: ":8080"},
-		WS:     &ws.Config{},
-		Broker: hub,
+	Channels: []core.Channel{
+		web.New(web.Config{Addr: ":8080"}),
+		ws.New(ws.Config{}),
 	},
+	Broker: hub,
 	Routes: func(app *core.App) {
 		app.HTTP("POST /todos").WS("todo.create").Command(func(ctx context.Context, in struct {
 			Title string `json:"title" validate:"required"`
@@ -147,7 +145,7 @@ A CLI or cron worker can publish without enabling WebSocket. List the events it 
 
 ```go
 cfg := origo.Config{
-    Cron:      &cron.Config{},
+    Channels:  []core.Channel{cron.New(cron.Config{})},
     Broker:    hub,
     Broadcast: []core.EventSpec{TodoUpdated},
 }
@@ -287,12 +285,12 @@ A connection opened with a session of [`origo/session`](/docs/how-to/session) cl
   Until the first release after `v0.4.0`, install origo and the session module from `main`: `go get github.com/go-origo/origo@main github.com/go-origo/origo/session@main`.
 </Callout>
 
-To close connections for another reason, such as a blocked user, give each one a key when it opens:
+To close connections for another reason, such as a blocked user, give each one a key when it opens. Set it in `Configure`:
 
 ```go
-cfg.WS = &ws.Config{ConnectionKeys: func(ctx context.Context) []string {
+origo.Section[ws.Config](cfg).ConnectionKeys = func(ctx context.Context) []string {
 	return []string{session.UserID(ctx)}
-}}
+}
 ```
 
 Then close them by key from any command, middleware or worker of the app:
@@ -333,14 +331,12 @@ The origin check protects browsers against cross-site WebSocket hijacking. It do
 ## Enable subprotocols & compression
 
 ```go
-origo.Config{
-	WS: &ws.Config{
-		Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
-		Compression:    true,                           // negotiate permessage-deflate
-		AllowedHosts:   []string{"api.example.com"},
-		AllowedOrigins: []string{"https://app.example.com"},
-	},
-}
+ws.New(ws.Config{
+	Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
+	Compression:    true,                           // negotiate permessage-deflate
+	AllowedHosts:   []string{"api.example.com"},
+	AllowedOrigins: []string{"https://app.example.com"},
+})
 ```
 
 ## Graceful shutdown
