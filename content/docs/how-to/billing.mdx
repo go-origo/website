@@ -112,10 +112,10 @@ BILLING_PRICES=pro=price_1,team=price_2
 
 ## Events
 
-`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without one runs after the commit and is not repeated when it fails. `ONQUEUED` needs [`queue.Queue[App]`](/docs/how-to/queue#install) in the app type:
+`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without one runs after the commit and is not repeated when it fails. `QUEUE` needs [`queue.Queue[App]`](/docs/how-to/queue#install) in the app type:
 
 ```go
-a.ONQUEUED(billing.CheckoutCompleted, "orders.fulfil").Command(orders.Fulfil)
+a.QUEUE("orders.fulfil", queue.When(billing.CheckoutCompleted)).Command(orders.Fulfil)
 ```
 
 Changing the provider does not move the customers: their subscriptions stay at the old one.
