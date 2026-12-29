@@ -58,7 +58,7 @@ return Summary{Version: app.Version}, nil
 | Field of `origo.Options[S]` | Purpose |
 | --- | --- |
 | `App` | Your app value. Leave it zero: an extension that needs settings takes them from a [module](/docs/how-to/modules#extensions-that-need-settings) through `Configure`, not from a value built here |
-| `Config` | The `origo.Config` above, embedded: write its fields directly in `Options`, or pass a whole one as `Config: config.Origo()` |
+| `Config` | The `origo.Config` above, embedded: write its fields directly in `Options`, or pass a whole one as `Config` |
 | `Env` | `*origo.Env` supplying environment overrides and passed to `Configure`. When `nil`, `New` and `Run` read the process environment overlaid on `.env` in the working directory (process variables win). Pass `origo.NewEnv(nil)` in tests to ignore both |
 | `EnvPrefix` | Optional prefix prepended to every built-in variable name applied to `Config` (for example `"TODOAPP_"` reads `TODOAPP_HTTP_ADDR`) |
 | `Configure` | `func(cfg *origo.Config, env *origo.Env)` called after built-in environment overrides run, receiving the same `*origo.Env`. Errors recorded on `env` (such as from `env.Require`) fail `New` and `Run` |
@@ -171,7 +171,7 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 
 Importing a driver package adds the driver to the `Drivers` of its module. Import it once in the bootstrap, and the environment selects it:
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 import (
 	_ "github.com/go-origo/origo/cache/redis"
 	_ "github.com/go-origo/origo/database/postgres"
@@ -705,15 +705,13 @@ internal := app.HTTP("/internal", web.Undocumented()).Branch() // applies to eve
 
 ### gRPC
 
-`GRPC` takes no options. To override `grpc.Config.AllowUnknownFields` for a method or a branch, embed `grpc.GRPCOptions` (from the gRPC module) next to `core.Core`:
+`GRPC` takes no options. It comes from the extension `grpc.Services`, embedded next to `core.Core`, which also overrides `grpc.Config.AllowUnknownFields` for a method or a branch:
 
 ```go
 type App struct {
 	core.Core[App]
-	grpc.GRPCOptions[App]
+	grpc.Services[App]
 }
 
 app.GRPC("todo.v1.Todos/Sync").AllowUnknownFields(true).Command(syncTodos)
 ```
-
-Apps built on `core.App` use `Set(grpc.AllowUnknownFields, true)` instead.

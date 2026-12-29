@@ -161,7 +161,7 @@ go get github.com/go-origo/origo/drive/s3
 
 Import it once in the bootstrap. Commands do not change:
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 import _ "github.com/go-origo/origo/drive/s3"
 ```
 
@@ -228,7 +228,7 @@ For an upload, send every header in `upload.Headers` with the `PUT`. A browser o
 
 For AssumeRole, a custom HTTP transport or a different part size, build an `*s3.Client` with the AWS SDK and pass it to `s3.NewStore`. Set the store as `drive.Config.Store`: it becomes the default disk, whatever `DRIVE_DRIVER` says:
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 import "github.com/go-origo/origo/drive/s3"
 
 // client is an *s3.Client of github.com/aws/aws-sdk-go-v2/service/s3.
@@ -266,7 +266,7 @@ Set the default disk with environment variables:
 
 Or set the same values in Go, with `origo.Section`. `Configure` runs after the environment, so what it sets wins:
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 Configure: func(cfg *origo.Config, _ *origo.Env) {
 	d := origo.Section[drive.Config](cfg)
 	d.MaxFileBytes = 10 << 20
@@ -381,7 +381,7 @@ A route under the mount takes precedence. A route that partly overlaps it fails 
 
 `drive.ServeHandler` returns an `http.Handler` for signed `GET`/`HEAD` downloads and, when enabled, public files and signed uploads. It needs the built app, so mount it in `web.Config.Mounts` with a handler you assign once the app exists:
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 var files http.Handler // assigned in Routes, before the app serves
 
 return origo.Options[core.App]{
@@ -469,7 +469,7 @@ var Driver = drive.RegisterDriver(drive.Driver{
 })
 ```
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 import _ "example.com/myapp/bucket"
 ```
 

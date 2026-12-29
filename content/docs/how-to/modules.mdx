@@ -130,7 +130,7 @@ func (a *Auth[S]) Setup(app *core.App) error {
 }
 ```
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 Configure: func(cfg *origo.Config, _ *origo.Env) {
 	origo.Section[auth.Config](cfg).FindUser = config.FindUser
 },

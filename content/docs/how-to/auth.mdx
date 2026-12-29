@@ -302,7 +302,7 @@ verified.HTTP("POST /posts").Command(posts.Create)
 
 To authenticate API tokens, JWTs, or custom headers instead of (or alongside) browser sessions, set `auth.Config.Guard` with `auth.Via`:
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 type Bearer struct {
 	Header string `http:"header=Authorization" ws:"header=Authorization" grpc:"meta=authorization"`
 }

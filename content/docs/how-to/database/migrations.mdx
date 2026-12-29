@@ -142,36 +142,20 @@ var Seeders = []migrate.Seeder{
 }
 ```
 
-```go title="routes/routes.go"
-func Register(app *core.App) {
-	err := migrate.Register(app, migrate.Options{
-		Migrations:  migrations.All,
-		Seeders:     migrations.Seeders,
-		Disposable:  []string{"local", "testing"},
-		FreshSchema: "public",
-	})
-	if err != nil {
-		log.Panic(err)
-	}
-	// ...
-}
+Set them in `Configure`. An app that sets `Migrations` or `Seeders` there gets the commands below:
+
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	m := origo.Section[migrate.Options](cfg)
+	m.Migrations = migrations.All
+	m.Seeders = migrations.Seeders
+	m.FreshSchema = "public" // for migrate:fresh on PostgreSQL
+},
 ```
 
-`Environment` defaults to the app’s `APP_ENV`. On SQLite, omit `FreshSchema`. The example sets it for PostgreSQL.
+`Environment` defaults to the app’s `APP_ENV`, and `Disposable` to `local`. On SQLite, omit `FreshSchema`.
 
-With your own app type, embed the extension instead:
-
-```go
-type App struct {
-	core.Core[App]
-	migrate.Commands[App]
-}
-
-origo.Run(origo.Options[App]{
-	App: App{Commands: migrate.New[App](migrate.Options{Migrations: migrations.All})},
-	// ...
-})
-```
+`migrate.Register` and the extension `migrate.New` still work. Use one of the three: registering the commands twice fails at `Build()`.
 
 ## Run from the CLI
 

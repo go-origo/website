@@ -112,7 +112,7 @@ BILLING_PRICES=pro=price_1,team=price_2
 
 ## Events
 
-`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without one runs after the commit and is not repeated when it fails:
+`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without one runs after the commit and is not repeated when it fails. `QUEUE` needs [`queue.Queue[App]`](/docs/how-to/queue#install) in the app type:
 
 ```go
 a.ON(billing.CheckoutCompleted).QUEUE("orders.fulfil").Command(orders.Fulfil)

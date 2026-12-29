@@ -21,7 +21,7 @@ go install github.com/go-origo/origo/cmd/origo@main
 go get github.com/go-origo/origo@main github.com/go-origo/origo/mail@main
 ```
 
-For other optional modules in the guides, append `@main` to their install paths too. When upgrading, rename the binding methods `Cron`, `Queue` and `On` to `CRON`, `QUEUE` and `ON`. Use `WithCRON` and `WithQUEUE` for their middleware. The queue selector stays `queue.On("mail")`. Then follow the [upgrade guide](/docs/how-to/upgrade) for the list of channels and the driver imports.
+For other optional modules in the guides, append `@main` to their install paths too. When upgrading, rename the binding methods `Cron`, `Queue` and `On` to `CRON`, `QUEUE` and `ON`. Use `WithCRON` and `WithQUEUE` for their middleware. The queue selector stays `queue.On("mail")`. Then follow the [upgrade guide](/docs/how-to/upgrade) for the list of channels, the driver imports and the extensions that gRPC and queued jobs now need.
 
 Check [mail settings](/docs/how-to/mail) before starting an upgraded app. A configured `MAIL_URL` can now send real mail without `MAIL_DRIVER`.
 
