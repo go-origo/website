@@ -1,11 +1,9 @@
 {
-  "title": "Storage & APIs",
+  "title": "Storage & media",
   "defaultOpen": false,
   "pages": [
     "../cache",
     "../drive",
-    "../image",
-    "../httpclient",
-    "../ai"
+    "../image"
   ]
 }

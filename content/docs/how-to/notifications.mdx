@@ -13,6 +13,25 @@ go get github.com/go-origo/origo/notification@main
 
 Put the receipt in your app's `notifications` package. Import the framework package as `notification` (singular). Set `MAIL_FROM_ADDRESS` for the [mail channel](/docs/how-to/mail), then [register the extra channels](#channels) before sending.
 
+```mermaid
+flowchart LR
+    Send["notification.Send(ctx, n, users...)"] --> Build["Messages(ctx, user)<br/>per recipient"]
+    Build --> Validate["Validate entire batch<br/>before sending any message"]
+    Validate --> Queue{"ShouldQueue()?"}
+    Queue -->|"false (or SendNow)"| Direct["Deliver now across channels"]
+    Queue -->|"true"| Jobs["Dispatch one notification.deliver<br/>job per recipient & channel"]
+    Direct --> Ch
+    Jobs --> Ch
+    subgraph Ch["Independent channels"]
+        Mail["mail"]
+        Inbox["inbox (DB)"]
+        WS["broadcast (WebSocket)"]
+        Slack["slack"]
+        WH["webhook"]
+        Custom["custom channel"]
+    end
+```
+
 `Messages` runs once per recipient. Return an empty `notification.Messages{}` and a nil error to skip a user who opted out. Each channel accepts one message per recipient.
 
 ```go

@@ -1,59 +1,133 @@
 ---
-title: Run prompts and agents
-description: Call a model, validate a structured reply, give an agent a Go function and test it without a network request.
+title: AI & agents
+description: Run prompts, validated structured outputs, tool-calling agents, multi-turn conversations, and SSE streams on Anthropic, OpenAI, Gemini, OpenCode, or Ollama — and test everything offline with aitest.
 ---
 
-## Choose a provider
+`origo/ai` lets your commands call language models and run tool-using agents using the same typed Go functions, validation tags, and `ext` resolvers you already write for HTTP, CLI, and MCP.
+
+## Install and choose a provider
 
 ```bash
 go get github.com/go-origo/origo/ai
 ```
 
-Import the driver in bootstrap and use `ai` in your commands. For example, the OpenAI package also registers the compatible driver for a local model server.
+Importing `origo/ai` registers the `ai` [module](/docs/how-to/modules). Import one or more driver packages in your bootstrap once, then switch providers through environment variables without touching application code:
 
 ```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/ai/openai"
+import (
+	_ "github.com/go-origo/origo/ai/anthropic"
+	_ "github.com/go-origo/origo/ai/gemini"
+	_ "github.com/go-origo/origo/ai/openai"
+)
 ```
+
+| Driver package (`github.com/go-origo/origo/ai/...`) | `AI_DRIVER` | `AI_URL` | API & notes |
+| --- | --- | --- | --- |
+| `anthropic` | `anthropic` | `anthropic://KEY@default` | Anthropic Messages API. Enables ephemeral prompt caching when tools are present and preserves thinking blocks in `Message.Native`. |
+| `openai` | `openai` | `openai://KEY@default` | OpenAI Responses API (`store: false`). Preserves encrypted reasoning in `Message.Native`. |
+| `openai` | `opencode` | `opencode://KEY@default` | OpenCode Responses API gateway (paid text models across providers behind one key). |
+| `openai` | `openai-compatible` | `http://localhost:11434/v1` | OpenAI Chat Completions API for Ollama, vLLM, OpenRouter (`https://KEY@openrouter.ai/api/v1`), Groq, and other servers. |
+| `gemini` | `gemini` | `gemini://KEY@default` | Google Interactions API (`store: false`). Preserves model thoughts in `Message.Native`. |
+
+To route Anthropic or Gemini through a proxy, pass an HTTPS URL instead of the scheme shortcut (for example `https://KEY@proxy.example.com` for Anthropic or `https://KEY@proxy.example.com/v1beta` for Gemini).
 
 ```dotenv title=".env"
-AI_DRIVER=openai-compatible
-AI_URL=http://localhost:11434/v1
-AI_MODEL=llama3.2
+AI_DRIVER=anthropic
+AI_URL=anthropic://sk-ant-...@default
+AI_MODEL=claude-opus-5-5
+AI_TIMEOUT=2m
 ```
 
-Choose a model available on your server. Without `AI_DRIVER`, the app starts and each run returns `ai.ErrNotConfigured`.
+There is no default driver: without `AI_DRIVER`, the app still starts (useful for local development or apps where AI is optional), `deploy:check` reports a warning, and calling `Run` or `StreamTo` returns `ai.ErrNotConfigured`. `AI_TIMEOUT` caps each individual model step (default `10m`) when the caller's context has no shorter deadline.
 
-| Import under `github.com/go-origo/origo/ai/` | `AI_DRIVER` | `AI_URL` |
-| --- | --- | --- |
-| `anthropic` | `anthropic` | `anthropic://KEY@default` |
-| `gemini` | `gemini` | `gemini://KEY@default` |
-| `openai` | `openai` | `openai://KEY@default` |
-| `openai` | `opencode` | `opencode://KEY@default` |
+See [AI configuration](/docs/reference/configuration#ai-aiconfig) for every setting.
 
-Keep credentials in the environment. [AI configuration](/docs/reference/configuration#ai-aiconfig) also lets you set a deadline per model call.
+## How an agent run executes
 
-## Summarize a ticket
+Every `Run` or `StreamTo` executes a bounded step loop. Tools run sequentially with the caller's context, declared errors feed back to the model so it can recover, and structured outputs get one automatic repair attempt if the JSON or validation tags fail.
 
-Pass the command context to `Run` so cancellation reaches the provider.
+```mermaid
+flowchart TD
+    Start["Prompt + History + Tools"] --> Step["Ask model (1 step, capped by AI_TIMEOUT)"]
+    Step --> Check{"Model response?"}
 
-```go
-res, err := ai.Prompt("Summarize this ticket: " + in.Text).Run(ctx)
-if err != nil {
-	return Summary{}, err
+    Check -->|"Tool calls"| Limit{"Steps == MaxSteps?"}
+    Limit -->|"Yes"| TooMany["Append synthetic error results<br/>return partial Response + ErrTooManySteps"]
+    Limit -->|"No"| Tools["Run tools sequentially<br/>resolve ext from ctx + validate input"]
+    Tools -->|"Result JSON or public error"| AppendTool["Append RoleTool results to Messages"]
+    AppendTool --> Step
+
+    Check -->|"Final text (no Output[T])"| DoneText["Return Response[string]"]
+
+    Check -->|"Final text (with Output[T])"| Parse{"Valid JSON &<br/>validate tags pass?"}
+    Parse -->|"Yes"| DoneStruct["Return Response[T]"]
+    Parse -->|"No (first failure)"| Repair["Append validation error as user message<br/>(1 automatic retry)"]
+    Repair --> Step
+    Parse -->|"No (already retried / last step)"| BadOut["Return ErrInvalidOutput<br/>(validation details hidden from clients)"]
+```
+
+## Run one-shot prompts
+
+Use `ai.Prompt` when you do not need a reusable agent definition. Pass the command context so cancellation and timeouts propagate to the provider:
+
+```go title="tickets/summarize.go"
+type SummarizeInput struct {
+	Text string `json:"text" validate:"required,max=20000"`
 }
-return Summary{Text: res.Text}, nil
+
+type Summary struct {
+	Text         string `json:"text"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+}
+
+func Summarize(ctx context.Context, in SummarizeInput) (Summary, core.NoErrors) {
+	res, err := ai.Prompt(in.Text).
+		Instructions("Summarize the support ticket in three bullet points.").
+		Run(ctx)
+	if err != nil {
+		return Summary{}, err
+	}
+	return Summary{
+		Text:         res.Text,
+		InputTokens:  res.Usage.InputTokens,
+		OutputTokens: res.Usage.OutputTokens,
+	}, nil
+}
 ```
 
-For a result your app can act on, give the model an output type. Origo checks the validation tags before returning the result.
+Both `ai.Definition[T]` and `ai.Pending[T]` are **immutable** — every chained method returns a new copy, so you can share a base agent or prompt safely across goroutines and override `.Model(...)` or `.Instructions(...)` per request.
 
-```go
+`Response[T]` gives you everything from the run:
+
+| Field | Meaning |
+| --- | --- |
+| `Output` | The answer: `string` by default, or the validated struct `T` after `.Output[T]()` |
+| `Text` | Raw text written by the model in the final step |
+| `Messages` | Complete conversation transcript (history, user prompt, tool calls/results, assistant replies) |
+| `Finish` | Why the model stopped: `ai.FinishStop`, `ai.FinishLength`, `ai.FinishRefusal` (or `ai.FinishToolCalls` alongside an error) |
+| `Usage` | Sum of `InputTokens` (including cached tokens) and `OutputTokens` across all steps |
+| `Steps` | Number of model calls made during the run |
+
+## Return validated structured output
+
+Call `.Output[T]()` on an agent definition or a pending prompt to constrain the model to a JSON Schema generated directly from your Go struct and its `validate` tags:
+
+```go title="tickets/triage.go"
 type Triage struct {
-	Category string `json:"category" validate:"oneof=billing bug other"`
-	Priority int    `json:"priority" validate:"min=1,max=5"`
+	Category string   `json:"category" validate:"oneof=billing bug account other"`
+	Priority int      `json:"priority" validate:"min=1,max=5"`
+	Tags     []string `json:"tags" validate:"max=4,dive,min=1,max=24"`
+	Summary  string   `json:"summary" validate:"required,max=200"`
 }
 
-func Classify(ctx context.Context, in Ticket) (Triage, core.NoErrors) {
-	res, err := ai.Prompt(in.Text).Output[Triage]().Run(ctx)
+var classifier = ai.Agent("ticket-triage").
+	Instructions("Classify incoming customer support tickets.").
+	MaxOutputTokens(512).
+	Output[Triage]()
+
+func Classify(ctx context.Context, in TicketInput) (Triage, core.NoErrors) {
+	res, err := classifier.Prompt(in.Body).Run(ctx)
 	if err != nil {
 		return Triage{}, err
 	}
@@ -61,38 +135,225 @@ func Classify(ctx context.Context, in Ticket) (Triage, core.NoErrors) {
 }
 ```
 
-## Let an agent look up an order
+- `T` must be a struct that encodes as a JSON object.
+- After decoding with `encoding/json/v2`, Origo validates `res.Output` against every `validate` tag on `T`.
+- If the model produces malformed JSON or violates a constraint (for example `priority: 9`), Origo automatically feeds the exact validation error back to the model and retries **once**. If the second attempt still fails — or if the model stops with `FinishLength` or `FinishRefusal` — `Run` returns `ai.ErrInvalidOutput`.
+- Validation errors from `Output[T]` are wrapped so external clients never mistake them for `422 invalid_input` errors on their own request body.
 
-Declare tools at package scope so the app can check them at startup. Here `orders.Get` is a command function that checks the current user's access to the order.
+## Define agents with Go tools
 
-```go
-var lookup = ai.Function("lookup_order", "Find an order for the signed-in user.", orders.Get)
+An agent turns any Origo command function into a tool with `ai.Function`. Declare tools in **package-level variables** so `app.Build()` validates their names, descriptions, inputs, and resolvers at startup:
 
-var support = ai.Agent("support").
-	Instructions("Help customers with their orders.").
-	Tools(lookup)
+```go title="support/agent.go"
+package support
 
-func Chat(ctx context.Context, in ChatInput, out *core.Stream[ai.Event]) core.NoErrors {
-	_, err := support.Prompt(in.Message).StreamTo(ctx, out)
-	return err
+import (
+	"context"
+
+	"github.com/go-origo/origo/ai"
+	"github.com/go-origo/origo/core"
+	"example.com/shop/orders"
+)
+
+var (
+	lookupOrder = ai.Function(
+		"lookup_order",
+		"Look up one of the signed-in customer's orders by ID.",
+		orders.Get,
+	)
+	listOrders = ai.Function(
+		"list_orders",
+		"List the signed-in customer's recent orders.",
+		orders.ListMine,
+	)
+	cancelOrder = ai.Function(
+		"cancel_order",
+		"Cancel an unshipped order belonging to the signed-in customer.",
+		orders.Cancel,
+	)
+)
+
+var Agent = ai.Agent("support").
+	Instructions("Help customers inspect and manage their own orders. Never invent order IDs.").
+	Tools(lookupOrder, listOrders, cancelOrder).
+	MaxSteps(6).
+	MaxOutputTokens(2048)
+```
+
+Tool rules enforced at startup and runtime:
+
+- **Name & description**: Names must be 1–64 characters matching `[a-zA-Z0-9_-]`, and descriptions cannot be empty. Creating a tool dynamically after startup fails when the agent runs.
+- **Inputs & `ext` resolvers**: The model only sees and fills normal client fields. Fields tagged `ext:"..."` (such as `User models.User` from `origo/auth`) are resolved from the caller's `ctx` — the model can never supply or spoof them.
+- **Validation & declared errors**: Input validation runs before the function executes. If validation fails or the function returns a declared error (such as `orders.NotFound`), Origo sends the **public error message** back to the model as a tool error (`IsError: true`) so the agent can explain or try again. Undeclared errors are reported internally and returned to the model only as a generic internal error.
+- **Sequential execution**: When the model asks for several tools in one step, Origo runs them one at a time in the order requested.
+- **Step cap (`MaxSteps`)**: Defaults to `ai.DefaultMaxSteps` (`10`). If the model still asks for tools on the final step, those tools do **not** run, synthetic error results are appended to `res.Messages`, and `Run` returns both the partial `*Response` and `ai.ErrTooManySteps`.
+
+<Callout type="warn" title="Route middleware does not run on tool calls">
+  Calling a function as an AI tool bypasses HTTP/CLI/MCP routes, so branch middleware (<code>.With(...)</code>, <code>.Before(...)</code>, <code>.WithAuth()</code>) does not execute for the tool itself. Enforce authorization inside the tool function (for example with <code>auth.Authorize</code>) or via its <code>ext:"auth"</code> input field.
+</Callout>
+
+## Keep multi-turn conversations
+
+`ai.Message` encodes cleanly to and from JSON, including provider-specific reasoning blocks (`Native` and `NativeTo`). Save `res.Messages` on the server and pass them back on the next turn with `.Messages(...)`:
+
+```go title="support/chat.go"
+type ChatInput struct {
+	ThreadID int64       `json:"thread_id" validate:"min=1"`
+	Message  string      `json:"message" validate:"required,max=4000"`
+	User     models.User `ext:"auth"`
+}
+
+type ChatOutput struct {
+	Reply string `json:"reply"`
+}
+
+func Chat(ctx context.Context, in ChatInput) (ChatOutput, core.Err[ThreadNotFound]) {
+	thread, err := loadOwnedThread(ctx, in.User.ID, in.ThreadID)
+	if err != nil {
+		return ChatOutput{}, err
+	}
+
+	res, runErr := Agent.Prompt(in.Message).
+		Messages(thread.Messages...).
+		Run(ctx)
+
+	// Even if runErr != nil, res.Messages records every tool that already ran.
+	if res != nil && len(res.Messages) > len(thread.Messages) {
+		_ = saveThreadMessages(ctx, thread.ID, res.Messages)
+	}
+	if runErr != nil {
+		return ChatOutput{}, runErr
+	}
+	return ChatOutput{Reply: res.Text}, nil
 }
 ```
 
-The model supplies ordinary input fields. Origo resolves `ext` fields from the caller's context. Route middleware does not run for a tool call, so enforce authorization in the function or its resolvers. Stream events include tool inputs and results. Only expose data the caller may see.
+You can also seed synthetic turns with `ai.UserMessage("...")` and `ai.AssistantMessage("...")`.
 
-## Test a tool call
+<Callout type="warn" title="Always store conversation history server-side">
+  Never accept raw <code>[]ai.Message</code> from an untrusted client. A caller who edits the history can fabricate tool results or assistant claims and steer the agent into unauthorized actions. Also keep <code>Instructions</code> and <code>Tools</code> stable across turns (put changing facts such as the current date in the prompt) so prompt caching and provider-bound thinking blocks stay valid.
+</Callout>
 
-Use `ai/aitest` with the [test client](/docs/how-to/testing). For a command that returns the final text with `Run`, script a tool call and a reply before making the request.
+## Stream replies and tool activity
 
-```go
-opts, model := aitest.Isolate(bootstrap.Options())
-c := origotest.New(t, opts)
-model.Respond(
-	aitest.Call("lookup_order", map[string]any{"id": 7}),
-	aitest.Text("It is on its way."),
-)
-c.HTTP("POST /chat", origotest.JSON(in)).OK()
-aitest.AssertToolCalled(t, model, "lookup_order")
+Use `StreamTo(ctx, out)` inside an Origo [stream command](/docs/how-to/http-openapi) to emit tokens and tool lifecycle events live over HTTP SSE, CLI NDJSON, or WebSocket:
+
+```go title="support/stream.go"
+func StreamChat(ctx context.Context, in ChatInput, out *core.Stream[ai.Event]) core.NoErrors {
+	_, err := Agent.Prompt(in.Message).StreamTo(ctx, out)
+	return err
+}
+
+// In routes/routes.go:
+a.HTTP("POST /support/chat").CLI("support chat").Stream(support.StreamChat)
 ```
 
-The tool runs against your app. Set up the order and the request's user in the test. The fake makes no provider request and fails if it runs out of replies.
+`ai.Event` carries one of three event types:
+
+| `Event.Type` | Field populated | When emitted |
+| --- | --- | --- |
+| `ai.EventTextDelta` (`"text_delta"`) | `Delta` | Each text chunk as the model generates it |
+| `ai.EventToolCall` (`"tool_call"`) | `Call` (`ID`, `Name`, `Input`) | Right before a tool runs |
+| `ai.EventToolResult` (`"tool_result"`) | `Result` (`ID`, `Name`, `Content`, `IsError`) | Right after a tool finishes |
+
+When the client disconnects, `ctx` is canceled immediately, stopping both the in-flight provider request and any pending tool calls. Because `EventToolCall` and `EventToolResult` include the tool's raw inputs and JSON outputs, only expose tools whose data the caller is allowed to see.
+
+## Handle errors and run agents in queues
+
+Every failure from a provider wraps `ai.ErrProvider` (as an `*ai.Error`) alongside a more specific sentinel:
+
+| Error | HTTP / channel behavior | `origo/queue` behavior |
+| --- | --- | --- |
+| `ai.ErrNotConfigured` | Internal error (`500`) | Retries (config issue) |
+| `ai.ErrProvider` (network, 5xx, timeout) | Unavailable (`503`, code `ai_unavailable`) + warning log | Retries with backoff |
+| `ai.ErrRateLimited` | Unavailable (`503`, code `ai_unavailable`) + warning log | Snoozes using `Error.RetryAfter()` (`Wait`, or `1m` default) |
+| `ai.ErrUnauthorized` (bad key / out of credit) | Internal error (`500`) | `Permanent() == true` — discarded immediately |
+| `ai.ErrRejected` (unknown model / invalid request) | Internal error (`500`) | `Permanent() == true` — discarded immediately |
+| `ai.ErrTooManySteps` | Internal error (`500`) unless mapped | Retries (check partial `res.Messages` first!) |
+| `ai.ErrInvalidOutput` | Internal error (`500`) unless mapped | Retries |
+
+Inspect errors with `errors.Is` or `errors.AsType[*ai.Error]` when you want custom handling:
+
+```go
+res, err := classifier.Prompt(in.Body).Run(ctx)
+if err != nil {
+	if errors.Is(err, ai.ErrRateLimited) {
+		if aiErr, ok := errors.AsType[*ai.Error](err); ok {
+			slog.WarnContext(ctx, "model rate limited", "wait", aiErr.RetryAfter())
+		}
+	}
+	return Triage{}, err
+}
+```
+
+Because `*ai.Error` implements `Permanent()` and `RetryAfter()`, running an agent inside a [queued job](/docs/how-to/queue) automatically respects provider rate-limit waits and stops immediately on bad credentials.
+
+<Callout type="info" title="Be careful retrying agents with side-effecting tools">
+  If an agent fails after running a tool (for example <code>cancel_order</code> succeeded on step 1, then step 2 hit a network error), <code>Run</code> still returns the partial <code>res</code> with <code>res.Messages</code> showing which tools ran. Re-running the original prompt from scratch could execute that tool a second time.
+</Callout>
+
+## Plug in a custom provider or driver
+
+To wrap a provider (for logging, fallback routing, or an internal gateway), implement `ai.Provider` and assign it in `Configure`, or register a reusable driver with `ai.RegisterDriver`:
+
+```go title="bootstrap/provider.go"
+type CustomProvider struct{}
+
+func (CustomProvider) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk, error] {
+	return func(yield func(ai.Chunk, error) bool) {
+		text := "answer for " + req.Model
+		if !yield(ai.Chunk{Text: text}, nil) {
+			return
+		}
+		yield(ai.Chunk{
+			Done: &ai.Step{
+				Message: ai.AssistantMessage(text),
+				Finish:  ai.FinishStop,
+				Usage:   ai.Usage{InputTokens: 12, OutputTokens: 4},
+			},
+		}, nil)
+	}
+}
+
+// In Configure:
+origo.Section[ai.Config](cfg).Provider = CustomProvider{}
+```
+
+If a provider opened by a `Driver` implements `io.Closer`, Origo closes it automatically when the app stops.
+
+## Test prompts, tools, and streams with `aitest`
+
+`github.com/go-origo/origo/ai/aitest` replaces the model with a deterministic scripted provider so no network call leaves the test. Tools still execute for real against your app, resolvers, and test database:
+
+```go title="support/chat_test.go"
+func TestSupportAgentLookup(t *testing.T) {
+	opts, model := aitest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+
+	// Script two steps: a tool call, then the final answer.
+	model.Respond(
+		aitest.Call("lookup_order", map[string]any{"id": 7}),
+		aitest.Text("Order #7 shipped yesterday."),
+	)
+
+	c.HTTP("POST /support/chat",
+		authtest.ActingAs(t.Context(), &customer),
+		origotest.JSON(map[string]any{"thread_id": 1, "message": "Where is order 7?"}),
+	).OK().JSON("reply", "Order #7 shipped yesterday.")
+
+	aitest.AssertPrompted(t, model, "support", "Where is order 7?")
+	aitest.AssertToolCalled(t, model, "lookup_order")
+}
+```
+
+Every `aitest` helper at a glance:
+
+- `aitest.Text("...")` — reply with text (`FinishStop`), streamed word by word so `StreamTo` tests work identically.
+- `aitest.Structured(Triage{Category: "bug", Priority: 2})` — marshal a Go value as JSON for `.Output[T]()` tests.
+- `aitest.Call("tool_a", inA).Call("tool_b", inB)` — request one or multiple tool calls in the same step.
+- `.Finish(ai.FinishLength)` / `.Finish(ai.FinishRefusal)` — simulate truncated or refused responses.
+- `aitest.Fail(&ai.Error{Kind: ai.ErrRateLimited, Detail: "rate limited", Wait: 30 * time.Second})` — test error handling and retry behavior.
+- `model.Requests()` and `model.Results()` — inspect the exact `ai.Request` history and tool `ai.Result` values seen by the model.
+- `aitest.AssertPrompted(t, model, agent, substr)`, `aitest.AssertNothingPrompted(t, model)`, `aitest.AssertToolCalled(t, model, tool)`.
+
+If a test prompts the model more times than scripted replies, `aitest` fails the run immediately instead of hanging or hitting the network.

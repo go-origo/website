@@ -3,6 +3,7 @@ import { Accordion, Accordions } from 'fumadocs-ui/components/accordion';
 import { Step, Steps } from 'fumadocs-ui/components/steps';
 import { Tab, Tabs } from 'fumadocs-ui/components/tabs';
 import { DocsBody } from 'fumadocs-ui/layouts/docs/page';
+import { Mermaid } from '@/components/mermaid';
 import { withBase } from '@/lib/shared';
 import type { MDXComponents } from 'mdx/types';
 
@@ -19,6 +20,7 @@ export function getMDXComponents(components?: MDXComponents) {
     Card: (props: React.ComponentProps<typeof Card>) => <Card {...props} href={docsHref(props.href)} />,
     Accordion,
     Accordions,
+    Mermaid,
     Step,
     Steps,
     Tab: (props: React.ComponentProps<typeof Tab>) => <Tab keepMounted {...props} />,

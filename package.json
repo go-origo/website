@@ -18,6 +18,7 @@
     "astro": "^7.4.14",
     "fumadocs-core": "16.19.11",
     "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.11",
+    "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "recharts": "^3.11.3",

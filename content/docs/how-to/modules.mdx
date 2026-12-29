@@ -5,6 +5,18 @@ description: Package a service such as a mail client as an origo module, configu
 
 A module is a package that every app configures and starts on its own. `hash`, `cache`, `mail`, [`drive`](/docs/how-to/drive) and `database` are modules: importing them is all the setup. Write your own for a shared client (search, SMS, payments) that commands reach through `ctx`.
 
+```mermaid
+flowchart TD
+    D["1. Default config"] --> E["2. NAME_* env vars<br/>(.env unknown-key check)"]
+    E --> C["3. Options.Configure<br/>origo.Section[Config](cfg)"]
+    C --> Def["4. Defaults(cfg, AppConfig)"]
+    Def --> Val["5. Validate(cfg)<br/>(all modules before any Start;<br/>stops here for env:check / deploy:check)"]
+    Val --> Start["6. Start(cfg) → state"]
+    Start --> Setup["7. Setup(app, state)<br/>+ Middleware & Mounts"]
+    Setup --> Run["8. Runtime<br/>module.From(ctx) / Describe / Report"]
+    Run --> Stop["9. Stop(ctx, state)<br/>in reverse start order"]
+```
+
 ## Register the module
 
 `origo make:module mail` writes this skeleton, with `Config`, its variables, `Start`, `Stop`, `Deploy`, `From` and a test that starts it. See [Use the origo command](/docs/how-to/origo-command#a-module).

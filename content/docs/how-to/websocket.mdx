@@ -82,7 +82,28 @@ ws.New(ws.Config{DisableMethods: true})
 
 ## Push events with `core.Event` and `Subscribe`
 
-WebSocket connections also support server push alongside normal request/response calls. Events are declared once in `core` and stay **private to the backend by default**:
+WebSocket connections multiplex concurrent RPC calls (`id`-matched) and broker-backed server pushes (no `id`) over a single connection:
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant WS as ws channel
+    participant Cmd as Command / Authorizer
+    participant Broker as core.Broker (Memory / Redis / Postgres)
+
+    Client->>WS: HTTP Upgrade /ws (Host & Origin checked, cookies captured)
+    Client->>WS: {"id": 1, "method": "$subscribe", "input": {"topic": "todo.updated", "input": {"id": 7}}}
+    WS->>Cmd: Run authorizer (resolvers + validation)
+    Cmd-->>WS: Key "7"
+    WS->>Broker: Subscribe("todo.updated/7") via Fanout
+    WS-->>Client: {"id": 1, "output": {"topic": "todo.updated", "key": "7"}}
+
+    Note over Cmd,Broker: Any command (HTTP, CLI, Queue, WS) calls TodoUpdated.Dispatch(ctx, "7", todo)
+    Broker-->>WS: Push payload
+    WS-->>Client: {"topic": "todo.updated", "key": "7", "data": {...}} (no "id")
+```
+
+Events are declared once in `core` and stay **private to the backend by default**:
 
 - `core.Event[T]("todo.created")` is an unkeyed event.
 - `core.KeyedEvent[T]("todo.updated")` is a keyed event scoped to a key returned by the authorizer (published on the broker under `<name>/<key>`).

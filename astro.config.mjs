@@ -2,6 +2,7 @@
 import { defineConfig } from 'astro/config';
 import tailwindcss from '@tailwindcss/vite';
 import fumadocs from '@fumadocs/astro';
+import { remarkMdxMermaid } from '@fumadocs/satteri/remark-mdx-mermaid';
 
 const env = /** @type {{ process?: { env?: Record<string, string | undefined> } }} */ (
   globalThis
@@ -15,6 +16,7 @@ export default defineConfig({
     fumadocs({
       components: './src/components/mdx.tsx',
       includeProcessedMarkdown: true,
+      mdastPlugins: [remarkMdxMermaid()],
     }),
   ],
   vite: {
@@ -24,6 +26,11 @@ export default defineConfig({
         output: {
           codeSplitting: {
             groups: [
+              {
+                name: 'mermaid',
+                test: /[\\/]node_modules[\\/](mermaid|@mermaid-js|cytoscape|dagre|elkjs|khroma|stylis)[\\/]/,
+                priority: 25,
+              },
               {
                 name: 'd3-vendor',
                 test: /[\\/]node_modules[\\/](d3-|victory-vendor)/,
