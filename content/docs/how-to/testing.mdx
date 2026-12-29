@@ -26,6 +26,8 @@ app.HTTP("GET /api/me").Status(http.StatusUnauthorized)
 mailtest.AssertNothingSent(t, outbox)
 ```
 
+`tests.New` sets `QUEUE_DRIVER=sync`, so a [job](/docs/how-to/queue) runs as soon as it is dispatched. It ignores delays and does not retry: test those with [`queuetest.Isolate`](/docs/how-to/queue#test-a-dispatch), or set `QUEUE_DRIVER` to `database` in `opts.Env`. An app created with v0.5.0 or earlier keeps its `tests/tests.go`: add `"QUEUE_DRIVER": "sync"` to its `env` map for the same behavior.
+
 ## Test a command directly
 
 A command is a plain Go function or method, so a unit test calls it like any other function. Pass resolved values such as the current user yourself:

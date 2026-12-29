@@ -62,9 +62,9 @@ return Summary{Version: app.Version}, nil
 | `Env` | `*origo.Env` supplying environment overrides and passed to `Configure`. When `nil`, `New` and `Run` read the process environment overlaid on `.env` in the working directory (process variables win). Pass `origo.NewEnv(nil)` in tests to ignore both |
 | `EnvPrefix` | Optional prefix prepended to every built-in variable name applied to `Config` (for example `"TODOAPP_"` reads `TODOAPP_HTTP_ADDR`) |
 | `Configure` | `func(cfg *origo.Config, env *origo.Env)` called after built-in environment overrides run, receiving the same `*origo.Env`. Errors recorded on `env` (such as from `env.Require`) fail `New` and `Run` |
-| `Routes` | `func(*S)` that registers the commands. It may be `nil` |
+| `Register` | `func(*S)` that binds the commands to what starts them: HTTP routes, console commands, events, queued and scheduled jobs. It may be `nil` |
 
-- `origo.New(opts)` resolves environment overrides, calls `Configure` and `Routes`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup, or when mounting `web.Handler(app)` in an existing `http.Server`.
+- `origo.New(opts)` resolves environment overrides, calls `Configure` and `Register`, runs `Build()`, and returns `(*S, error)` without running it. Use it in tests (`web.Handler`, `mcp.Handler`, `app.Exec`, `Call`), when `main` needs deferred cleanup, or when mounting `web.Handler(app)` in an existing `http.Server`.
 - `app.Close(ctx)` stops the modules started by `New`, such as the [database](#database-dbconfig) pool, in reverse order. `origo.Run` calls it for you; with `origo.New`, `defer app.Close(ctx)`.
 - `origo.Run(opts)` calls `origo.New(opts)` and then `app.Run()` with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On failure it prints the error to stderr and exits with `core.ExitCode(err)`.
 
@@ -680,7 +680,7 @@ origo.Run(origo.Options[core.App]{
 		cfg.Version = env.String("RELEASE_SHA", "dev")
 		_ = env.Require("DATABASE_URL") // fails startup if unset
 	},
-	Routes: registerRoutes,
+	Register: registerRoutes,
 })
 ```
 

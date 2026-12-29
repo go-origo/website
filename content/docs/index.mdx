@@ -9,7 +9,7 @@ origo new --minimal hello && cd hello
 origo dev
 ```
 
-The `origo` command creates the app, serves it and restarts it on every save, generates commands, and checks the code. In the app, one function is one command, bound once to every channel:
+The `origo` command creates the app, serves it and restarts it on every save, and checks the code. In the app, one function is one command, bound once to every channel:
 
 ```go
 api := a.HTTP("/api").Branch()
@@ -28,7 +28,7 @@ One function defines your input, output, validation, and errors. Struct tags map
     Create an app with `origo new`, run it with `origo dev`, and call one command over HTTP, CLI and MCP in two minutes.
   </Card>
   <Card title="The origo command" href="/docs/how-to/origo-command">
-    Generators, live reload, shell completion, and your app's own commands, from one tool.
+    New apps, live reload, checks, shell completion, and your app's own commands, from one tool.
   </Card>
   <Card title="Tutorials" href="/docs/tutorials/build-a-service">
     Build a complete service with typed errors, authentication, middleware and tests.

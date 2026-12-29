@@ -249,7 +249,7 @@ type App struct {
 
 origo.Run(origo.Options[App]{
 	Channels: []core.Channel{web.New(web.Config{})},
-	Routes: func(app *App) {
+	Register: func(app *App) {
 		app.Public().HTTP("GET /health").Command(health)
 	},
 })

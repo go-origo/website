@@ -159,7 +159,7 @@ func main() {
 			web.New(web.Config{Addr: ":8080", Docs: &web.DocsConfig{}}),
 			cli.New(cli.Config{}),
 		},
-		Routes: routes(&Store{}),
+		Register: routes(&Store{}),
 	})
 }
 ```

@@ -1,9 +1,9 @@
 ---
 title: Quickstart
-description: Install the origo command, create an app with origo new, run it with origo dev, call one command over HTTP, CLI and MCP, and add the next one with origo make:command.
+description: Install the origo command, create an app with origo new, run it with origo dev, call one command over HTTP, CLI and MCP, and add the next one.
 ---
 
-The `origo` command creates the app, runs it while you edit it, generates code and checks it, as `create-next-app` and `next dev` do for Next.js. You write the commands; `origo` does the rest.
+The `origo` command creates the app, runs it while you edit it, and checks it, as `create-next-app` and `next dev` do for Next.js. You write the commands; `origo` does the rest.
 
 <Steps>
 <Step>
@@ -114,20 +114,40 @@ hello.Greet  http     POST /api/hello  routes.go:20
 <Step>
 ### Add a command
 
-```bash
-origo make:command --register --summary "says goodbye" hello.Farewell
+Write the function, next to `Greet`:
+
+```go title="hello/farewell.go"
+package hello
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type FarewellInput struct {
+	Name string `json:"name" validate:"required,max=100"`
+}
+
+type FarewellOutput struct {
+	Message string `json:"message"`
+}
+
+// Farewell says goodbye to someone by name.
+func Farewell(_ context.Context, in FarewellInput) (FarewellOutput, core.NoErrors) {
+	return FarewellOutput{Message: "Goodbye, " + in.Name + "!"}, nil
+}
 ```
 
-```text
-create hello/farewell.go
-create hello/farewell_test.go
-update routes/routes.go
-    api.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
-    Doc(core.Doc{Summary: "Says goodbye"}).
-    Command(hello.Farewell)
+Then bind it at the end of `Register`:
+
+```go title="routes/routes.go"
+api.HTTP("POST /hello/farewell").CLI("hello farewell").MCP("hello_farewell").
+	Doc(core.Doc{Summary: "Says goodbye"}).
+	Command(hello.Farewell)
 ```
 
-`--register` added the lines to `routes.Register`; without it, the command prints them for you to paste. `origo dev` restarts the app as soon as you save, so `POST /api/hello/farewell`, `origo hello farewell` and the `hello_farewell` tool answer right away. The generated test runs the command over every channel it is bound to:
+`origo dev` restarts the app as soon as you save, so `POST /api/hello/farewell`, `origo hello farewell --name Ada` and the `hello_farewell` tool answer right away. `hello/greet_test.go` runs `Greet` over every channel it is bound to: copy it for `Farewell`, then run the tests:
 
 ```bash
 go test ./...
@@ -188,7 +208,7 @@ func main() {
 			cli.New(cli.Config{}),
 			mcp.New(mcp.Config{}),
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").MCP("greet").
 				Doc(core.Doc{Summary: "Greet someone by name"}).
 				Command(Greet)
@@ -226,7 +246,7 @@ fmt.Println(out.Message) // Hello, Ada!
     Add typed errors, an auth resolver, middleware, and unit tests to a real service.
   </Card>
   <Card title="Use the origo command" href="/docs/how-to/origo-command">
-    Every generator, `origo dev`'s flags, shell completion, and running your app's own commands.
+    `origo new`, `origo add`, `origo dev`'s flags, shell completion, and running your app's own commands.
   </Card>
   <Card title="Bind & validate inputs" href="/docs/how-to/inputs-and-validation">
     Read path params, query strings, headers, cookies, and custom validation rules.

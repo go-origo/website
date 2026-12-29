@@ -1,115 +1,140 @@
 ---
-title: Generate database code
-description: Write migrations, models, factories and CRUD commands with origo make:migration, make:model and make:resource, and describe a model as the runtime maps it with origo model:show.
+title: Add a model & its commands
+description: Write the migration, model, factory and CRUD commands of a table, and describe a model as the runtime maps it with origo model:show.
 ---
 
-The [`origo` command](/docs/how-to/origo-command) writes the database code of an app that `origo new --with=db` or `--with=sqlite` created: migrations, models, factories, and a package of CRUD commands with their test. Like every generator, each one writes all its files or none, never overwrites a file, accepts `--dry-run`, and prints the lines you add to register what it wrote, or adds them itself with `--register` (in `migrations.All`, `c.Models` in `bootstrap` and `routes.Register`; see [Register what they write](/docs/how-to/origo-command#register-what-they-write)).
+Each table of an app has a migration, a model and the commands that use it. The [blogapp example](https://github.com/go-origo/origo/tree/main/examples/blogapp) holds all of them for a `Post`, with a factory and a test: copy its files and change the names and fields.
 
-## Write a migration
+## Write the migration
 
-```bash
-origo make:migration create_posts_table
-origo make:migration add_published_at_to_posts_table
-origo make:migration --table posts backfill_slugs
+`origo make:migration create_posts_table` writes the file and prints the line that registers it (see [its flags](/docs/how-to/origo-command#write-a-migration)). Add the columns of the table:
+
+```go title="database/migrations/2026_12_15_120122_create_posts_table.go"
+func createPostsTable(ctx context.Context) error {
+	return schema.Create(ctx, "posts", func(t *schema.Blueprint) {
+		t.ID()
+		t.String("title")
+		t.Timestamps()
+	})
+}
 ```
 
-```text
-create database/migrations/2026_12_15_120614_add_published_at_to_posts_table.go
+## Write the model
 
-Add it to migrations.All in database/migrations:
+The model is a plain struct, in the table that [the naming rules](/docs/how-to/database/models) give it:
 
-	{Name: "2026_12_15_120614_add_published_at_to_posts_table", Run: addPublishedAtToPostsTable},
+```go title="models/post.go"
+package models
+
+import "time"
+
+type Post struct {
+	ID        int64
+	Title     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
 ```
 
-The file is named after the current UTC time and the snake_case name, the format [`migrate`](/docs/how-to/database/migrations) expects. The time is the Goose version, so when the directory already holds a migration for that second, the generator takes the next free one.
+List it in `Configure`, so that it is [checked at startup](/docs/how-to/database/models#check-models-at-startup):
 
-- `create_<table>_table` writes a `schema.Create` for the table.
-- `add_<...>_to_<table>_table` writes a `schema.Table` that changes it.
-- `--create table` and `--table table` name the table for any other name.
-- `--dir` names the migrations package, relative to the module root (default `database/migrations`).
-
-## Write a model
-
-```bash
-origo make:model --migration --factory Post
+```go title="bootstrap/bootstrap.go"
+origo.Section[db.Config](cfg).Models = []db.Model{model.Of[models.Post]()}
 ```
 
-```text
-create database/factories/post.go
-create database/migrations/2026_12_15_120122_create_posts_table.go
-create models/post.go
+A [factory](/docs/how-to/database/testing#define-factories) makes its records for tests and seeders:
 
-Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing "dbdemo/models" and "github.com/go-origo/origo/database/model":
-
-	model.Of[models.Post](),
-
-Add it to migrations.All in database/migrations:
-
-	{Name: "2026_12_15_120122_create_posts_table", Run: createPostsTable},
+```go title="database/factories/post.go"
+var Post = factory.New(func(f *factory.Faker) models.Post {
+	return models.Post{Title: f.Sentence(4)}
+})
 ```
 
-The model is a plain struct with an `ID` and timestamps, in the table that [the naming rules](/docs/how-to/database/models) give it. `--migration` adds the migration that creates its table, and `--factory` its [factory](/docs/how-to/database/testing). A collision in any of the files writes none. `--dir`, `--migration-dir` and `--factory-dir` move the files (defaults `models`, `database/migrations` and `database/factories`).
+## Write the commands
 
-## Write CRUD commands
+A command reads and writes the model, and returns a type of its own, so a new column is not published by accident:
 
-`make:resource` composes the generators above with a package of commands:
+```go title="posts/posts.go"
+// Post is a post as clients see it.
+type Post struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
 
-```bash
-origo make:resource --channels=http,cli,mcp Post
+type NotFound struct {
+	core.NotFound[NotFound] `message:"post not found"`
+}
+
+type CreateInput struct {
+	Title string `json:"title" validate:"required,max=255"`
+}
+
+func Create(ctx context.Context, in CreateInput) (Post, core.NoErrors) {
+	m := models.Post{Title: in.Title}
+	if err := model.Create(ctx, &m); err != nil {
+		return Post{}, err
+	}
+	return Post{ID: m.ID, Title: m.Title}, nil
+}
+
+type GetInput struct {
+	ID int64 `json:"id" validate:"min=1"`
+}
+
+func Get(ctx context.Context, in GetInput) (Post, core.Err[NotFound]) {
+	m, err := model.Find[models.Post](ctx, in.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		return Post{}, NotFound{}
+	}
+	if err != nil {
+		return Post{}, err
+	}
+	return Post{ID: m.ID, Title: m.Title}, nil
+}
 ```
 
-```text
-create database/factories/post.go
-create database/migrations/2026_12_15_120130_create_posts_table.go
-create models/post.go
-create posts/posts.go
-create posts/posts_test.go
+Bind them in `routes.Register`:
 
-...
-
-Register the commands in routes.Register, importing "dbdemo/posts":
-
-	a.HTTP("POST /posts").CLI("posts create").MCP("posts_create").
-		Doc(core.Doc{Summary: "Creates a post"}).
-		Command(posts.Create)
-	a.HTTP("GET /posts/{id}").CLI("posts get").MCP("posts_get").
-		Doc(core.Doc{Summary: "Returns a post"}).
-		Command(posts.Get)
-	...
-
-Its test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:
-
-	DATABASE_URL=postgres://... go test ./posts
+```go title="routes/routes.go"
+api.HTTP("POST /posts").CLI("posts create").
+	Doc(core.Doc{Summary: "Creates a post"}).
+	Command(posts.Create)
+api.HTTP("GET /posts/{id}").CLI("posts get").
+	Doc(core.Doc{Summary: "Returns a post"}).
+	Command(posts.Get)
 ```
 
-The package holds:
+Until you register the commands, [`origo check`](/docs/how-to/check-and-ci) reports each one as `unregistered-command`.
 
-| Command | Binding it prints | Does |
+The [`posts` package](https://github.com/go-origo/origo/blob/main/examples/blogapp/posts/posts.go) of the example also has:
+
+| Command | Binding | Does |
 | --- | --- | --- |
-| `Create` | `POST /posts` | Inserts a record from the writable fields, with `validate` rules |
-| `Get` | `GET /posts/{id}` | Returns one record, or the declared `NotFound` error |
 | `List` | `GET /posts` | Returns a page ordered by id (`page`, `per_page` up to 100, 20 by default) with `total` and `last_page` |
 | `Update` | `PATCH /posts/{id}` | Changes only the fields the input gives, through `core.Sometimes` and `model.Patch` |
 | `Delete` | `DELETE /posts/{id}` | Deletes the record, or returns `NotFound` |
 
-Its test runs every command through [`dbtest.Isolate`](/docs/how-to/database/testing) and `migrate.Up`, in a schema of its own (a file on SQLite), and skips without `DATABASE_URL`.
+## Test the commands
 
-| Flag | Meaning |
-| --- | --- |
-| `--with=model,migration,factory` | What to write besides the commands (default all three). Without `model`, `models.<Name>` must exist |
-| `--channels=http,cli,mcp,ws` | The channels the printed registration binds. Without it the registration is Call-only |
-| `--register` | Add the model to `c.Models`, the migration to `migrations.All` and the commands to `routes.Register` instead of printing them; the test then runs once `DATABASE_URL` is set |
-| `--dry-run` | List the files without writing them, and with `--register` the edits |
+In an app from `origo new`, [`tests.New`](/docs/how-to/testing#start-a-generated-app) starts the app with its tables created:
 
-To add commands to a model you already have, leave the model parts out:
+```go title="posts/posts_test.go"
+func TestGet(t *testing.T) {
+	app := tests.New(t)
 
-```bash
-origo make:resource --with= --channels=http,cli Post
+	var post models.Post
+	if err := app.DB.Setup(func(ctx context.Context) error {
+		var err error
+		post, err = factories.Post.Create(ctx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	app.HTTP(fmt.Sprintf("GET /api/posts/%d", post.ID)).OK().JSON("title", post.Title)
+	app.HTTP("GET /api/posts/999999").Category(core.CategoryNotFound)
+}
 ```
-
-The commands then use the model's writable fields, read from its source. A model with no column besides `ID` and the timestamps has nothing to write, so the generator refuses it: add the fields first.
-
-Until you register the commands, [`origo check`](/docs/how-to/check-and-ci) reports each one as `unregistered-command`.
 
 ## Describe a model
 
