@@ -1,0 +1,83 @@
+---
+title: Search models
+description: Search a table, filter a page of results and keep a Meilisearch index up to date.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/database/search
+```
+
+## Select the searchable columns
+
+The search tags of a model say what a search matches, filters and sorts by:
+
+```go
+type Post struct {
+	ID        int64
+	Title     string `search:"text,weight=3"`
+	Published bool
+	SKU       string `search:"prefix"`
+	AuthorID  int64  `search:"filterable"`
+	CreatedAt time.Time `search:"sortable"`
+}
+```
+
+| Tag | Use it to |
+| --- | --- |
+| `text` | Match terms anywhere in a string |
+| `prefix` | Match the beginning of a string |
+| `weight=N` | Rank matches in this field higher on engines with weights |
+| `filterable` | Filter with `Where` |
+| `sortable` | Sort with `OrderBy` |
+
+The key needs no tag to filter or sort. Bootstrap lists the models, next to `db.Config.Models`, and commands search with their ctx:
+
+```go
+origo.Section[search.Config](cfg).Models = []search.Model{search.Of[models.Post]()}
+```
+
+```go
+posts, err := search.Query[models.Post](in.Q).
+	Where(db.Eq("author_id", in.Author)).
+	Paginate(ctx, db.Page(in.Page, 20))
+```
+
+A model may limit what a search finds, for every engine, with a method that adds conditions, not an order or a limit:
+
+```go
+func (Post) SearchIndexed(q model.Builder[Post]) model.Builder[Post] {
+	return q.Where(db.Eq("published", true))
+}
+```
+
+## Engines
+
+Start with the default `database` engine. It scans the table and matches all terms within a single field, ignoring weights. SQLite folds case for ASCII letters only. Use `discard` to skip indexing and return no matches.
+
+For typo tolerance and relevance ranking, import `github.com/go-origo/origo/database/search/meilisearch` and register the driver:
+
+```go
+origo.Section[search.Config](cfg).Drivers = []search.Driver{meilisearch.Driver}
+```
+
+```dotenv
+SEARCH_DRIVER=meilisearch
+SEARCH_URL=https://:KEY@search.example.com
+SEARCH_PREFIX=shop_
+```
+
+Choose a separate prefix for each app sharing the engine.
+
+## Keeping an index
+
+Single-record model writes and `CreateMany` update the index after commit. A rollback leaves it untouched. Use a shared [cache](/docs/how-to/cache) for the indexing lock when several instances write to the same table. A failed index update logs the key and leaves the database write intact.
+
+Bulk updates such as `model.Query[T]().Update` skip indexing. Call `Sync` afterwards. Search reloads matching rows from the database, applying your filters again. A stale index can therefore produce a shorter page than the reported total suggests.
+
+Embed `search.Console[App]` in the app to manage the index. Run `origo search:index` when tags change and `origo search:import Post` to populate new fields.
+
+Tests replace the engine with `origo/database/search/searchtest`.
+
+See [the configuration reference](/docs/reference/configuration#search-searchconfig) for `search.Config`.

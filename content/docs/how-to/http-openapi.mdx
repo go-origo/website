@@ -126,32 +126,24 @@ To disable the public `/openapi.json` route while keeping `web.Spec(app)` workin
 
 ## Override limits and timeouts per command
 
-An upload or an export often needs different limits from the rest of the API. With `web.HTTPOptions[App]` embedded in your `App`, set them on the chain:
+Pass options after the HTTP route to change the limits for that command:
 
 ```go
-type App struct {
-	core.Core[App]
-	web.HTTPOptions[App]
-}
-
-app.HTTP("POST /imports").
-	MaxBody(50 << 20).                 // instead of Config.MaxBodyBytes
-	HTTPReadTimeout(5 * time.Minute).  // slow uploads
+app.HTTP("POST /imports", web.MaxBody(50 << 20), web.ReadTimeout(5*time.Minute)).
 	Command(importTodos)
 
-app.HTTP("GET /todos/export").
-	HTTPWriteTimeout(30 * time.Second). // bound a long download
+app.HTTP("GET /todos/export", web.WriteTimeout(30*time.Second)).
 	Command(exportCSV)
 ```
 
-The timeouts are applied with `http.ResponseController` once the route matches, so header parsing stays under the server's timeouts. If a `Config.Middleware` wraps the `ResponseWriter` without an `Unwrap` method, the controller cannot reach the connection and the server's timeouts stay in force. All methods and their `Set` keys are in the [configuration reference](/docs/reference/configuration#per-command-overrides).
+The timeouts are applied with `http.ResponseController` once the route matches, so header parsing stays under the server's timeouts. If a `Config.Middleware` wraps the `ResponseWriter` without an `Unwrap` method, the controller cannot reach the connection and the server's timeouts stay in force. All options are in the [configuration reference](/docs/reference/configuration#per-command-overrides).
 
 ## Hide a command from OpenAPI
 
 `Undocumented()` keeps a route working but leaves it out of the OpenAPI document, along with any schema only it uses. On a branch it hides every command in it:
 
 ```go
-internal := app.HTTP("/internal").Undocumented().Branch()
+internal := app.HTTP("/internal", web.Undocumented()).Branch()
 internal.HTTP("GET /stats").Command(stats)
 ```
 
@@ -169,7 +161,7 @@ health := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 app.HTTP("GET /healthz").Handler(health)
 ```
 
-Because `web` does not read the body for raw handlers, `Config.MaxBodyBytes` does not apply to them. Set `MaxBody(n)` on the chain to have `web` wrap `r.Body` with `http.MaxBytesReader`, or cap it yourself.
+Because `web` does not read the body for raw handlers, `Config.MaxBodyBytes` does not apply to them. Pass `web.MaxBody(n)` to `HTTP` to have `web` wrap `r.Body` with `http.MaxBytesReader`, or cap it yourself.
 
 ## Mount inside an existing router
 
@@ -200,3 +192,47 @@ Validation failures, typed errors, and unmatched routes (`404` / `405`) automati
 ## Graceful shutdown
 
 On `SIGINT` or `SIGTERM`, `app.Run()` stops accepting new connections and waits up to `ShutdownTimeout` (default `10s`) for in-flight HTTP requests and mounted WebSocket connections to finish before cancelling contexts.
+
+## Serve a frontend on another origin
+
+By default browsers can call paths under `/api/` from any origin without credentials. For a frontend that sends session cookies, list its origin explicitly:
+
+```go
+HTTP: &web.Config{
+	Health: "/up",
+	CORS: web.CORSConfig{
+		Paths: []string{"api/*"},
+		AllowedOrigins: []string{"https://app.example.com"},
+		AllowCredentials: true,
+	},
+},
+```
+
+CORS answers preflight requests before middleware. Configure session and cross-origin protection separately. Use `DisableCORS: true` when a proxy sets these headers.
+
+```bash
+curl -i http://localhost:8080/up
+curl -i -X OPTIONS http://localhost:8080/api/orders \
+  -H 'Origin: https://app.example.com' \
+  -H 'Access-Control-Request-Method: POST'
+```
+
+GET and HEAD on `/up` return 200 before middleware, tracing and CORS. This checks that the process responds. It skips the database and stays out of OpenAPI. Set `HTTP_HEALTH` to change the path. Leave `Health` empty to omit it.
+
+## Redirect after a write
+
+Set the public addresses once. Build links from the app configuration so a request's Host header cannot change their destination.
+
+```dotenv
+APP_URL=https://api.example.com
+APP_FRONTEND_URL=https://app.example.com
+```
+
+```go
+func OpenInvoice(ctx context.Context, in OpenInput) (core.Redirect, core.NoErrors) {
+	link, err := origo.FrontendURL(ctx, "/invoices/"+url.PathEscape(in.ID))
+	return core.Redirect{URL: link, Status: http.StatusSeeOther}, err
+}
+```
+
+Use `origo.URL(ctx, path)` for an API link. HTTP sends a Location header with no body, 302 by default or 303 to follow a POST with a GET. Other channels return the URL. Both helpers require an invocation context.

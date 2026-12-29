@@ -1,0 +1,78 @@
+---
+title: Call another API
+description: Read typed JSON, configure a named client and map upstream failures to command errors.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/httpclient
+```
+
+## Call an API from a command
+
+Importing the package registers it as an origo module: New and Run configure it from the `HTTPCLIENT_*` environment variables. Commands send requests with their invocation ctx:
+
+```go
+res, err := httpclient.Get(ctx, "https://api.github.com/users/octocat")
+```
+
+```go
+repo, err := httpclient.Token(token).GetJSON[Repo](ctx, "https://api.github.com/repos/acme/shop")
+```
+
+```go
+res, err := httpclient.JSON(order).
+	Header("Idempotency-Key", order.ID).
+	EnsureSuccessful().
+	Post(ctx, "https://erp.example.com/orders")
+```
+
+A client for an API, with its base URL and token, is configured once in bootstrap and used by its name:
+
+```go
+Configure: func(cfg *origo.Config, env *origo.Env) {
+	origo.Section[httpclient.Config](cfg).Clients = map[string]*httpclient.Client{
+		"github": httpclient.BaseURL("https://api.github.com").
+			Token(env.Require("GITHUB_TOKEN")).Retry(3, 200*time.Millisecond),
+	}
+},
+```
+
+```go
+repo, err := httpclient.Use("github").
+	URLParameters(map[string]string{"owner": in.Owner, "name": in.Name}).
+	GetJSON[Repo](ctx, "/repos/{owner}/{name}")
+```
+
+The defaults, for each attempt of a request, are 30 seconds for the whole response, 10 seconds to connect and 10 redirects:
+
+```dotenv
+HTTPCLIENT_TIMEOUT=30s
+HTTPCLIENT_CONNECT_TIMEOUT=10s
+HTTPCLIENT_USER_AGENT=acme/1.0
+```
+
+## Errors
+
+A plain `Get` returns the response even on a 404. Use `EnsureSuccessful`, `Retry` or `GetJSON` to require a 2xx status. Connection failures and upstream 429 or 503 responses surface as unavailable (HTTP 503). Map other statuses to a declared command error if your caller needs to handle them:
+
+```go
+if status, ok := errors.AsType[*httpclient.StatusError](err); ok && status.Response.Status == 404 {
+	return Repo{}, RepoNotFound{}
+}
+```
+
+The log has a warning with the cause of each request that ends as unavailable, and a debug line for each attempt. They and the error messages hold the method, scheme, host, path and status, never the query string, credentials or a body. Use `Client.RedactURL` for a URL whose path holds a secret.
+
+## Redirects
+
+A redirect to another origin, which is another scheme, host or port, keeps only the headers that describe the content, such as Accept and Content-Type, and User-Agent. Authorization, Cookie, X-Api-Key and any other header of the app stay behind. A 307 or 308 still sends the body of the request to the new host. If that holds a secret, return `http.ErrUseLastResponse` from a `Client.CheckRedirect` policy, which follows no redirect.
+
+## URLs from users
+
+The client requests any URL it is given, and follows its redirects, on internal networks too: such as http://localhost:6379 or the metadata address of a cloud provider. An app that takes a URL from a user must refuse such addresses itself, when it dials and not only when it reads the URL, with a `Client.Transport` of its own. To put a user's value in the path of a URL, use `Client.URLParameters`.
+
+Tests answer requests without a network with `origo/httpclient/httpclienttest`.
+
+See [the configuration reference](/docs/reference/configuration#httpclient-httpclientconfig) for `httpclient.Config`.

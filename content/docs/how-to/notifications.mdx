@@ -1,0 +1,123 @@
+---
+title: Send notifications
+description: Send an invoice receipt by mail, Slack and inbox, then retry each delivery independently.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/notification
+```
+
+## Write one message per channel
+
+A notification is a type of the app with one method, which returns its message for each channel:
+
+```go
+type InvoicePaid struct{ Invoice models.Invoice }
+```
+
+```go
+func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
+	text := fmt.Sprintf("Invoice #%d is paid", n.Invoice.ID)
+	return notification.Messages{
+		Mail: mail.Message{Subject: text, Text: text},
+		Channels: []any{
+			slack.Message{Text: text},
+			inbox.Message{Type: "invoice.paid", Data: map[string]any{"invoice_id": n.Invoice.ID}},
+		},
+	}, nil
+}
+```
+
+```go
+// any command
+err := notification.Send(ctx, notifications.InvoicePaid{Invoice: inv}, &in.User)
+```
+
+## Queue per-channel jobs
+
+Add this method to retry each channel independently with [queue workers](/docs/how-to/queue). Keep the same call to `notification.Send`.
+
+```go
+func (InvoicePaid) ShouldQueue() bool { return true }
+```
+
+An app without `origo/queue` sends it right after the database transaction, or at once. `SendNow` skips the queue for one call. The jobs table holds a queued message as plain text, so login codes do without `ShouldQueue`.
+
+## Channels
+
+Importing the package registers it as an origo module, configured by the `NOTIFICATION_*` environment variables. Mail goes through `origo/mail` and needs nothing more. The other channels are packages with a Channel, which bootstrap adds, and a Message:
+
+```go
+origo.Section[notification.Config](cfg).Channels = []notification.Channel{
+	inbox.Channel, slack.Channel,
+}
+```
+
+Import `inbox` and `slack` from `github.com/go-origo/origo/notification/inbox` and `github.com/go-origo/origo/notification/slack`. Add `inbox.CreateTable` to the [migrations](/docs/how-to/database/migrations). For WebSockets and outgoing HTTP messages, register `broadcast.Channel` and `webhook.Channel` from the corresponding subpackages. Use `notification.NewChannel` for a custom channel.
+
+## Users
+
+A user is any type with the methods of the channels that reach it. The inbox and broadcast channels share `NotificationKey`:
+
+```go
+func (u User) MailAddress() mail.Address { return mail.Addr(u.Email) }
+func (u User) NotificationKey() string   { return notification.Key("user", u.ID) }
+func (u User) SlackRoute() string        { return u.SlackWebhookURL }
+func (u User) WebhookRoute() string      { return u.WebhookURL }
+```
+
+A missing address skips just that channel. To display the unread badge and mark an item as read, scope both operations to the signed-in user:
+
+```go
+box := inbox.For(user)
+unread, err := box.UnreadCount(ctx)
+// In the command that opens one item:
+err = box.MarkAsRead(ctx, in.ID)
+```
+
+## Update a connected browser
+
+Register `broadcast.Channel` and add a message to the same `Channels` slice as the inbox item:
+
+```go
+broadcast.Message{Type: "invoice.paid", Data: map[string]any{"invoice_id": n.Invoice.ID}},
+```
+
+Derive the [WebSocket subscription](/docs/how-to/websocket) from the authenticated user. The browser receives the same ID as the inbox record. After a disconnect, reload the inbox to recover missed updates.
+
+```go
+a.WS("notifications").Subscribe(broadcast.Event, func(_ context.Context, in struct {
+	User models.User `ext:"auth"`
+}) (string, core.NoErrors) {
+	return in.User.NotificationKey(), nil
+})
+```
+
+## Transactions
+
+Send inside `db.Transaction` without `ShouldQueue` reaches the mail server or the webhook at once, even if the transaction then rolls back, while the inbox joins it and broadcasts wait for the commit. With `ShouldQueue` nothing leaves before the commit.
+
+## Webhooks
+
+Use `notification/webhook` for a single recipient's URL. For customer-managed subscriptions, signing secrets and delivery history, see [Send signed webhooks](/docs/how-to/webhook).
+
+```go
+webhook.Message{Payload: map[string]any{"invoice_id": n.Invoice.ID}},
+```
+
+The webhook and Slack channels require public HTTPS destinations. They ignore proxies and redirects. For local tests, `AllowPrivate` permits HTTP and private addresses. Webhook retries reuse the same `Idempotency-Key`.
+
+## Test a queued receipt
+
+```go
+opts, fake := notificationtest.Isolate(bootstrap.Options())
+c := origotest.New(t, opts)
+c.HTTP("POST /invoices/42/pay").OK()
+notificationtest.AssertQueued[notifications.InvoicePaid](t, fake)
+```
+
+For immediate delivery use `AssertSent`. See [testing](/docs/how-to/testing) for adding credentials and inputs.
+
+See [the configuration reference](/docs/reference/configuration#notification-notificationconfig) for `notification.Config`.

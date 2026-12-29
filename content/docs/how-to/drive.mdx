@@ -9,7 +9,7 @@ description: Store, read and serve files on in-memory, local, S3-compatible or e
 go get github.com/go-origo/origo/drive
 ```
 
-In an app made by `origo new`, [`origo add drive`](/docs/how-to/origo-command#add-channels-and-modules-to-an-app) does not edit code for it: it prints the `go get` (at the version of origo your `go.mod` requires) and how to call it.
+The default app includes local storage. In a minimal app, run [`origo add drive`](/docs/how-to/origo-command#add-channels-and-modules-to-an-app) to install and configure it.
 
 A separate module with no dependencies beyond the standard library and `origo`. Cloud SDKs stay in separate modules, such as [`drive/s3`](#s3-compatible-object-storage-drives3) or your own [external driver](#add-an-external-driver). Importing the package registers the `"drive"` [module](/docs/how-to/modules) in every app.
 
@@ -184,7 +184,9 @@ For Cloudflare R2:
 
 ```dotenv title=".env"
 DRIVE_DRIVER=s3
-DRIVE_URL=s3://access:secret@my-bucket?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto
+DRIVE_URL=s3://my-bucket?endpoint=https://ACCOUNT.r2.cloudflarestorage.com
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
 ```
 
 For MinIO:
@@ -196,9 +198,9 @@ DRIVE_URL=s3://minioadmin:minioadmin@my-bucket?endpoint=http://127.0.0.1:9000&re
 
 | Query parameter | Sets |
 | --- | --- |
-| `region` | Bucket region. Without it, the AWS config provides it (such as `AWS_REGION`). One of the two is required |
+| `region` | Bucket region. Without it, the AWS config provides it (such as `AWS_REGION`). Required for AWS. Custom endpoints infer a region where possible, use `auto` for R2 and otherwise fall back to `us-east-1` |
 | `endpoint` | `http` or `https` address of a service other than AWS S3 |
-| `path_style` | `true` to address the bucket in the path instead of the host name, as MinIO needs |
+| `path_style` | `true` to address the bucket in the path instead of the host name, enabled automatically for IP addresses and single-label hosts |
 | `acl` | `true` to use [object ACLs](#object-acls) (default `false`) |
 | `session_token` | Token of temporary credentials; only with a key and secret in the URL |
 
@@ -313,7 +315,7 @@ A named disk doesn't inherit the default disk's driver, root or base URL: it sta
 
 ## Build URLs
 
-Both kinds of URL need `BaseURL` on the disk. To have [your app serve them](#serve-files-over-http), end it with the handler's path, such as `https://example.com/files`.
+Memory and local disks return paths under `/storage` by default. Set `DRIVE_BASE_URL=https://api.example.com/storage` for absolute links in emails or on another origin. Keep the path on the URL so the app knows where to serve files.
 
 ### Public URLs
 
@@ -321,7 +323,7 @@ Both kinds of URL need `BaseURL` on the disk. To have [your app serve them](#ser
 url, err := drive.URL(ctx, "logos/acme.png") // https://cdn.example.com/logos/acme.png
 ```
 
-`URL` joins `BaseURL` and the path. It fails with `drive.ErrUnsupported` unless the disk has a `BaseURL` and its visibility is `public`. It does not check the file.
+Use `URL` on a public disk. It builds the link without checking whether the file exists.
 
 <Callout type="info" title="Named public disks">
   On `memory` and `local` disks, `drive.Disk(name).URL` appends `?disk=<name>` so a single `ServeHandler` mount can serve both the default disk and named public disks. To serve a named public disk under its own path without `?disk=`, mount a dedicated `ServeHandler` with `ServeOptions{Prefix: "/public/", Disk: "public", AllowPublic: true}`, or serve the directory from your web server or CDN. External `Signer` drivers receive no `?disk=` query parameter.
@@ -362,13 +364,24 @@ upload, err := drive.TemporaryUploadURL(ctx, "uploads/"+id+".pdf", 10*time.Minut
 // upload.Method, upload.URL, upload.Headers, upload.ExpiresAt
 ```
 
-The client sends the body with `upload.Method` to `upload.URL`, with every header in `upload.Headers`. The app needs [`ServeHandler`](#serve-files-over-http) with `AllowUpload`.
+The client sends the body with `upload.Method` to `upload.URL`, with every header in `upload.Headers`. The [automatic mount](#serve-files-over-http) accepts signed uploads.
 
 <Callout type="warn" title="Signed uploads are reusable until expiry">
   On `memory` and `local` disks, `TemporaryUploadURL` signs the path, disk, expiry, size limit, `Content-Type`, `WithVisibility` and `WithAllowedTypes`, and `ServeHandler` enforces all of them (including sniffing the uploaded bytes for `WithAllowedTypes`). However, the URL can be used more than once until it expires, overwriting the file: choose the path yourself and keep the ttl short. External `Signer` drivers receive all the options and decide what to enforce.
 </Callout>
 
 ## Serve files over HTTP
+
+In an HTTP app, memory and local disks register their own routes. Check `origo route:list` for the path. Private files and uploads require `DRIVE_SIGNING_KEY`. On a public local disk, world-readable files under the root are public, including files copied there outside origo.
+
+```go
+link, err := drive.TemporaryURL(ctx, "invoices/42.pdf", 5*time.Minute,
+	drive.WithInlineFilename("invoice.pdf"))
+```
+
+A route under the mount takes precedence. A route that partly overlaps it fails at startup. Set `DRIVE_SERVE=false` for a manual mount, for example when a proxy rewrites the path.
+
+### Mount the handler yourself
 
 `drive.ServeHandler` returns an `http.Handler` for signed `GET`/`HEAD` downloads and, when enabled, public files and signed uploads. It needs the built app, so mount it in `web.Config.Mounts` with a handler you assign once the app exists:
 

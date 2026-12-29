@@ -1,0 +1,135 @@
+---
+title: Sign in with a passkey
+description: Register a device, sign in without a password and confirm a sensitive action in the browser.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/auth/passkeys
+```
+
+## Create the table and return login options
+
+The app embeds `auth.Auth` as usual and adds the table to its migrations:
+
+```go
+{Name: "2026_12_28_100000_create_passkeys_table", Run: passkeys.CreateTable},
+```
+
+Both steps of the browser get a command. The first returns the options for navigator.credentials, the second takes the credential that comes back:
+
+```go
+func LoginOptions(ctx context.Context, _ core.NoInput) (passkeys.Options, core.NoErrors) {
+	options, err := passkeys.LoginOptions(ctx)
+	return options, err
+}
+```
+
+```go
+type LoginInput struct {
+	Credential passkeys.Credential `json:"credential" validate:"required"`
+	Remember   bool                `json:"remember,omitzero"`
+}
+```
+
+```go
+func Login(ctx context.Context, in LoginInput) (models.User, core.NoErrors) {
+	user, err := passkeys.Verify[models.User](ctx, in.Credential)
+	if err != nil {
+		return models.User{}, err
+	}
+	err = auth.Login(ctx, user, in.Remember)
+	return *user, err
+}
+```
+
+`RegisterOptions` and Register add a passkey to the logged-in user in the same way, and `ConfirmOptions` and Confirm let one stand in for the password of `auth.Auth.RequirePassword`:
+
+```go
+type RegisterInput struct {
+	User       models.User         `ext:"auth"`
+	Name       string              `json:"name" validate:"required,max=255"`
+	Credential passkeys.Credential `json:"credential" validate:"required"`
+}
+```
+
+```go
+func Register(ctx context.Context, in RegisterInput) (passkeys.Passkey, core.NoErrors) {
+	passkey, err := passkeys.Register(ctx, &in.User, in.Name, in.Credential)
+	return passkey, err
+}
+```
+
+```go
+type ConfirmInput struct {
+	User       models.User         `ext:"auth"`
+	Credential passkeys.Credential `json:"credential" validate:"required"`
+	Remember   bool                `json:"remember,omitzero"` // unused, but @laravel/passkeys sends it
+}
+```
+
+```go
+type Status struct {
+	Status string `json:"status"`
+}
+```
+
+```go
+func Confirm(ctx context.Context, in ConfirmInput) (Status, core.NoErrors) {
+	err := passkeys.Confirm(ctx, &in.User, in.Credential)
+	return Status{"passkey-confirmed"}, err
+}
+```
+
+The routes are those of Laravel:
+
+```go
+a.Public().HTTP("GET /passkeys/login/options").Command(account.LoginOptions)
+a.Public().HTTP("POST /passkeys/login").Command(account.Login)
+a.HTTP("GET /passkeys/confirm/options").Command(account.ConfirmOptions)
+a.HTTP("POST /passkeys/confirm").Command(account.Confirm)
+secure := a.RequirePassword().Branch()
+secure.HTTP("GET /user/passkeys/options").Command(account.RegisterOptions)
+secure.HTTP("POST /user/passkeys").Command(account.Register)
+secure.HTTP("DELETE /user/passkeys/{id}").Command(account.Delete)
+```
+
+## Frontend
+
+With these routes, Laravel's npm client @laravel/passkeys works with the API:
+
+```ts
+await Passkeys.register({ name: "Phone" });
+await Passkeys.verify({ remember: true });
+await Passkeys.verify({ routes: { options: "/passkeys/confirm/options", submit: "/passkeys/confirm" } });
+```
+
+When the API runs on a different origin, use absolute route URLs and include the session cookie:
+
+```ts
+Passkeys.configure({ fetch: { credentials: "include" } })
+```
+
+Keep the `remember` field on both verification inputs. The client includes it even when confirming an action. Return JSON on success, as the client reads a response body. Use `ServerError.status` to show a useful message, for example “Try another passkey” for 422 or “Wait before trying again” for 429.
+
+## Configuration
+
+Two variables are needed:
+
+```dotenv
+APP_FRONTEND_URL=https://app.example.com
+HASH_KEY=the output of openssl rand -base64 32
+```
+
+A passkey belongs to the host of `APP_FRONTEND_URL`, the relying party, and works only on pages of its origin. It is a permanent choice: passkeys made for one relying party never work for another. Before the first passkey, set `PASSKEYS_RELYING_PARTY_ID` to example.com to share them between app.example.com and other subdomains, and list the origin of each in `PASSKEYS_ALLOWED_ORIGINS`.
+
+A page in a frame of another origin can't use the passkeys, or that origin could trick the user into a login there. To allow it, list the page around in `PASSKEYS_ALLOWED_TOP_ORIGINS`. The allow attribute of the frame needs publickey-credentials-get too, and publickey-credentials-create to add a passkey. In a page of another site, browsers send the session only with `SESSION_SAME_SITE=none`, and those that block third-party cookies only with `SESSION_PARTITIONED_COOKIE=true`.
+
+Guests of one network share a limit of six calls per minute, which is three logins, or fewer with autofill, where each login page that opens takes a call. If many of your users share a network, such as an office, raise `Config.GuestThrottle`.
+
+Devices know a user by an ID made with `HASH_KEY`, or with `PASSKEYS_USER_HANDLE_SECRET`. The app does not start without either.
+
+The challenge between the two steps is in the session, which must reach the frontend's requests: they are sent with credentials, to an API on the same site, such as api.example.com for app.example.com. So the commands work on HTTP only.
+
+See [the configuration reference](/docs/reference/configuration#passkeys-passkeysconfig) for `passkeys.Config`.

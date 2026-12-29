@@ -185,3 +185,20 @@ fresh, err := hash.Encrypt(ctx, plain) // now under the new key
 | `hash.Decrypt(ctx, sealed)` | plaintext, `hash.ErrDecrypt` or `hash.ErrNoKey` |
 
 Every function needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.
+
+## Encrypt a model column
+
+Use a text column for a token you need to read back. A pointer maps a missing token to SQL NULL.
+
+```go
+type Account struct {
+	ID int64
+	Token *hash.Encrypted[string] `db:"token" json:"-"`
+}
+
+value := hash.NewEncrypted(token)
+account.Token = &value
+err := model.Save(ctx, &account)
+```
+
+Read `account.Token.Value` after checking for nil. Model writes encrypt with `HASH_KEY` and reads also try `HASH_PREVIOUS_KEYS`. For `db.Table` or `db.Exec`, pass `hash.NewEncrypted(token)` explicitly or the raw string will be stored as supplied. Ciphertext changes on every write. Use only `db.IsNull` or `db.NotNull` to filter that column.

@@ -44,6 +44,10 @@ An **error** fails the check (exit status 1). A **warning** fails it only with `
 | `deploy-version` | warning | `APP_VERSION` is not set, so logs, OpenAPI and MCP cannot tell releases apart | Set `APP_VERSION` |
 | `deploy-dotenv` | warning | Variables read from `.env` | Set them in the process environment (not reported with `--env-file`) |
 | `deploy-cli-yes` | warning | `CLI_YES` skips every confirmation, such as before deleting data | Unset `CLI_YES` |
+| `deploy-url` | warning | Missing public app URL, localhost or plain HTTP | Set public HTTPS addresses for the API and frontend |
+| `deploy-health` | warning | No health route configured | Set `HTTP_HEALTH=/up` or explicitly opt out with `-` |
+| `deploy-cors` | warning | Every origin can send credentials | List trusted origins in `web.CORSConfig.AllowedOrigins` |
+| `deploy-uses` | info | A module reports its selected configuration | Informational, ignored by `--strict` |
 | `deploy-addr` | warning | HTTP listens on a loopback address only, unreachable from outside the host or container | Set `HTTP_ADDR`, such as `:8080` |
 | `deploy-docs` | warning | The interactive OpenAPI docs are enabled | Leave `web.Config.Docs` nil in production |
 | `deploy-csrf` | warning | HTTP has no `CrossOrigin` protection | Set `web.Config.CrossOrigin` |

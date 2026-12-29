@@ -43,7 +43,7 @@ if err := session.SetUser(ctx, strconv.FormatInt(user.ID, 10)); err != nil {
 }
 ```
 
-`SetUser` changes the session ID and restarts the absolute lifetime. Read the user back with `session.UserID(ctx)` (empty for a guest). To log out, return the error from `session.Invalidate(ctx)`. Use `session.Regenerate(ctx)` to change the ID without changing the user.
+`SetUser` changes the session ID and restarts the absolute lifetime. Read the user back with `session.UserID(ctx)` (empty for a guest). To log out, return the error from `session.Invalidate(ctx)`. Use `session.Regenerate(ctx)` to change the ID without changing the user, `session.DestroyOtherSessions(ctx, userID)` after a password change to delete the user's other server-side sessions (on stores implementing `session.UserSessions`, such as `session/database`) and close their WebSocket connections, and `session.DestroyUserSessions(ctx, userID)` to end *all* sessions and WebSocket connections of a user from any app context (such as a password reset, CLI command, or admin action without a request session). For full login flows, remember cookies, request guards, policies, password reset and email verification, see [Authenticate & authorize users](/docs/how-to/auth).
 
 By default a session expires after two hours of inactivity or 24 hours from creation or login, whichever comes first. The cookie is `Secure` and `HttpOnly`, with `SameSite=Lax`.
 

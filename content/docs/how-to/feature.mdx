@@ -1,0 +1,64 @@
+---
+title: Roll out a feature
+description: Give a group of users a new checkout, keep their selection and pause the rollout.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/feature
+```
+
+## Choose the first users
+
+A flag is a package-level variable: a name, and a function that decides the first answer. Importing the package is all the setup:
+
+```go
+var NewCheckout = feature.Define("new-checkout",
+	func(ctx context.Context, u *models.User) (bool, error) {
+		return u.Beta || u.ID%10 == 0, nil
+	})
+```
+
+```go
+on, err := features.NewCheckout.For(user).Active(ctx)
+```
+
+The first question for a user runs the function and stores its answer. Later ones read it, so a user keeps the answer until Activate, Deactivate or Forget changes it:
+
+```go
+err = features.NewCheckout.For(user).Activate(ctx)
+err = features.NewCheckout.ForEveryone().Activate(ctx)
+```
+
+`ForEveryone` changes the stored answers only. When a feature has a bug, Pause switches it off for everyone, also for those who have not asked yet, until Resume.
+
+Answers are read from the store once for each call of a command, which sees the same one until it ends. An answer may also be a value, such as the variant of an experiment: its zero value is inactive.
+
+## Protect a command
+
+Use the same flag in middleware and in the endpoint that tells the frontend which controls to show.
+
+```go
+type caller struct {
+	User *models.User `ext:"auth"`
+}
+
+func user(_ context.Context, in caller) (*models.User, error) { return in.User, nil }
+
+// In routes:
+a.With(feature.Require(features.NewCheckout, user)).
+	HTTP("POST /checkout").Command(orders.Checkout)
+```
+
+```go
+flags, err := feature.All(ctx, currentUser, features.NewCheckout)
+```
+
+List only the flags the frontend may see. Call `features.NewCheckout.Pause(ctx)` to turn the feature off for everyone and `Resume(ctx)` to restore the saved choices.
+
+## Keep answers across restarts
+
+Add `feature.CreateTable` to the migrations when using the database. Without a database each process has its own in-memory answers and loses them on restart. Check the selected store with `origo about`. Set `FEATURE_STORE` to `database`, `memory` or a name from `Config.Stores`.
+
+See [the configuration reference](/docs/reference/configuration#feature-featureconfig) for `feature.Config`.
