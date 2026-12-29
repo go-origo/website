@@ -27,8 +27,6 @@ type App struct {
 }
 ```
 
-`origo add queue` makes these edits in an app created by `origo new`.
-
 Add a [migration](/docs/how-to/database/migrations) for River's tables and `queue_batches`. River runs its own migration steps, so leave the outer transaction off:
 
 ```go

@@ -5,6 +5,7 @@
     "../inputs-and-validation",
     "../typed-errors",
     "../middleware-and-di",
+    "../add-a-module",
     "../modules",
     "../../explanation/architecture",
     "../../explanation/execution-pipeline",

@@ -85,25 +85,13 @@ Run `origo route:list` to see the other routes. Each time the app restarts, `--m
 
 Use an empty or new directory. The default preset generates keys in `.env`. Keep that file private and commit `.env.example`. The command installs the modules and initializes Git if the directory is outside a repository.
 
-## Add channels and modules to an app
-
-Preview the edits first. In an app created with `--minimal`, try adding accounts and a storage driver:
-
-```bash
-origo add --dry-run auth drive/s3
-origo add auth drive/s3
-origo add docker
-```
-
-`add` writes missing files and updates bootstrap, routes, migrations and environment settings. It skips existing features. If it cannot locate an insertion point after a custom edit, it prints the missing lines and exits with status 1. Review the changes already applied. Use `--no-install` to print the Go commands for later.
-
-Both `new --with` and `add` accept these names:
+`--with` accepts these names:
 
 - Channels and storage: `http`, `cli`, `mcp`, `ws`, `cron`, `grpc`, `db`, `sqlite`.
 - App features: `auth`, `hash`, `cache`, `mail`, `drive`, `session`, `queue`, `docker`.
 - Drivers: `mail/resend`, `mail/ses`, `cache/redis`, `cache/database`, `session/redis`, `session/database`, `drive/s3`, `broker/redis`, `broker/postgres`.
 
-`add` is one of `origo`'s own commands: run `origo -- add` to reach an app command of that name.
+To add one later, see [Add a module to an app](/docs/how-to/add-a-module).
 
 ## Reload on every change
 
@@ -250,14 +238,3 @@ if (result.ok) {
 Calls return a result even for a network failure (`network`). Pass `{ signal }` as a second argument to cancel one. Iterate a stream with `for await`. File downloads return a `Blob`. Raw handlers and `web.Undocumented` commands are skipped. Keep large numeric IDs as strings and tag optional nested fields with `omitzero` or `omitempty`.
 
 Run `origo dev --client frontend/api.ts` to update the file after each build. Use `--force` only to replace a file the generator did not write.
-
-## Package an app for Docker
-
-```bash
-origo add docker
-docker build -t shop .
-docker run --rm --env-file .env.production shop about
-docker run --rm --env-file .env.production -p 8080:8080 shop
-```
-
-The generated Dockerfile builds a static binary and runs it as a non-root user. Mount a volume at `/home/nonroot/storage` to keep local data. The image excludes environment files and sets `HTTP_HOST=0.0.0.0`, `PORT=8080` and `HTTP_DOCS=false` for an HTTP app. An explicit `HTTP_ADDR` takes precedence. Outside the container, setting only `PORT` preserves the configured host.
