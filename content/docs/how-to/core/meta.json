@@ -1,0 +1,13 @@
+{
+  "title": "Core",
+  "defaultOpen": false,
+  "pages": [
+    "../inputs-and-validation",
+    "../typed-errors",
+    "../middleware-and-di",
+    "../modules",
+    "../../explanation/architecture",
+    "../../explanation/execution-pipeline",
+    "../../explanation/extensions"
+  ]
+}

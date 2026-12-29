@@ -1,0 +1,9 @@
+{
+  "title": "Observability",
+  "defaultOpen": false,
+  "pages": [
+    "../log",
+    "../tracing",
+    "../sentry"
+  ]
+}

@@ -47,10 +47,6 @@ A value of `-C` or `-p` that starts with `-` is refused. See [Inspect an app](/d
 
 Start with a working API. The default app has HTTP and CLI commands, registration and login, sessions, cache, local files and a mailer that logs deliveries. It uses a SQLite file locally. Set `DATABASE_URL` to a PostgreSQL URL when you want a server.
 
-<Callout type="warn" title="Using main before the next release">
-  The CLI can request its own version for every module. The new `auth` module has a different version history, so Go may report that origo does not contain `origo/auth`. Generate the files first and resolve the modules individually. If you already have the generated directory, start at `cd shop`.
-</Callout>
-
 ```bash
 origo new --no-install shop
 cd shop
@@ -334,7 +330,7 @@ if (result.ok) {
 
 Calls return a result even for a network failure (`network`). Pass `{ signal }` as a second argument to cancel one. Iterate a stream with `for await`. File downloads return a `Blob`. Raw handlers and `web.Undocumented` commands are skipped. Keep large numeric IDs as strings and tag optional nested fields with `omitzero` or `omitempty`.
 
-Run `origo dev --client frontend/api.ts` to update the file after each build. Use `--force` only to replace a file the generator did not write. If the manifest lacks a revision, update the app's origo dependency along with the CLI.
+Run `origo dev --client frontend/api.ts` to update the file after each build. Use `--force` only to replace a file the generator did not write.
 
 ## Package an app for Docker
 

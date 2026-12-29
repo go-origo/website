@@ -21,8 +21,6 @@ api.HTTP("POST /hello").
 
 One function defines your input, output, validation, and errors. Struct tags map inputs to each transport, and `Build()` checks everything at startup.
 
-These examples follow `main`. See [Upgrade from v0.4.0](/docs/how-to/upgrade) for the new defaults and API changes.
-
 ## Where to start
 
 <Cards>
@@ -35,13 +33,13 @@ These examples follow `main`. See [Upgrade from v0.4.0](/docs/how-to/upgrade) fo
   <Card title="Tutorials" href="/docs/tutorials/build-a-service">
     Build a complete service with typed errors, authentication, middleware and tests.
   </Card>
-  <Card title="How-to guides" href="/docs/how-to/inputs-and-validation">
+  <Card title="Core" href="/docs/how-to/inputs-and-validation">
     Goal-oriented recipes with runnable Go code for validation, errors, middleware, testing, and every transport channel.
   </Card>
   <Card title="Reference" href="/docs/reference/configuration">
     Quick lookup tables for channel configs, struct tags, the 50 validation rules, status and exit codes, and benchmarks.
   </Card>
-  <Card title="Explanation" href="/docs/explanation/architecture">
+  <Card title="Architecture" href="/docs/explanation/architecture">
     Understand why Origo compiles pipelines at startup and enforces fail-closed defaults across every channel.
   </Card>
 </Cards>
@@ -58,6 +56,21 @@ These examples follow `main`. See [Upgrade from v0.4.0](/docs/how-to/upgrade) fo
 | Cron | `.CRON("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
 | Queue | `.QUEUE("emails.welcome")` | [Run background jobs](/docs/how-to/queue) |
 | Direct Go call | `.Command(fn)` → `.Call(ctx, in)` | [Middleware & dependencies](/docs/how-to/middleware-and-di) |
+
+## Find a package
+
+Use the import path after `github.com/go-origo/origo/` to find the guide for a package.
+
+| Section | Packages |
+| --- | --- |
+| Core | [`core`](/docs/how-to/inputs-and-validation), [middleware](/docs/how-to/middleware-and-di), [modules](/docs/how-to/modules), [extensions](/docs/explanation/extensions) |
+| Database | [`database`](/docs/how-to/database/setup), [`database/model`](/docs/how-to/database/models), [`database/migrate`](/docs/how-to/database/migrations), [`database/search`](/docs/how-to/search) |
+| Auth & security | [`auth`](/docs/how-to/auth), [`auth/social`](/docs/how-to/social), [`auth/passkeys`](/docs/how-to/passkeys), [`session`](/docs/how-to/session), [`hash`](/docs/how-to/hash) |
+| Messaging | [`mail`](/docs/how-to/mail), [`sms`](/docs/how-to/sms), [`notification`](/docs/how-to/notifications), [`webhook`](/docs/how-to/webhook) |
+| Storage & APIs | [`cache`](/docs/how-to/cache), [`drive`](/docs/how-to/drive), [`image`](/docs/how-to/image), [`httpclient`](/docs/how-to/httpclient), [`ai`](/docs/how-to/ai) |
+| Billing & features | [`billing`](/docs/how-to/billing), [`billing/stripe`](/docs/how-to/stripe), [`feature`](/docs/how-to/feature) |
+| Observability | [`log`](/docs/how-to/log), [`tracing`](/docs/how-to/tracing), [`sentry`](/docs/how-to/sentry) |
+| Developer tools | [`cmd/origo`](/docs/how-to/origo-command), [`testing`](/docs/how-to/testing), [`database/dbtest`](/docs/how-to/database/testing) |
 
 ## Use a database
 

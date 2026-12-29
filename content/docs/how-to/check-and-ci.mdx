@@ -130,7 +130,7 @@ Source positions, ordering, descriptions and renamed functions are ignored, so m
 ## Run the checks in CI
 
 ```yaml title=".github/workflows/ci.yml"
-- run: go install github.com/go-origo/origo/cmd/origo@latest
+- run: go install github.com/go-origo/origo/cmd/origo@main
 - run: origo check --app --strict
 - run: origo diff --against api.json
 - run: origo deploy:check --env-file=.env.production --strict

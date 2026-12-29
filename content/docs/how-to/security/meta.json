@@ -1,0 +1,11 @@
+{
+  "title": "Auth & security",
+  "defaultOpen": false,
+  "pages": [
+    "../auth",
+    "../social",
+    "../passkeys",
+    "../session",
+    "../hash"
+  ]
+}

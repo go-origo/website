@@ -11,28 +11,14 @@ Go **1.27** or later.
 go version
 ```
 
-## Choose a version
-
-The latest release is `v0.4.0`. These guides also cover changes on `main`. To follow the new examples before the next release, install the CLI and the modules you use from the same branch:
-
-```bash
-go install github.com/go-origo/origo/cmd/origo@main
-# Inside an existing Go module:
-go get github.com/go-origo/origo@main github.com/go-origo/origo/mail@main
-```
-
-For other optional modules in the guides, append `@main` to their install paths too. When upgrading, rename the binding methods `Cron`, `Queue` and `On` to `CRON`, `QUEUE` and `ON`. Use `WithCRON` and `WithQUEUE` for their middleware. The queue selector stays `queue.On("mail")`. Then follow the [upgrade guide](/docs/how-to/upgrade) for the list of channels, the driver imports and the extensions that gRPC and queued jobs now need.
-
-Check [mail settings](/docs/how-to/mail) before starting an upgraded app. A configured `MAIL_URL` can now send real mail without `MAIL_DRIVER`.
-
 ## Install the origo command
 
 Start here: the `origo` command creates apps, runs them while you edit them, generates code and checks it.
 
 ```bash
-go install github.com/go-origo/origo/cmd/origo@latest
+go install github.com/go-origo/origo/cmd/origo@main
 origo version
-origo new hello        # an app whose go.mod already requires origo
+origo new --minimal hello
 ```
 
 It is its own module, so `fsnotify` stays out of your app's dependencies. Make sure `$(go env GOPATH)/bin` is in your `PATH`, then load the [shell completion](/docs/how-to/origo-command#complete-commands-with-tab) for your shell. See [Use the origo command](/docs/how-to/origo-command) and the [command reference](/docs/reference/origo-command).

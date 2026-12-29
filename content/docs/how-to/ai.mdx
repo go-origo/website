@@ -1,0 +1,98 @@
+---
+title: Run prompts and agents
+description: Call a model, validate a structured reply, give an agent a Go function and test it without a network request.
+---
+
+## Choose a provider
+
+```bash
+go get github.com/go-origo/origo/ai
+```
+
+Import the driver in bootstrap and use `ai` in your commands. For example, the OpenAI package also registers the compatible driver for a local model server.
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/ai/openai"
+```
+
+```dotenv title=".env"
+AI_DRIVER=openai-compatible
+AI_URL=http://localhost:11434/v1
+AI_MODEL=llama3.2
+```
+
+Choose a model available on your server. Without `AI_DRIVER`, the app starts and each run returns `ai.ErrNotConfigured`.
+
+| Import under `github.com/go-origo/origo/ai/` | `AI_DRIVER` | `AI_URL` |
+| --- | --- | --- |
+| `anthropic` | `anthropic` | `anthropic://KEY@default` |
+| `gemini` | `gemini` | `gemini://KEY@default` |
+| `openai` | `openai` | `openai://KEY@default` |
+| `openai` | `opencode` | `opencode://KEY@default` |
+
+Keep credentials in the environment. [AI configuration](/docs/reference/configuration#ai-aiconfig) also lets you set a deadline per model call.
+
+## Summarize a ticket
+
+Pass the command context to `Run` so cancellation reaches the provider.
+
+```go
+res, err := ai.Prompt("Summarize this ticket: " + in.Text).Run(ctx)
+if err != nil {
+	return Summary{}, err
+}
+return Summary{Text: res.Text}, nil
+```
+
+For a result your app can act on, give the model an output type. Origo checks the validation tags before returning the result.
+
+```go
+type Triage struct {
+	Category string `json:"category" validate:"oneof=billing bug other"`
+	Priority int    `json:"priority" validate:"min=1,max=5"`
+}
+
+func Classify(ctx context.Context, in Ticket) (Triage, core.NoErrors) {
+	res, err := ai.Prompt(in.Text).Output[Triage]().Run(ctx)
+	if err != nil {
+		return Triage{}, err
+	}
+	return res.Output, nil
+}
+```
+
+## Let an agent look up an order
+
+Declare tools at package scope so the app can check them at startup. Here `orders.Get` is a command function that checks the current user's access to the order.
+
+```go
+var lookup = ai.Function("lookup_order", "Find an order for the signed-in user.", orders.Get)
+
+var support = ai.Agent("support").
+	Instructions("Help customers with their orders.").
+	Tools(lookup)
+
+func Chat(ctx context.Context, in ChatInput, out *core.Stream[ai.Event]) core.NoErrors {
+	_, err := support.Prompt(in.Message).StreamTo(ctx, out)
+	return err
+}
+```
+
+The model supplies ordinary input fields. Origo resolves `ext` fields from the caller's context. Route middleware does not run for a tool call, so enforce authorization in the function or its resolvers. Stream events include tool inputs and results. Only expose data the caller may see.
+
+## Test a tool call
+
+Use `ai/aitest` with the [test client](/docs/how-to/testing). For a command that returns the final text with `Run`, script a tool call and a reply before making the request.
+
+```go
+opts, model := aitest.Isolate(bootstrap.Options())
+c := origotest.New(t, opts)
+model.Respond(
+	aitest.Call("lookup_order", map[string]any{"id": 7}),
+	aitest.Text("It is on its way."),
+)
+c.HTTP("POST /chat", origotest.JSON(in)).OK()
+aitest.AssertToolCalled(t, model, "lookup_order")
+```
+
+The tool runs against your app. Set up the order and the request's user in the test. The fake makes no provider request and fails if it runs out of replies.

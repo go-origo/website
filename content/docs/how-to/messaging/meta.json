@@ -1,0 +1,10 @@
+{
+  "title": "Messaging",
+  "defaultOpen": false,
+  "pages": [
+    "../mail",
+    "../sms",
+    "../notifications",
+    "../webhook"
+  ]
+}
