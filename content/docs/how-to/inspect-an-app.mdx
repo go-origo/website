@@ -23,6 +23,7 @@ origo route:list        # same as: go build -o app . && ./app route:list
 | `openapi:dump` | Write the HTTP OpenAPI document |
 | `proto:dump` | Write the gRPC `.proto` files |
 | `schedule:list` | List the cron jobs and their next run |
+| `schedule:clear-cache [job]` | Release shared overlap locks, including those of running jobs |
 | `schedule:run <job>` | Run one cron job now |
 
 Every one accepts `-h` for its flags. A usage mistake exits with status 2. See the [reference](/docs/reference/origo-command#built-in-commands) for every flag.
@@ -110,6 +111,8 @@ origo manifest:dump -o api.json
 ```
 
 The manifest is a versioned (`schemaVersion` 1), deterministic JSON description of the app: its commands with their bindings, inputs, errors, steps and output schema per channel view, its events with their subscribers and listeners, and the shared `$defs`. It never holds environment values or machine paths, so you can commit it and compare it with [`origo diff`](/docs/how-to/check-and-ci#catch-breaking-changes).
+
+The `revision` field identifies additions within that schema version. The manifest includes error fields, file outputs, nullable results and collection elements, and HTTP mounts with their owning module. [Generate a TypeScript client](/docs/how-to/origo-command#generate-a-typescript-client) from the same app.
 
 `about` summarizes it, with each module's [`Describe`](/docs/how-to/modules#describe-the-module-in-about) line:
 

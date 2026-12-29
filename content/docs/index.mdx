@@ -4,21 +4,24 @@ description: Write a typed Go command once. Expose it over HTTP, CLI, MCP, WebSo
 ---
 
 ```bash
-go install github.com/go-origo/origo/cmd/origo@latest
-origo new hello && cd hello && go mod tidy
+go install github.com/go-origo/origo/cmd/origo@main
+origo new --minimal hello && cd hello
 origo dev
 ```
 
 The `origo` command creates the app, serves it and restarts it on every save, generates commands, and checks the code. In the app, one function is one command, bound once to every channel:
 
 ```go
-a.HTTP("POST /hello").
+api := a.HTTP("/api").Branch()
+api.HTTP("POST /hello").
 	CLI("hello").
 	MCP("hello").
 	Command(hello.Greet)
 ```
 
 One function defines your input, output, validation, and errors. Struct tags map inputs to each transport, and `Build()` checks everything at startup.
+
+These examples follow `main`. See [Upgrade from v0.4.0](/docs/how-to/upgrade) for the new defaults and API changes.
 
 ## Where to start
 
@@ -52,7 +55,7 @@ One function defines your input, output, validation, and errors. Struct tags map
 | MCP | `.MCP("todo_create")` | [Expose MCP tools](/docs/how-to/mcp) |
 | WebSocket | `.WS("todo.create")` | [Serve WebSocket calls](/docs/how-to/websocket) |
 | gRPC | `.GRPC("todo.v1.Todos/Create")` | [Serve unary gRPC](/docs/how-to/grpc) |
-| Cron | `.Cron("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
+| Cron | `.CRON("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
 | Direct Go call | `.Command(fn)` → `.Call(ctx, in)` | [Middleware & dependencies](/docs/how-to/middleware-and-di) |
 
 ## Use a database
@@ -68,5 +71,6 @@ posts, err := model.Query[Post]().
 Raw SQL, a query builder and generic models over plain structs, sharing one PostgreSQL or SQLite pool and transaction per command. Start with [Connect a database](/docs/how-to/database/setup).
 
 <Callout type="info" title="Go 1.27+ · Zero dependencies">
-  The core module and built-in channels use only the Go standard library. The optional gRPC channel (<code>github.com/go-origo/origo/grpc</code>), PostgreSQL and SQLite drivers (<code>.../database/postgres</code>, <code>.../database/sqlite</code>), migration runner (<code>.../database/migrate</code>), password hashing (<code>.../hash</code>), cache (<code>.../cache</code>) and its Redis driver (<code>.../cache/redis</code>), mail (<code>.../mail</code>) and its Amazon SES driver (<code>.../mail/ses</code>), file storage (<code>.../drive</code>) and its S3 driver (<code>.../drive/s3</code>) are installed separately. [Browser sessions](/docs/how-to/session) and [background jobs](/docs/how-to/queue) also have their own modules.
+The core and built-in channels use only the Go standard library. Install optional modules as you need them. Start with [authentication](/docs/how-to/auth), [background jobs](/docs/how-to/queue), [notifications](/docs/how-to/notifications) or [billing](/docs/how-to/billing).
+
 </Callout>

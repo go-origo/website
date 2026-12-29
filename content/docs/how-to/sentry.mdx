@@ -1,0 +1,54 @@
+---
+title: Report errors to Sentry
+description: Send unexpected failures to Sentry, filter events and flush pending reports at shutdown.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/sentry
+```
+
+## Connect the app
+
+Importing the package and setting `SENTRY_DSN` is all the setup:
+
+```go
+import _ "github.com/go-origo/origo/sentry"
+```
+
+```dotenv
+# .env: empty locally, errors stay in the log
+SENTRY_DSN=https://key@o1.ingest.sentry.io/2
+```
+
+It sends what `origo.Config.Errors.Report` gets: undeclared errors and panics of commands on every channel, the error that ends a job, what the app passes to `origo.Report`, and the failures around commands that `origo.Errors` lists. An error that `origo.Config.Errors.Ignore` drops is not sent. Neither are those of scheduled jobs in an app that sets `cron.Config.OnError`, which takes them over: pass them to `origo.Report` there. A job that queue retries is sent when it is given up, and with `QUEUE_REPORT_FIRST_FAILURE=true` at its first failure too.
+
+## What an event holds
+
+An event has the message of the error, the types of the errors it wraps, the stack of a panic or of the call of `origo.Report`, and the tags command, channel, request_id and, in a queued job, job. The `SDK` adds the host name, the Go version and the modules of the program. It never has the input, the body, headers, cookies, the query, the IP address or the user.
+
+The messages of the wrapped errors stay out, since origo hides them on purpose: the one of a failed statement may quote a value of the user. The message of the error itself is sent as it is, so keep such values out of it, also of what `fmt.Errorf` wraps, or change it in `Config.BeforeSend`, whose hint has the original error.
+
+Events of the same command whose innermost errors have the same type are one issue, and so must be the code of an error that has one, such as an errno or a `SQLSTATE`. The errors of `errors.New` and `fmt.Errorf`, and panics, have no type that tells them apart, so the server groups those by stack and message as it does by default. Set `Event.Fingerprint` in `Config.BeforeSend` to group in another way.
+
+## Delivery
+
+Events are sent in the background, so a server that is slow or down neither delays nor fails a request: events are dropped when too many wait. When the app closes, it waits at most 2 seconds for those that are left.
+
+See [the configuration reference](/docs/reference/configuration#sentry-sentryconfig) for `sentry.Config`.
+
+## Report a handled failure
+
+If a command can still serve cached data, report the failed refresh explicitly:
+
+```go
+fresh, err := refresh(ctx)
+if err != nil {
+	origo.Report(ctx, err)
+	return cached, nil
+}
+return fresh, nil
+```
+
+For a failure you return to origo, let the command pipeline report it. Use `cfg.Errors.Ignore` to exclude an error before logging, or `cfg.Errors.Report` to forward errors to your own service.

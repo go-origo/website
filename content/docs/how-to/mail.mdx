@@ -12,7 +12,7 @@ go get github.com/go-origo/origo/mail
 A separate module with zero external dependencies (stdlib + `origo`). Importing the package registers the `"mail"` [module](/docs/how-to/modules) in every app.
 
 <Callout type="info" title="Log driver by default">
-  `MAIL_DRIVER` defaults to `log`, so apps work locally without an SMTP server: deliveries are written to `slog` with `bcc_count` and never log raw bodies or Bcc addresses. `deploy:check` warns when `log` is active in production.
+  Without a driver or URL, mail goes to the log. **Setting `MAIL_URL` alone selects its scheme and can send real mail.** Set `MAIL_DRIVER=log` explicitly to keep delivery local even when a URL is present. In log mode, deliveries are written to `slog` with `bcc_count` and never log raw bodies or Bcc addresses. `deploy:check` warns when `log` is active in production.
 </Callout>
 
 ## Send a message
@@ -239,23 +239,41 @@ To plug in a custom provider transport, register a `mail.Driver` in `Config.Driv
 
 ## Send in the background
 
-With the [queue channel](/docs/how-to/queue) installed, bind `mail.Deliver` once in `routes.Register`:
+Add one method to the mailable. Leave the call to `Send` in place:
 
 ```go
-a.Queue("mail.send").Command(mail.Deliver)
+func (WelcomeMail) ShouldQueue() bool { return true }
+
+// In the command:
+err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
 ```
 
-Build and validate the message in the calling command, then dispatch it with the same `ctx` so it joins the current database transaction:
+The [queue channel](/docs/how-to/queue) registers `mail.deliver` automatically. Set `MAIL_QUEUE=mail` and include `mail` in `QUEUE_QUEUES` to reserve workers. Without the channel, delivery waits for the transaction to commit. Use `SendNow` to send immediately. Queued content is stored in plain text.
 
-```go
-msg, err := mail.To(user).Queued(ctx, WelcomeMail{Name: user.Name})
-if err != nil {
-	return err
-}
-return queue.Job[mail.Queued]("mail.send").Dispatch(ctx, msg)
+## Render a view with a button
+
+Embed `order-shipped.html` at the root of `Config.Templates`. Return `mail.Message{Subject: "Shipped", View: "order-shipped", Data: order}` from `Build`. The view supplies the content and the layout supplies the header, footer and inline styles.
+
+```html title="order-shipped.html"
+{{template "mail::layout" .}}
+{{define "content"}}
+<h1>Hello {{.Name}}</h1>
+{{template "mail::button" (dict "Label" "Track it" "URL" .TrackingURL)}}
+{{end}}
 ```
 
-The job stores the whole message in PostgreSQL, including attachments and any links in the body. A retry can deliver the same email twice.
+Use a complete URL for the button. The mailer generates a plain text body when needed. Set `MAIL_LOGO_URL` to replace the app name in the header.
+
+## Send through Postmark
+
+Import `github.com/go-origo/origo/mail/postmark` and add `postmark.Driver` to `mail.Config.Drivers`. Test the request without delivering it:
+
+```dotenv
+MAIL_URL=postmark://POSTMARK_API_TEST
+MAIL_FROM_ADDRESS=orders@example.com
+```
+
+Replace the test value with the server token. The default stream is `outbound`. Use a named mailer with `?stream=broadcast` for newsletters.
 
 ## Test with `mailtest`
 

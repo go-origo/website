@@ -1,0 +1,56 @@
+---
+title: Upgrade from v0.4.0
+description: Update existing bindings, check mail and HTTP defaults, and choose the right project preset before moving to main.
+---
+
+These changes are on `main` after `v0.4.0`. [Install matching versions](/docs/reference/installation#choose-a-version) of the CLI, framework and optional modules. Existing apps can keep their directory layout.
+
+## Update bindings
+
+Rename the methods on your app and its branches. The package options keep their names.
+
+```go
+a.CRON("0 9 * * *", cron.Location(rome)).Command(reports.Daily)
+a.QUEUE("mail.receipt", queue.On("mail")).Command(orders.SendReceipt)
+a.ON(orders.Paid).QUEUE("orders.fulfil").Command(orders.Fulfil)
+```
+
+| Before | Now |
+| --- | --- |
+| `Cron`, `WithCron` | `CRON`, `WithCRON` |
+| `Queue`, `WithQueue` | `QUEUE`, `WithQUEUE` |
+| `On` | `ON` |
+
+## Check configuration before starting workers
+
+- **Mail.** A URL alone selects a real transport. Set `MAIL_DRIVER=log` for local work. For [queued mail](/docs/how-to/mail#send-in-the-background), implement `ShouldQueue()` on the message and call `Send`.
+- **Jobs.** Set `QUEUE_DRIVER=database` explicitly when you need durable jobs. Without a database the default is synchronous. Review [Redis and transaction behavior](/docs/how-to/queue#choose-a-driver) before switching.
+- **Files.** Memory and local disks now [serve files automatically](/docs/how-to/drive#serve-files-over-http). Review files on public disks. Set `DRIVE_SERVE=false` to keep manual serving.
+- **HTTP.** Check [CORS and health checks](/docs/how-to/http-openapi#serve-a-frontend-on-another-origin), especially if a proxy already adds headers. Set `APP_URL` and `APP_FRONTEND_URL` for links in emails and redirects.
+
+## Check the client contract
+
+Run these commands from the existing app. Compare with a manifest saved before upgrading if you have one.
+
+```bash
+go test ./...
+origo route:list
+origo env:check
+origo deploy:check --env-file .env.production
+origo diff --against before.json
+```
+
+Numbers tagged `json:",string"` now appear as strings in schemas. Regenerate clients, including the [TypeScript client](/docs/how-to/origo-command#generate-a-typescript-client). Review [deployment warnings](/docs/reference/diagnostic-codes) before enabling strict checks.
+
+## Start a new app
+
+Follow [the complete app setup](/docs/how-to/origo-command#create-an-app) for accounts and local storage. Use `origo new --minimal hello` for the HTTP, CLI and MCP tutorial. Generated HTTP commands live under `/api`. Preview changes to an existing app with `origo add --dry-run auth`.
+
+| If you need to… | Start here |
+| --- | --- |
+| Protect a command | [Authentication](/docs/how-to/auth), [passkeys](/docs/how-to/passkeys), [social login](/docs/how-to/social) |
+| Alert a user or customer | [Notifications](/docs/how-to/notifications), [SMS](/docs/how-to/sms), [signed webhooks](/docs/how-to/webhook) |
+| Charge for access | [Billing](/docs/how-to/billing), [Stripe](/docs/how-to/stripe) |
+| Work with data | [Search](/docs/how-to/search), [encrypted columns](/docs/how-to/hash#encrypt-a-model-column), [image uploads](/docs/how-to/image), [HTTP clients](/docs/how-to/httpclient) |
+| Run multiple instances | [Cache stores](/docs/how-to/cache#choose-a-store-by-name), [scheduled jobs](/docs/how-to/cron#run-once-across-several-servers), [Docker](/docs/how-to/origo-command#package-an-app-for-docker) |
+| Roll out and monitor a change | [Feature flags](/docs/how-to/feature), [logging](/docs/how-to/log), [traces](/docs/how-to/tracing), [Sentry](/docs/how-to/sentry) |

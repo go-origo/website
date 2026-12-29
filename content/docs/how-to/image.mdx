@@ -1,0 +1,71 @@
+---
+title: Resize an upload
+description: Turn a photo in storage into an avatar and bound memory use for concurrent uploads.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/image
+```
+
+## Read the original from storage
+
+Importing the package registers it as an origo module, and it needs no setup. Commands use it with their invocation ctx, here on a file that the client sent straight to storage with a `drive.TemporaryUploadURL`:
+
+```go
+type NoUpload struct{ core.NotFound[NoUpload] }
+```
+
+```go
+func SetAvatar(ctx context.Context, in Me) (core.NoOutput, core.Err2[NoUpload, image.Invalid]) {
+	file, _, err := drive.Open(ctx, fmt.Sprintf("incoming/%d", in.User.ID))
+	if errors.Is(err, drive.ErrNotFound) {
+		return core.NoOutput{}, NoUpload{} // the client did not upload it yet
+	}
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	defer file.Close()
+	data, err := image.From(file).Orient().Cover(256, 256).ToJPEG().Bytes(ctx)
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	err = drive.Put(ctx, fmt.Sprintf("avatars/%d.jpg", in.User.ID), data)
+	return core.NoOutput{}, err
+}
+```
+
+A reader gives one result. For two sizes, call From twice:
+
+```go
+photo, err := io.ReadAll(file)
+// ...
+small, err := image.From(bytes.NewReader(photo)).Orient().Cover(256, 256).ToJPEG().Bytes(ctx)
+// ...
+large, err := image.From(bytes.NewReader(photo)).Orient().Scale(1600, 1600).ToJPEG().Bytes(ctx)
+```
+
+It reads JPEG, PNG, GIF (the first frame) and WebP (not animated), recognized by their content and never by a file name, and writes JPEG and PNG. Any other file, such as the HEIC an iPhone app may send, a damaged one or one with too many pixels fails with Invalid.
+
+## Metadata
+
+The result carries no metadata of the source. The GPS position that phones store in a photo is gone, and so is the orientation: call Orient first, or a photo taken with the phone upright lies on its side. The color profile is dropped too, without a conversion, so photos with a wide gamut, such as Display P3, lose some saturation.
+
+## Limits
+
+The size in the header is checked against `IMAGE_MAX_PIXELS` before anything is decoded, so a small file that declares a huge picture costs nothing. The default accepts photos of 12 megapixels. Many phones take 24 or 48: raise it to accept those. `IMAGE_CONCURRENCY` images are processed at once and the others wait, until their ctx ends. An image holds its place while its reader is read: pass a stored or already received file, not the body of a slow client.
+
+An avatar from a phone photo of 12 megapixels takes about 35 MB while it is made, and from one of 48 about 120 MB. a result of 2048 x 2048 takes 220 and 460 MB. The worst files take more, also one of less than 1 MB: up to 30 bytes for each pixel of `IMAGE_MAX_PIXELS`, times `IMAGE_CONCURRENCY`. That is 900 MB at the defaults, and 3 GB with `IMAGE_MAX_PIXELS=50000000`. Raise them only as far as the memory of the server allows: `deploy:check` warns above 1 GB.
+
+Reading stops when ctx ends, but decoding, resizing and encoding do not: ctx is checked between them. An avatar takes one `CPU` for 0.1 to 0.2 seconds from a photo of 12 megapixels and for about one from 48. A JPEG with more than 100 scans, which could take minutes, is Invalid. When the client need not wait for the result, bind the command to a queue.
+
+```dotenv
+IMAGE_DRIVER=go             # the default, or the name of one of Config.Drivers
+IMAGE_MAX_PIXELS=15000000   # the default
+IMAGE_CONCURRENCY=2         # the default
+```
+
+Tests make pictures with `origo/image/imagetest`.
+
+See [the configuration reference](/docs/reference/configuration#image-imageconfig) for `image.Config`.

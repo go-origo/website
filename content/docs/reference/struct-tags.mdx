@@ -38,7 +38,7 @@ Mixing tagged and untagged fields on an output struct fails `Build()`.
 | `.MCP` | `"admin"` | `"todo_create"` | `admin_todo_create` |
 | `.WS` | `"todo"` | `"create"` | `todo.create` |
 | `.GRPC` | `"todo.v1.Todos"` | `"Create"` | `todo.v1.Todos/Create` |
-| `.Cron` | *(not allowed)* | `"@every 1h"` | `@every 1h` |
+| `.CRON` | *(not allowed)* | `"@every 1h"` | `@every 1h` |
 
 ## Database model tags
 
@@ -83,3 +83,19 @@ On a [`core.Sometimes[T]` field](/docs/how-to/inputs-and-validation#update-only-
 | **Dates** | `before`, `after` | On `time.Time`: `now`, `now+24h`, `now-1h`, an RFC 3339 time, or a `2006-01-02` date. `before=now` reads *must be in the past*. Documented in the schema `description`, since JSON Schema has no keyword for date bounds |
 | **Collections** | `unique` | Enforces unique slice/array elements and emits `uniqueItems: true` |
 | **Cross-field** | `eqfield`, `nefield`, `gtfield`, `gtefield`, `ltfield`, `ltefield` | Compares sibling fields by Go field name |
+
+## Send a numeric ID as a string
+
+Use the JSON `string` option for an integer that must cross a JavaScript client without losing precision. The input decoder and generated schema both expect a string.
+
+```go
+type Lookup struct {
+	ID int64 `json:"id,string"`
+}
+```
+
+```json
+{"id":"9007199254740993"}
+```
+
+The Go command still receives an `int64`. See [Generate a TypeScript client](/docs/how-to/origo-command#generate-a-typescript-client).

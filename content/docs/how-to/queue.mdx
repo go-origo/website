@@ -1,11 +1,11 @@
 ---
 title: Run background jobs
-description: Dispatch typed commands in a PostgreSQL transaction, run workers, retry failed jobs and test dispatches without a database.
+description: Dispatch typed commands with PostgreSQL, SQLite or Redis, run workers, retry failed jobs and test dispatches without a database.
 ---
 
 ## Install
 
-The queue channel runs on River and the app's default [PostgreSQL connection](/docs/how-to/database/setup). SQLite returns `db.ErrUnsupported`.
+Set `QUEUE_DRIVER=database` to store jobs in the app's default [database](/docs/how-to/database/setup). Use PostgreSQL or SQLite. For SQLite every worker must open the same local file. Install the matching driver, for example:
 
 ```bash
 go get github.com/go-origo/origo/queue \
@@ -45,7 +45,7 @@ var Welcome = queue.Job[WelcomeInput]("emails.welcome")
 Bind the command in `routes.Register`:
 
 ```go
-a.Queue("emails.welcome", queue.Attempts(5)).Command(emails.SendWelcome)
+a.QUEUE("emails.welcome", queue.Attempts(5)).Command(emails.SendWelcome)
 ```
 
 From the command that creates the user:
@@ -55,7 +55,7 @@ return emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: user.ID},
 	queue.Delay(time.Minute))
 ```
 
-Inside `db.Transaction`, use the transaction's `ctx`. The worker sees the job only after commit. A rollback drops it. Dispatch inside a transaction on a named connection fails.
+With the database driver, inside `db.Transaction` use the transaction's `ctx`. The worker sees the job only after commit. A rollback drops it. Dispatch inside a transaction on a named connection fails.
 
 `Dispatch` checks the input type and validation rules before inserting the job. The worker runs the command with its hooks, middleware, resolvers and validation. An `InTransform` or `Validate` method runs only on the worker.
 
@@ -86,7 +86,7 @@ QUEUE_QUEUES=default=5,mail=2
 Add `queue.On("mail")` to the binding:
 
 ```go
-a.Queue("emails.welcome", queue.On("mail"), queue.Attempts(5)).Command(emails.SendWelcome)
+a.QUEUE("emails.welcome", queue.On("mail"), queue.Attempts(5)).Command(emails.SendWelcome)
 ```
 
 A queue missing from the list fails `Build()`. A count of zero lets that process dispatch without running jobs. Workers share the database pool with commands. Leave room in `DATABASE_MAX_CONNECTIONS` for jobs that need another connection inside a transaction.
@@ -108,7 +108,7 @@ By default a worker tries a job up to 25 times with increasing delays. Override 
 - Return `queue.Snooze(time.Minute)` to try later without spending an attempt. A rate limit with a `Retry-After` header works the same way.
 - Use `queue.AttemptOf(ctx)` to inspect the current attempt and `queue.OnFailure` to run a callback when the job is given up.
 
-Failed jobs stay in PostgreSQL. Inspect them and retry one by ID:
+Failed jobs stay in the queue store. Inspect them and retry one by ID:
 
 ```bash
 ./app queue:stats
@@ -123,10 +123,32 @@ Failed jobs stay in PostgreSQL. Inspect them and retry one by ID:
 Bind the listener to a job name. Dispatching the event queues the listener in the caller's transaction:
 
 ```go
-a.On(orders.Paid).Queue("orders.invoice").Command(orders.SendInvoice)
+a.ON(orders.Paid).QUEUE("orders.invoice").Command(orders.SendInvoice)
 ```
 
 For work that must run in order, build each job with `job.With(in)` and call `queue.Chain(first, second).Dispatch(ctx)`. The next job is queued when the previous one completes successfully. For independent jobs, `queue.Batch` groups them with `Then`, `Catch` and `Finally` callbacks.
+
+[Mail](/docs/how-to/mail#send-in-the-background), [SMS](/docs/how-to/sms) and [notifications](/docs/how-to/notifications) register their delivery jobs automatically. Implement `ShouldQueue() bool` on the message.
+
+## Choose a driver
+
+Without `QUEUE_DRIVER`, the app uses `database` when a default database is configured and `sync` otherwise. Set it explicitly in production. Only the database driver can insert a job in the same transaction as the change it describes.
+
+- `sync` runs once during dispatch or after commit. It ignores delays, scheduling, uniqueness and debounce.
+- `discard` validates the input and drops the job.
+- For Redis or Valkey, install `github.com/go-origo/origo/queue/redis` and register its driver in `Configure`:
+
+```go
+origo.Section[queue.Config](cfg).Drivers = []queue.Driver{redis.Driver}
+```
+
+```dotenv
+QUEUE_DRIVER=redis
+QUEUE_URL=redis://localhost:6379/0
+QUEUE_PREFIX=shop:local:
+```
+
+Give each app and environment a different prefix. Use persistence and a no-eviction policy. Redis dispatch waits for a successful commit, so a crash between commit and dispatch can lose the job. Redis does not support batches. Drain the old queue before changing drivers or prefixes.
 
 ## Test a dispatch
 

@@ -1,0 +1,94 @@
+---
+title: Send text messages
+description: Send a code now or queue an order update with Telnyx or Twilio.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/sms
+```
+
+## Send a code
+
+Importing the package registers it as an origo module: New and Run configure it from the `SMS_*` environment variables and fail at startup on a bad value. Commands send texts using their invocation ctx:
+
+```go
+err := sms.To(user.Phone).Send(ctx, sms.Text("Your code is "+code))
+```
+
+If the caller chooses the number, apply [two rate limits](/docs/how-to/cache) with `cache.Throttle`. Count one by the normalized number from `sms.Normalize` and one by `core.ClientNetwork(ctx)`.
+
+## Queue a shipping update
+
+Implement `Text` and `ShouldQueue` on your message. The [queue channel](/docs/how-to/queue) registers the delivery job automatically.
+
+```go
+type OrderShipped struct{ Number string }
+```
+
+```go
+func (m OrderShipped) Text() string    { return "Order " + m.Number + " has shipped" }
+func (OrderShipped) ShouldQueue() bool { return true }
+```
+
+```go
+err := sms.To(order.Phone).Send(ctx, OrderShipped{order.Number})
+```
+
+An app without `origo/queue` sends it right after the database transaction, or at once. `SendNow` skips the queue for one call. The jobs table holds a queued text as plain text, so login codes do without `ShouldQueue`.
+
+Send returns once the provider accepts the text. A carrier can still refuse it later, which only the provider's portal shows: in the US, for example, texts from numbers that are not registered for 10DLC.
+
+## Drivers
+
+The default driver, "log", needs no account: it logs who a text would go to, with the number masked, at info level, and what it says at debug level, since texts hold login codes. `slog.SetLogLoggerLevel`(`slog.LevelDebug`) in main shows them during development.
+
+The providers are packages of this module. Add them in bootstrap once, and the environment switches between them:
+
+```go
+import (
+	"github.com/go-origo/origo/sms"
+	"github.com/go-origo/origo/sms/telnyx"
+	"github.com/go-origo/origo/sms/twilio"
+)
+```
+
+```go
+Configure: func(cfg *origo.Config, env *origo.Env) {
+	origo.Section[sms.Config](cfg).Drivers = []sms.Driver{telnyx.Driver, twilio.Driver}
+},
+```
+
+Telnyx, with its API key in the URL:
+
+```dotenv
+SMS_DRIVER=telnyx
+SMS_URL=telnyx://KEY@default
+SMS_FROM=+15555550100
+```
+
+Twilio, with the account and its auth token, or an API key and the account:
+
+```dotenv
+SMS_DRIVER=twilio
+SMS_URL=twilio://ACCOUNT_SID:AUTH_TOKEN@default
+# Or use an API key instead of the account token:
+# SMS_URL=twilio://API_KEY_SID:SECRET@ACCOUNT_SID
+SMS_FROM=+15555550100
+```
+
+A second account, for `sms.Use("alerts")`:
+
+```dotenv
+SMS_SENDERS=alerts
+SMS_ALERTS_DRIVER=telnyx
+SMS_ALERTS_URL=telnyx://KEY@default
+SMS_ALERTS_FROM=+15555550150
+```
+
+On a staging server, `SMS_ALWAYS_TO=+15555550123` sends every text to that number.
+
+Tests capture texts with `origo/sms/smstest`.
+
+See [the configuration reference](/docs/reference/configuration#sms-smsconfig) for `sms.Config`.

@@ -152,28 +152,19 @@ cache.Throttle[core.NoInput]("export", nil, cache.Limit{Max: 10, Per: time.Hour}
 
 ### Limit by client address
 
-The address is not a command input, so HTTP middleware puts it in the context:
+`core.ClientNetwork(ctx)` returns the caller's network—the IPv4 address or the IPv6 `/64` prefix—on HTTP, WebSocket, MCP over HTTP, and gRPC (and the zero `netip.Prefix` on CLI, Cron, and direct `Call`):
 
 ```go
-type clientIPKey struct{}
-
-func withClientIP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip)))
-	})
+func byClientNetwork(ctx context.Context, _ core.NoInput) string {
+	return core.ClientNetwork(ctx).String()
 }
 
-func byClientIP(ctx context.Context, _ core.NoInput) string {
-	ip, _ := ctx.Value(clientIPKey{}).(string)
-	return ip
-}
+a.HTTP("POST /login").
+	With(cache.Throttle("login", byClientNetwork, cache.Limit{Max: 20, Per: time.Minute})).
+	Command(users.Login)
 ```
 
-Add `withClientIP` to `web.Config.Middleware`. Behind a proxy, put `middleware.RealIP` before it, or every client shares the proxy's address. Calls from other channels have no address and share one count.
+Use `core.ClientAddr(ctx)` when you need the exact `netip.Addr` (for audit logs or events) instead of the `/64` bucket. Behind a reverse proxy, add `middleware.RealIP` to `web.Config.Middleware` so both functions see the client's address rather than the proxy's. Calls from channels without a network address share one count.
 
 ## Limit failed logins
 
@@ -269,7 +260,7 @@ origo.Section[cache.Config](cfg).Store = redis.NewStore(client)
 
 ## Share the cache with PostgreSQL
 
-If the app already uses [`origo/database`](/docs/how-to/database/setup), the database driver shares values, locks and limits through a PostgreSQL table without running a Redis server:
+If the app already uses [`origo/database`](/docs/how-to/database/setup), the database driver shares values, locks and limits through a PostgreSQL or SQLite table without running a Redis server:
 
 ```bash
 go get github.com/go-origo/origo/cache/database
@@ -299,10 +290,26 @@ CACHE_URL=cache
 CACHE_PREFIX=blog:
 ```
 
-- PostgreSQL only: on SQLite every call fails with `db.ErrUnsupported`.
-- `CACHE_URL` names the table (`cache` or `app.cache`), validated as SQL identifiers and quoted.
-- Every statement runs through `db.Outside(ctx)`: rolling back a command's `db.Transaction` undoes neither a lock, nor a limit's count, nor a cached value. Each call uses a free connection from the pool besides the transaction's.
-- Expiry follows PostgreSQL's `clock_timestamp()`, shared by every instance. Expired rows read as missing; call `cachedb.Prune(ctx, "cache")` periodically (for example from a [cron job](/docs/how-to/cron)) to delete them.
+The table defaults to `cache`. Writes clean up expired rows about once an hour. Call `cachedb.Prune(ctx, "cache")` for immediate cleanup.
+
+On PostgreSQL each operation uses a free connection outside the current transaction. A rollback leaves locks, counters and values intact. On SQLite the operation joins the transaction and rolls back with it. Take a lock before opening a SQLite transaction and release it afterwards.
+
+## Choose a store by name
+
+Register both drivers and keep reports in the database while other values use Redis:
+
+```dotenv
+CACHE_DRIVER=redis
+CACHE_URL=redis://localhost:6379
+CACHE_STORES=reports
+CACHE_REPORTS_DRIVER=database
+```
+
+```go
+err := cache.Use("reports").Put(ctx, "daily", report, 24*time.Hour)
+```
+
+Set `CACHE_DRIVER=failover` and `CACHE_FAILOVER=redis,reports` to try the second store on failure. A missing key is a successful lookup. A failed store other than the last is skipped for ten seconds. Give stores on the same server distinct prefixes. Use `discard` to disable storage.
 
 ## Configure
 
