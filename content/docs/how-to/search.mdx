@@ -76,7 +76,7 @@ Single-record model writes and `CreateMany` update the index after commit. A rol
 
 Bulk updates such as `model.Query[T]().Update` skip indexing. Call `Sync` afterwards. Search reloads matching rows from the database, applying your filters again. A stale index can therefore produce a shorter page than the reported total suggests.
 
-Embed `search.Console[App]` in the app to manage the index. Run `origo search:index` when tags change and `origo search:import Post` to populate new fields.
+Embed `search.Search[App]` in the app type to manage the index from the CLI. Run `origo search:index` when tags change and `origo search:import Post` to populate new fields.
 
 Tests replace the engine with `origo/database/search/searchtest`.
 

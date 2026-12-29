@@ -31,7 +31,7 @@ func logCall(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors 
 }
 ```
 
-Attach middleware globally or to a single channel:
+Attach middleware to every channel or to a single one. Each call starts a chain: end it with a command, or with `.Branch()` to share it, as in `api := app.With(logCall).Branch()`:
 
 ```go
 app.With(logCall)         // runs on all channels and Command.Call
@@ -39,8 +39,9 @@ app.WithHTTP(corsCheck)   // HTTP only
 app.WithCLI(loadProfile)  // CLI only
 app.WithMCP(auditTool)    // MCP only
 app.WithWS(checkOrigin)   // WebSocket only
-app.WithGRPC(traceRPC)    // gRPC only
+app.WithGRPC(traceRPC)    // gRPC only, with grpc.Services[App] embedded
 app.WithCRON(logJob)      // Cron only
+app.WithQUEUE(logJob)     // queued jobs only, with queue.Queue[App] embedded
 ```
 
 <Callout type="info">

@@ -21,6 +21,28 @@ a.ON(orders.Paid).QUEUE("orders.fulfil").Command(orders.Fulfil)
 | `Queue`, `WithQueue` | `QUEUE`, `WithQUEUE` |
 | `On` | `ON` |
 
+## Embed the gRPC and queue extensions
+
+`GRPC` and `QUEUE` are no longer part of `core.Core`. An app that uses them embeds their extensions:
+
+```go title="app/app.go"
+type App struct {
+	core.Core[App]
+	grpc.Services[App]
+	queue.Queue[App]
+}
+```
+
+An app built on `core.App` needs a type of its own for this. Use it in `origo.Options[App]` and in `Routes`.
+
+| Before | Now |
+| --- | --- |
+| `GRPC`, `WithGRPC` of `core.Core` | `grpc.Services[App]` |
+| `Queue`, `WithQueue` of `core.Core` | `queue.Queue[App]` |
+| `grpc.GRPCOptions[App]` | `grpc.Services[App]` |
+| `queue.Console[App]` | `queue.Queue[App]` |
+| `core.QueueOption` | `queue.JobOption` |
+
 ## List the channels
 
 `Channels` replaces the fields `HTTP`, `CLI`, `MCP`, `WS` and `Cron`. `Name`, `Version` and the other fields of `App` move up one level, and all of them can go directly in `Options`:

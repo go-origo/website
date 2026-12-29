@@ -56,6 +56,7 @@ These examples follow `main`. See [Upgrade from v0.4.0](/docs/how-to/upgrade) fo
 | WebSocket | `.WS("todo.create")` | [Serve WebSocket calls](/docs/how-to/websocket) |
 | gRPC | `.GRPC("todo.v1.Todos/Create")` | [Serve unary gRPC](/docs/how-to/grpc) |
 | Cron | `.CRON("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
+| Queue | `.QUEUE("emails.welcome")` | [Run background jobs](/docs/how-to/queue) |
 | Direct Go call | `.Command(fn)` → `.Call(ctx, in)` | [Middleware & dependencies](/docs/how-to/middleware-and-di) |
 
 ## Use a database

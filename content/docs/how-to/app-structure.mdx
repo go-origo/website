@@ -1,6 +1,6 @@
 ---
 title: Organize an app
-description: Start the app with origo.Run, list its channels in one place, and split a larger app into bootstrap, config and routes packages, Laravel style.
+description: Start the app with origo.Run, list its channels in one place, and split a larger app into bootstrap, app and routes packages, Laravel style.
 ---
 
 ## Configure channels in one place
@@ -30,7 +30,7 @@ origo.Run(origo.Options[core.App]{
 
 ## Add gRPC and other channels
 
-Channels from other modules go in the same list. Listing the same channel twice fails at `Build()`.
+Channels from other modules go in the same list. gRPC and queued jobs also need an extension in the app type, [`grpc.Services[App]`](/docs/how-to/grpc) or [`queue.Queue[App]`](/docs/how-to/queue), which adds their methods. Listing the same channel twice fails at `Build()`.
 
 ```go
 Channels: []core.Channel{
@@ -45,12 +45,11 @@ For more than a handful of commands, keep `main.go` to one line and give each co
 
 ```text
 myapp/
-├── main.go            origo.Run(bootstrap.Options())
-├── bootstrap/app.go   builds origo.Options: app, config, routes
-├── config/origo.go    origo.Config, reads env vars
-├── routes/routes.go   registers commands on the app
-├── app/app.go         the App type and its extensions
-└── todos/             domain commands, no transport imports
+├── main.go                  origo.Run(bootstrap.Options())
+├── bootstrap/bootstrap.go   builds origo.Options: channels, settings, routes
+├── routes/routes.go         registers commands on the app
+├── app/app.go               the App type and its extensions
+└── todos/                   domain commands, no transport imports
 ```
 
 <Steps>
@@ -69,38 +68,6 @@ func main() { origo.Run(bootstrap.Options()) }
 ```
 
 `origo.Run` builds the app, registers the routes and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. `origo.Run` also stops modules such as the database pool on exit. If `main` needs its own deferred cleanup, call `origo.New(bootstrap.Options())`, `defer app.Close(ctx)` and run `app.Run()` yourself.
-</Step>
-
-<Step>
-### `config/origo.go`
-
-```go title="config/origo.go"
-package config
-
-import (
-	"github.com/go-origo/origo"
-	"github.com/go-origo/origo/cli"
-	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/mcp"
-	"github.com/go-origo/origo/web"
-)
-
-func Origo() origo.Config {
-	return origo.Config{
-		Name:    "Todos",
-		Version: "1.0.0",
-		Channels: []core.Channel{
-			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
-			cli.New(cli.Config{}),
-			mcp.New(mcp.Config{Path: "/mcp"}),
-		},
-	}
-}
-```
-
-Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on the listed channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
-
-To change a channel's settings in `Configure`, use its section, such as `origo.Section[web.Config](cfg).Middleware`. Don't add or replace a channel there: it would not get the environment variables.
 </Step>
 
 <Step>
@@ -123,22 +90,31 @@ func Register(a *app.App) {
 </Step>
 
 <Step>
-### `bootstrap/app.go`
+### `bootstrap/bootstrap.go`
 
-```go title="bootstrap/app.go"
+```go title="bootstrap/bootstrap.go"
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/mcp"
+	"github.com/go-origo/origo/web"
 	"example.com/myapp/app"
 	"example.com/myapp/auth"
-	"example.com/myapp/config"
 	"example.com/myapp/routes"
 )
 
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		Config: config.Origo(),
+		Name:    "Todos",
+		Version: "1.0.0",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{Path: "/mcp"}),
+		},
 		// Modules take their settings from .env (HASH_*, DATABASE_*…) or here.
 		Configure: func(cfg *origo.Config, env *origo.Env) {
 			origo.Section[auth.Config](cfg).Secret = env.Require("SECRET")
@@ -147,6 +123,10 @@ func Options() origo.Options[app.App] {
 	}
 }
 ```
+
+Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on the listed channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
+
+To change a channel's settings in `Configure`, use its section, such as `origo.Section[web.Config](cfg).Middleware`. Don't add or replace a channel there: it would not get the environment variables.
 
 `App` stays the zero value: [extensions](/docs/explanation/extensions) read their settings from a module, set in `Configure` or `.env`, so the bootstrap is the only place that configures anything.
 </Step>

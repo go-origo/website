@@ -11,12 +11,17 @@ The gRPC channel lives in its own Go module so `grpc-go` stays out of the root m
 go get github.com/go-origo/origo/grpc
 ```
 
-List the channel in `Channels`, next to the others of the app:
+Embed `grpc.Services[App]` in the app type and list the channel in `Channels`. The extension adds `GRPC` and `WithGRPC` to the chains, so without it `app.GRPC` does not compile:
 
 ```go
 import "github.com/go-origo/origo/grpc"
 
-origo.Run(origo.Options[core.App]{
+type App struct {
+	core.Core[App]
+	grpc.Services[App]
+}
+
+origo.Run(origo.Options[App]{
 	Channels: []core.Channel{grpc.New(grpc.Config{
 		Addr:       "127.0.0.1:9090",
 		Reflection: true,
@@ -55,18 +60,13 @@ grpcurl -plaintext -d '{"id":"42"}' 127.0.0.1:9090 todo.v1.Todos/Get
 
 By default, unknown protobuf fields fail with `InvalidArgument` (matching HTTP and MCP strict decoding). Set `AllowUnknownFields: true` if you need older servers to ignore fields added by newer clients.
 
-To relax or tighten one method instead of the whole server, embed `grpc.GRPCOptions[App]` in your `App`:
+To relax or tighten one method instead of the whole server, set it on the binding:
 
 ```go
-type App struct {
-	core.Core[App]
-	grpc.GRPCOptions[App]
-}
-
 todos.GRPC("Sync").AllowUnknownFields(true).Command(Sync) // the other methods stay strict
 ```
 
-On a branch it applies to every method in it. Apps built on `core.App` use `Set(grpc.AllowUnknownFields, true)` instead.
+On a branch it applies to every method in it.
 
 ## Read and write gRPC metadata
 

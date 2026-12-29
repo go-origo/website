@@ -18,6 +18,17 @@ Import `github.com/go-origo/origo/queue` and add `queue.New()` to `Channels`:
 Channels: []core.Channel{web.New(web.Config{}), queue.New()},
 ```
 
+Embed `queue.Queue[App]` in the app type. It adds `QUEUE` and `WithQUEUE` to the chains, so without it `a.QUEUE` does not compile:
+
+```go title="app/app.go"
+type App struct {
+	core.Core[App]
+	queue.Queue[App]
+}
+```
+
+`origo add queue` makes these edits in an app created by `origo new`.
+
 Add a [migration](/docs/how-to/database/migrations) for River's tables and `queue_batches`. River runs its own migration steps, so leave the outer transaction off:
 
 ```go
@@ -91,7 +102,7 @@ a.QUEUE("emails.welcome", queue.On("mail"), queue.Attempts(5)).Command(emails.Se
 
 A queue missing from the list fails `Build()`. A count of zero lets that process dispatch without running jobs. Workers share the database pool with commands. Leave room in `DATABASE_MAX_CONNECTIONS` for jobs that need another connection inside a transaction.
 
-To run workers separately, enable the CLI and embed `queue.Console[App]` next to `core.Core[App]`. For example, with a binary named `app`:
+With `cli.New` in `Channels`, `queue.Queue[App]` also adds the `queue:*` commands, so workers can run separately. For example, with a binary named `app`:
 
 ```bash
 QUEUE_QUEUES=default=0,mail=0 ./app
