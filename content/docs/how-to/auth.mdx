@@ -45,6 +45,36 @@ type App struct {
 }
 ```
 
+Create the table of the users, and the one of the sessions, in two [migrations](/docs/how-to/database/migrations):
+
+```go title="database/migrations/2026_12_28_090000_create_sessions_table.go"
+import sessiondb "github.com/go-origo/origo/session/database"
+
+func createSessionsTable(ctx context.Context) error { return sessiondb.CreateTable(ctx) }
+```
+
+```go title="database/migrations/2026_12_28_090001_create_users_table.go"
+func createUsersTable(ctx context.Context) error {
+	return schema.Create(ctx, "users", func(t *schema.Blueprint) {
+		t.ID()
+		t.String("name")
+		t.String("email").Unique()
+		t.String("password")
+		t.String("remember_token").Nullable()
+		t.Timestamps()
+	})
+}
+```
+
+Set the two variables they need. `openssl rand -base64 32` makes the key:
+
+```dotenv title=".env"
+SESSION_DRIVER=database
+HASH_KEY=...
+```
+
+`origo new` creates all of this, with the commands to sign up, log in and log out.
+
 ## Protect commands
 
 Every command reachable by clients (HTTP, WebSocket, MCP, or gRPC) must declare who may call it, or `Build()` fails at startup:
@@ -91,6 +121,59 @@ func Me(_ context.Context, in MeInput) (models.User, core.NoErrors) {
 ```
 
 Inside helpers or listeners below the command, read the current user with `auth.User[models.User](ctx)`, `auth.Check(ctx)`, `auth.ID(ctx)`, `auth.Authenticated(ctx)`, or `auth.ViaRemember(ctx)`. For CLI commands, cron jobs, or scripts without a logged-in user, attach one with `auth.WithUser(ctx, &user)`.
+
+## Sign up
+
+Hash the password, create the user and log them in:
+
+```go title="accounts/accounts.go"
+type RegisterInput struct {
+	Name     string `json:"name" validate:"required,max=255"`
+	Email    string `json:"email" validate:"required,email,max=255"`
+	Password string `json:"password" validate:"required,min=8"`
+}
+
+// InTransform makes one account of an email, whatever its case.
+func (in *RegisterInput) InTransform(context.Context) error {
+	in.Email = strings.ToLower(in.Email)
+	return nil
+}
+
+type EmailTaken struct {
+	core.Conflict[EmailTaken] `message:"this email already has an account"`
+}
+
+func Register(ctx context.Context, in RegisterInput) (models.User, core.Err[EmailTaken]) {
+	hashed, err := hash.Make(ctx, in.Password)
+	if err != nil {
+		return models.User{}, err
+	}
+	user := models.User{Name: in.Name, Email: in.Email, Password: hashed}
+	if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
+		return models.User{}, EmailTaken{}
+	} else if err != nil {
+		return models.User{}, err
+	}
+	registered := auth.Registered[models.User]{User: user}
+	if err := auth.Event[auth.Registered[models.User]]().Dispatch(ctx, registered); err != nil {
+		return models.User{}, err
+	}
+	err = auth.Login(ctx, &user, false)
+	return user, err
+}
+```
+
+Anyone can call it, so limit how many accounts one network creates:
+
+```go
+var LimitRegister = cache.Throttle("register",
+	func(ctx context.Context, _ core.NoInput) string { return core.ClientNetwork(ctx).String() },
+	cache.Limit{Max: 5, Per: time.Minute}, cache.Limit{Max: 30, Per: time.Hour})
+```
+
+```go title="routes/routes.go"
+a.Public().With(accounts.LimitRegister).HTTP("POST /register").Command(accounts.Register)
+```
 
 ## Log in, remember me, and log out
 

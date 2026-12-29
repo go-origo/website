@@ -1,0 +1,100 @@
+---
+title: Add a module to an app
+description: Add a channel, a module or a driver to an existing app with go get, an import in bootstrap and its environment variables.
+---
+
+Every module is added the same way: install it, wire it in `bootstrap`, set its variables. This example adds the cache and stores it in Redis.
+
+## Install it
+
+```bash
+go get github.com/go-origo/origo/cache github.com/go-origo/origo/cache/redis
+```
+
+## Import it in bootstrap
+
+Importing a module registers it in the app. Use a blank import where no other code of the package needs it:
+
+```go title="bootstrap/bootstrap.go"
+import (
+	_ "github.com/go-origo/origo/cache"       // CACHE_* configures it
+	_ "github.com/go-origo/origo/cache/redis" // CACHE_DRIVER=redis
+)
+```
+
+## Set its variables
+
+```dotenv title=".env"
+CACHE_DRIVER=redis
+CACHE_URL=redis://localhost:6379/0
+CACHE_PREFIX=shop:
+```
+
+Add the same names to `.env.example`, without secrets. Then check the result:
+
+```bash
+go mod tidy
+origo env:check
+```
+
+To set a value in Go instead, use [`Configure`](/docs/reference/configuration).
+
+## Channels
+
+A channel also goes in `Channels` of `origo.Options`:
+
+```go title="bootstrap/bootstrap.go"
+Channels: []core.Channel{
+	web.New(web.Config{Addr: "127.0.0.1:8080"}),
+	cli.New(cli.Config{}),
+	queue.New(),
+},
+```
+
+| Channel | `go get` | Add to `Channels` | Embed in `App` |
+| --- | --- | --- | --- |
+| [HTTP](/docs/how-to/http-openapi) | | `web.New(web.Config{})` | |
+| [CLI](/docs/how-to/cli) | | `cli.New(cli.Config{})` | |
+| [MCP](/docs/how-to/mcp) | | `mcp.New(mcp.Config{})` | |
+| [WebSocket](/docs/how-to/websocket) | | `ws.New(ws.Config{})`, with `web.New` | |
+| [Cron](/docs/how-to/cron) | | `cron.New(cron.Config{})` | |
+| [gRPC](/docs/how-to/grpc) | `origo/grpc` | `grpc.New(grpc.Config{})` | `grpc.Services[App]` |
+| [Queue](/docs/how-to/queue) | `origo/queue` | `queue.New()` | `queue.Queue[App]` |
+
+A channel with an empty `go get` column is already in `github.com/go-origo/origo`. The queue also needs a database and a [migration](/docs/how-to/queue#install).
+
+## Modules
+
+Paths are relative to `github.com/go-origo`. The variables are the ones to start with. Each guide has the rest.
+
+| Module | `go get` and import | Variables |
+| --- | --- | --- |
+| [PostgreSQL](/docs/how-to/database/setup) | `origo/database/postgres` | `DATABASE_URL=postgres://...` |
+| [SQLite](/docs/how-to/database/setup#use-sqlite) | `origo/database/sqlite` | `DATABASE_URL=sqlite://storage/app.db` |
+| [Migrations](/docs/how-to/database/migrations) | `origo/database/migrate` | |
+| [Auth](/docs/how-to/auth) | `origo/auth` | `HASH_KEY` |
+| [Hash and encryption](/docs/how-to/hash) | `origo/hash` | `HASH_KEY` |
+| [Session](/docs/how-to/session) | `origo/session` | `SESSION_DRIVER=memory` |
+| [Cache](/docs/how-to/cache) | `origo/cache` | `CACHE_DRIVER=memory` |
+| [Mail](/docs/how-to/mail) | `origo/mail` | `MAIL_DRIVER=log`, `MAIL_FROM_ADDRESS` |
+| [Drive](/docs/how-to/drive) | `origo/drive` | `DRIVE_DRIVER=local`, `DRIVE_ROOT=storage/app`, `DRIVE_SIGNING_KEY` |
+
+`openssl rand -base64 32` makes a value for `HASH_KEY` and another for `DRIVE_SIGNING_KEY`.
+
+## Drivers
+
+Import a driver next to its module, then select it:
+
+| Driver | Import | Variables |
+| --- | --- | --- |
+| [Cache in Redis](/docs/how-to/cache#share-the-cache-with-redis) | `origo/cache/redis` | `CACHE_DRIVER=redis`, `CACHE_URL`, `CACHE_PREFIX` |
+| [Cache in the database](/docs/how-to/cache#share-the-cache-with-postgresql) | `origo/cache/database` | `CACHE_DRIVER=database`, `CACHE_URL=cache` |
+| [Sessions in Redis](/docs/how-to/session#choose-a-store) | `origo/session/redis` | `SESSION_DRIVER=redis`, `SESSION_URL`, `SESSION_PREFIX` |
+| [Sessions in the database](/docs/how-to/session#choose-a-store) | `origo/session/database` | `SESSION_DRIVER=database` |
+| [Mail with Resend](/docs/how-to/mail#deliver-through-resend-or-amazon-ses) | `origo/mail/resend` | `MAIL_DRIVER=resend`, `MAIL_URL=resend://re_...` |
+| [Mail with Amazon SES](/docs/how-to/mail#deliver-through-resend-or-amazon-ses) | `origo/mail/ses` | `MAIL_DRIVER=ses`, `MAIL_URL=ses://default?region=eu-west-1` |
+| [Files on S3](/docs/how-to/drive#s3-compatible-object-storage-drives3) | `origo/drive/s3` | `DRIVE_DRIVER=s3`, `DRIVE_URL=s3://my-bucket?region=eu-central-1` |
+
+Each one is a module of its own to `go get`, except `mail/resend`, which comes with `origo/mail`. The two database drivers need a migration that creates their table.
+
+To share events between instances, set a [broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) in `Configure`.

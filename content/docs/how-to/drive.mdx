@@ -9,7 +9,12 @@ description: Store, read and serve files on in-memory, local, S3-compatible or e
 go get github.com/go-origo/origo/drive
 ```
 
-The default app includes local storage. In a minimal app, run [`origo add drive`](/docs/how-to/origo-command#add-channels-and-modules-to-an-app) to install and configure it.
+The default app includes local storage. In another app, import the package in `bootstrap` and keep the files on disk:
+
+```dotenv title=".env"
+DRIVE_DRIVER=local
+DRIVE_ROOT=storage/app
+```
 
 A separate module with no dependencies beyond the standard library and `origo`. Cloud SDKs stay in separate modules, such as [`drive/s3`](#s3-compatible-object-storage-drives3) or your own [external driver](#add-an-external-driver). Importing the package registers the `"drive"` [module](/docs/how-to/modules) in every app.
 

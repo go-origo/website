@@ -23,7 +23,6 @@ Any command that is not one of `origo`'s own is built and run as the app's: `ori
 | Command | Flags | Exit status |
 | --- | --- | --- |
 | `new <dir>` | [Default API or custom preset](/docs/how-to/origo-command#create-an-app), `--minimal`, `--with=list`, `--module path`, `--origo-version v`, `--replace dir`, `--no-install`, `--dry-run` | 0, 1 on failure, 2 on usage |
-| `add <feature>...` | [Features and drivers](/docs/how-to/origo-command#add-channels-and-modules-to-an-app), `--dry-run`, `--no-install` | 0, 1 on incomplete edits or failure, 2 on usage |
 | `client:ts` | [Generate a client](/docs/how-to/origo-command#generate-a-typescript-client), `-o file.ts`, `--check`, `--force` | 0 on success, nonzero on failure or drift |
 | `dev [-- app args]` | `--grace d` (default `10s`), `--migrate`, `--client file.ts`, `--watch-ext=a,b`, `--exclude=a,b`, `--poll`, `--no-check` | 0 on Ctrl-C or `SIGTERM` |
 | `check [packages]` | `--strict`, `--json`, `--tag=a,b`, `--code=a,b`, `--app`, `--deploy`, `--env-file f`, `--no-vet` | 0 clean, 1 errors (warnings with `--strict`), 2 cannot analyze |
@@ -35,7 +34,7 @@ Any command that is not one of `origo`'s own is built and run as the app's: `ori
 | `completion bash\|zsh\|fish\|powershell` | | 0, 2 on usage |
 | `version` | | 0 |
 
-`completion` prints the shell's script; each <kbd>Tab</kbd> then runs `origo __complete <words>`, origo's own and not meant to be typed. `add`, `completion` and `__complete` are `origo`'s, like `make:*`: `origo -- add` or `origo -- completion` reaches an app command of that name.
+`completion` prints the shell's script; each <kbd>Tab</kbd> then runs `origo __complete <words>`, origo's own and not meant to be typed. `completion` and `__complete` are `origo`'s, like `make:*`: `origo -- completion` reaches an app command of that name.
 
 `origo` colors its output only on a color terminal: a pipe, a file, `NO_COLOR`, `TERM=dumb` and `--json` get plain text. Error messages are never colored.
 

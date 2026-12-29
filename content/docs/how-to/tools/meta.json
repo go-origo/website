@@ -5,6 +5,7 @@
     "../origo-command",
     "../inspect-an-app",
     "../testing",
-    "../check-and-ci"
+    "../check-and-ci",
+    "../docker"
   ]
 }
