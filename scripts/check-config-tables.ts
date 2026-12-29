@@ -25,7 +25,20 @@ const sources: Record<string, string> = {
   drive: "drive/drive.go",
   session: "session/session.go",
   queue: "queue/queue.go",
-  notifications: "notifications/notifications.go",
+  notification: "notification/notification.go",
+  auth: "auth/auth.go",
+  social: "auth/social/config.go",
+  passkeys: "auth/passkeys/passkeys.go",
+  billing: "billing/billing.go",
+  sms: "sms/sms.go",
+  webhook: "webhook/webhook.go",
+  tracing: "tracing/config.go",
+  sentry: "sentry/sentry.go",
+  feature: "feature/config.go",
+  httpclient: "httpclient/httpclient.go",
+  image: "image/image.go",
+  log: "log/log.go",
+  search: "database/search/search.go",
 };
 
 function goFields(file: string): Set<string> {

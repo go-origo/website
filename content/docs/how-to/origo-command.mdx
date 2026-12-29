@@ -6,8 +6,9 @@ description: Install the origo developer command, create an app with origo new, 
 `origo` is the developer command of the framework and the usual way to work on an app, as `next` or `nuxi` are for their frameworks: it creates new apps, reloads the app while you edit it, generates code, runs your app's own commands from the source tree, and checks it without running it.
 
 ```bash
-origo new todos         # create an app
-origo dev               # serve it, restarting on every save
+origo new --minimal todos
+cd todos
+origo dev               # serve it on every save
 origo make:command ...  # generate the next command and its test
 origo route:list        # run one of the app's commands
 origo check             # find mistakes without running it
@@ -16,7 +17,7 @@ origo check             # find mistakes without running it
 ## Install it
 
 ```bash
-go install github.com/go-origo/origo/cmd/origo@latest
+go install github.com/go-origo/origo/cmd/origo@main
 origo version
 ```
 
@@ -44,55 +45,68 @@ A value of `-C` or `-p` that starts with `-` is refused. See [Inspect an app](/d
 
 ## Create an app
 
-`origo new` writes an app laid out like the [reference todo app](/docs/how-to/app-structure): `main.go`, `bootstrap`, `config`, `routes`, an example command with its test, `go.mod`, `.env.example`, a `Justfile` and a `README`.
+Start with a working API. The default app has HTTP and CLI commands, registration and login, sessions, cache, local files and a mailer that logs deliveries. It uses a SQLite file locally. Set `DATABASE_URL` to a PostgreSQL URL when you want a server.
+
+<Callout type="warn" title="Using main before the next release">
+  The CLI can request its own version for every module. The new `auth` module has a different version history, so Go may report that origo does not contain `origo/auth`. Generate the files first and resolve the modules individually. If you already have the generated directory, start at `cd shop`.
+</Callout>
 
 ```bash
-origo new --with=http,cli,mcp,cron todos
-cd todos
+origo new --no-install shop
+cd shop
+go get github.com/go-origo/origo/auth@main \
+  github.com/go-origo/origo/cache@main \
+  github.com/go-origo/origo/drive@main \
+  github.com/go-origo/origo/hash@main \
+  github.com/go-origo/origo/mail@main \
+  github.com/go-origo/origo/session@main \
+  github.com/go-origo/origo/session/database@main
 go mod tidy
-origo dev
+origo dev --migrate
 ```
 
-```text
-create .env.example
-create .gitignore
-create Justfile
-create README.md
-create app/app.go
-create bootstrap/bootstrap.go
-create config/origo.go
-create go.mod
-create hello/greet.go
-create hello/greet_test.go
-create main.go
-create routes/routes.go
+With a local framework checkout, `origo new --replace /path/to/origo shop` installs the complete app directly. The minimal tutorial has no nested modules.
+
+In another terminal, create an account. Save the session cookie and reuse it to fetch the signed-in user:
+
+```bash
+curl -i http://127.0.0.1:8080/up
+curl -c cookies.txt --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' \
+  http://127.0.0.1:8080/api/register
+curl -b cookies.txt http://127.0.0.1:8080/api/me
 ```
 
-| Flag | Meaning |
+Run `origo route:list` to see the other routes. Each time the app restarts, `--migrate` runs pending migrations before serving. Use plain `origo dev` to manage migrations yourself.
+
+| Flag | What changes |
 | --- | --- |
-| `--with=...` | Comma-separated channels and parts: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `sqlite`, `grpc` (default `http,cli,mcp`). `db` adds the database module on PostgreSQL and a `database/migrations` package; `sqlite` is the same on a [SQLite](/docs/how-to/database/setup#use-sqlite) file, with no server (after `v0.4.0`); `db`, `sqlite` and `grpc` add their nested modules to `go.mod` |
-| `--module path` | The module path (default: the directory's name) |
-| `--origo-version v` | The origo version `go.mod` requires (default: the version `origo` was built from) |
-| `--replace dir` | Point `go.mod` at an origo checkout in `dir` |
+| `--minimal` | Generate just the [hello example](/docs/tutorials/quickstart) on HTTP, CLI and MCP |
+| `--with=http,cli,sqlite` | Replace the preset with the listed features and their dependencies |
+| `--module example.com/shop` | Set the Go module path instead of using the directory name |
+| `--origo-version v` | Select a framework version that includes the requested modules |
+| `--replace dir` | Use a local origo checkout |
 | `--dry-run` | List the files without writing them |
+| `--no-install` | Skip dependency installation and Git initialization |
 
-The target directory must not exist or must be empty: `origo new` never overwrites a file. A development build of `origo` has no version of its own, so it needs `--origo-version` or `--replace`.
+Use an empty or new directory. The default preset generates keys in `.env`. Keep that file private and commit `.env.example`. The command installs the modules and initializes Git if the directory is outside a repository.
 
 ## Add channels and modules to an app
 
-`origo add` adds channels or modules to an existing app laid out by `origo new`:
+Preview the edits first. In an app created with `--minimal`, try adding accounts and a storage driver:
 
 ```bash
-origo add ws cron db
-origo add --dry-run grpc hash cache
+origo add --dry-run auth drive/s3
+origo add auth drive/s3
+origo add docker
 ```
 
-Features: `http`, `cli`, `mcp`, `ws`, `cron`, `db`, `sqlite`, `grpc`, `hash`, `cache`, `mail`, `drive`, [`session`](/docs/how-to/session), [`queue`](/docs/how-to/queue).
+`add` writes missing files and updates bootstrap, routes, migrations and environment settings. It skips existing features. If it cannot locate an insertion point after a custom edit, it prints the missing lines and exits with status 1. Review the changes already applied. Use `--no-install` to print the Go commands for later.
 
-- Adding a channel (`http`, `cli`, `mcp`, `ws`, `cron`, `grpc`) inserts its field and import into `origo.Config` in `config/origo.go` (`ws` also adds `http`, `db` and `sqlite` also add `cli`).
-- `db` and `sqlite` create `database/migrations`.
-- Features the app already has are skipped, so running `origo add` twice changes nothing.
-- Any remaining step (`go get` at the framework version, the bootstrap wiring of `db` or `sqlite`, `hash`/`cache`/`mail`/`drive`/`session` imports, `queue` channel and migration) is printed clearly. `origo add` never overwrites a file.
+Both `new --with` and `add` accept these names:
+
+- Channels and storage: `http`, `cli`, `mcp`, `ws`, `cron`, `grpc`, `db`, `sqlite`.
+- App features: `auth`, `hash`, `cache`, `mail`, `drive`, `session`, `queue`, `docker`.
+- Drivers: `mail/resend`, `mail/ses`, `cache/redis`, `cache/database`, `session/redis`, `session/database`, `drive/s3`, `broker/redis`, `broker/postgres`.
 
 `add` is one of `origo`'s own commands: run `origo -- add` to reach an app command of that name.
 
@@ -115,6 +129,8 @@ origo dev -- serve --verbose   # arguments after -- go to the app
 
 | Flag | Meaning |
 | --- | --- |
+| `--client file.ts` | Refresh the TypeScript client after each build |
+| `--migrate` | Apply pending migrations before each start |
 | `--grace d` | How long a restart waits for the app to stop before killing it (default `10s`) |
 | `--watch-ext=a,b` | Also watch files with these extensions (repeatable) |
 | `--exclude=a,b` | Skip these directories: a name such as `tmp` anywhere, or a path such as `web/dist` from the module root (repeatable) |
@@ -130,6 +146,8 @@ The `make:*` generators write code and its test, then print the line that regist
 Package paths are relative to the module root: `hello.Farewell` writes into `hello/`, `auth.RequireAdmin` into `auth/`.
 
 ### A command
+
+In a generated app, `--register` uses the `api` branch, so the resulting HTTP path starts with `/api`. In an app with auth, review the generated access policy before exposing the route.
 
 ```bash
 origo make:command --summary "says goodbye" hello.Farewell
@@ -206,7 +224,7 @@ create hello/cleanup_test.go
 
 Schedule it in routes.Register, importing "demo/hello":
 
-	a.Cron("0 3 * * *").Doc(core.Doc{Summary: "Runs cleanup on a schedule"}).Command(hello.Cleanup)
+	a.CRON("0 3 * * *").Doc(core.Doc{Summary: "Runs cleanup on a schedule"}).Command(hello.Cleanup)
 ```
 
 The job is a command without input, and its test runs it once. `--schedule` takes five cron fields or `@every 15m`, `@daily` and the other descriptors (default `@every 1h`). The app needs the [cron channel](/docs/how-to/cron). `origo schedule:list` shows its next run and `origo schedule:run hello.Cleanup` runs it now.
@@ -288,3 +306,43 @@ origo help             # every command
 origo check -h         # the flags of one command of origo
 origo route:show -h    # the flags of a command every app answers
 ```
+
+## Generate a TypeScript client
+
+Give each HTTP command a named function or set `core.Doc.OperationID` for a function literal. Generate the file once and check it in CI:
+
+```bash
+origo client:ts -o frontend/api.ts
+origo client:ts -o frontend/api.ts --check
+```
+
+For `todos.Service.Create`, put path, query, header and body fields in one object. Narrow the result before reading its fields:
+
+```ts
+import { createClient } from "./api"
+
+const api = createClient({ baseUrl: "http://localhost:8080" })
+const result = await api.todos.create({ title: "Buy milk" })
+if (result.ok) {
+  console.log(result.data.id)
+} else if (result.error.code === "invalid_input") {
+  console.log(result.error.errors)
+} else {
+  console.error(result.error.code)
+}
+```
+
+Calls return a result even for a network failure (`network`). Pass `{ signal }` as a second argument to cancel one. Iterate a stream with `for await`. File downloads return a `Blob`. Raw handlers and `web.Undocumented` commands are skipped. Keep large numeric IDs as strings and tag optional nested fields with `omitzero` or `omitempty`.
+
+Run `origo dev --client frontend/api.ts` to update the file after each build. Use `--force` only to replace a file the generator did not write. If the manifest lacks a revision, update the app's origo dependency along with the CLI.
+
+## Package an app for Docker
+
+```bash
+origo add docker
+docker build -t shop .
+docker run --rm --env-file .env.production shop about
+docker run --rm --env-file .env.production -p 8080:8080 shop
+```
+
+The generated Dockerfile builds a static binary and runs it as a non-root user. Mount a volume at `/home/nonroot/storage` to keep local data. The image excludes environment files and sets `HTTP_HOST=0.0.0.0`, `PORT=8080` and `HTTP_DOCS=false` for an HTTP app. An explicit `HTTP_ADDR` takes precedence. Outside the container, setting only `PORT` preserves the configured host.

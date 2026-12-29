@@ -91,7 +91,7 @@ WebSocket connections also support server push alongside normal request/response
 
 Pass the command context to `Dispatch`. Origo looks up the current application automatically, including inside listeners and nested `Call` invocations. Domain packages need no reference to the app or the WebSocket channel.
 
-- **Backend listeners** register with `app.On(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
+- **Backend listeners** register with `app.ON(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
 - **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `origo.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
 
 ```go
@@ -119,7 +119,7 @@ origo.Run(origo.Options[core.App]{
 		})
 
 		// Backend listener (in-process, typed command).
-		app.On(TodoCreated).Command(SendWelcomeMail)
+		app.ON(TodoCreated).Command(SendWelcomeMail)
 
 		// Client push (opt-in, authorized per connection).
 		app.WS("todo.created").Subscribe(TodoCreated, func(_ context.Context, in struct {

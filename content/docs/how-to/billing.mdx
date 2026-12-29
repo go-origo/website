@@ -1,0 +1,123 @@
+---
+title: Sell a subscription
+description: Start a hosted checkout, check access in a command and handle renewals with signed webhooks.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/billing
+```
+
+## Choose who pays
+
+The app embeds Billing with its user model, which says who pays:
+
+```go
+type App struct {
+	core.Core[App]
+	auth.Auth[App, models.User]
+	billing.Billing[App, models.User]
+}
+```
+
+```go
+func (u User) BillingCustomer() billing.Customer {
+	return billing.Customer{ID: u.AuthIdentifier(), Email: u.Email, Name: u.Name}
+}
+```
+
+`CreateTables` is its migration, and one route receives the webhooks:
+
+```go
+{Name: "2026_12_28_100000_create_billing_tables", Run: billing.CreateTables},
+```
+
+```go
+a.Public().HTTP("POST /billing/webhook").Handler(billing.Webhook())
+```
+
+Use `billing.For(user)` inside a command. The frontend sends the browser to the URL of the checkout:
+
+```go
+checkout, err := billing.For(user).NewSubscription("pro").Checkout(ctx)
+```
+
+A command behind `WithSubscription`, or that takes the subscription as an input, answers 402 to a user without one, on every channel:
+
+```go
+Subscription billing.Subscription  `ext:"billing"` // required
+Subscription *billing.Subscription `ext:"billing"` // nil without one
+```
+
+## Take a one-time payment
+
+Map the one-time price under `BILLING_PRICES`. Attach your own order ID so the [checkout listener](#events) can find the order after payment:
+
+```go
+checkout, err := billing.For(user).NewPayment("book").
+	Quantity(2).
+	Reference(order.ID).
+	Checkout(ctx)
+```
+
+Wait for `CheckoutCompleted` before shipping. The browser may close before it reaches your return page.
+
+## Let customers manage a plan
+
+| Action | Call on `account := billing.For(user)` |
+| --- | --- |
+| Open the customer portal | `account.Portal(ctx)` |
+| Show recent invoices | `account.Invoices(ctx)` |
+| Update the provider after an email or name change | `account.SyncCustomerDetails(ctx)` |
+| Change plans | `account.Swap(ctx, "team", "pro")` |
+| End access at renewal or immediately | `account.Cancel(ctx)` or `account.CancelNow(ctx)` |
+| Undo a scheduled cancellation | `account.Resume(ctx)` |
+
+For several subscriptions, pass the subscription ID to `Cancel` or `Resume` to identify the right one.
+
+## Trials
+
+`TrialDays` gives a trial to every subscription it sells, as Laravel Cashier does, also to a customer who had one before: whoever cancels and subscribes again never pays. Give it only to customers without an earlier subscription:
+
+```go
+sale := billing.For(user).NewSubscription("pro")
+earlier, err := billing.For(user).Subscription(ctx)
+if err != nil {
+	return SubscribeOutput{}, err
+}
+if earlier == nil {
+	sale = sale.TrialDays(14)
+}
+checkout, err := sale.Checkout(ctx)
+```
+
+## Without an account
+
+Set `APP_ENV=local` or `testing` to use the default fake provider. Open the checkout URL and choose **Pay** or **Decline**. The app serves these pages under `/billing/fake/`. For a checkout created in a CLI command, keep the HTTP server running at `BILLING_URL` (default `http://localhost:8080`). A restart restores subscriptions from the app's tables and clears fake invoices.
+
+A real provider, such as [Stripe](/docs/how-to/stripe), needs its driver in the bootstrap, and the environment selects it:
+
+```go
+origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
+```
+
+```dotenv
+BILLING_DRIVER=stripe
+BILLING_URL=stripe://sk_live_...
+BILLING_WEBHOOK_SECRET=whsec_...
+BILLING_RETURN_URL=https://app.example.com/billing
+BILLING_PRICES=pro=price_1,team=price_2
+```
+
+## Events
+
+`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without one runs after the commit and is not repeated when it fails:
+
+```go
+a.ON(billing.CheckoutCompleted).QUEUE("orders.fulfil").Command(orders.Fulfil)
+```
+
+Changing the provider does not move the customers: their subscriptions stay at the old one.
+
+See [the configuration reference](/docs/reference/configuration#billing-billingconfig) for `billing.Config`.

@@ -147,7 +147,6 @@ func Register(app *core.App) {
 	err := migrate.Register(app, migrate.Options{
 		Migrations:  migrations.All,
 		Seeders:     migrations.Seeders,
-		Environment: os.Getenv("APP_ENV"),
 		Disposable:  []string{"local", "testing"},
 		FreshSchema: "public",
 	})
@@ -158,7 +157,7 @@ func Register(app *core.App) {
 }
 ```
 
-On SQLite, set `FreshSchema: "main"`.
+`Environment` defaults to the app’s `APP_ENV`. On SQLite, omit `FreshSchema`. The example sets it for PostgreSQL.
 
 With your own app type, embed the extension instead:
 

@@ -1,0 +1,77 @@
+---
+title: Sign in with Google, GitHub or Microsoft
+description: Try a local OAuth login, handle the callback and link a provider to an existing account.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/auth/social
+```
+
+## Bind the login and callback routes
+
+Two commands make a login. Redirect sends the browser to the provider, and User checks what it brings back and returns who the user is:
+
+```go
+guest := a.Public().Branch()
+guest.HTTP("GET /auth/google").Command(accounts.Google)
+guest.HTTP("GET /auth/google/callback").Command(accounts.GoogleCallback)
+```
+
+```go
+func Google(ctx context.Context, _ core.NoInput) (core.Redirect, core.NoErrors) {
+	to, err := social.Redirect(ctx, social.Google)
+	return to, err
+}
+```
+
+```go
+func GoogleCallback(ctx context.Context, in social.Callback) (core.Redirect, core.NoErrors) {
+	profile, err := social.User(ctx, social.Google, in)
+	if err != nil {
+		return core.Redirect{}, err
+	}
+	user, err := userOf(ctx, profile) // yours: by provider and ID, never by e-mail alone
+	if err != nil {
+		return core.Redirect{}, err
+	}
+	if err := auth.Login(ctx, user, false); err != nil {
+		return core.Redirect{}, err
+	}
+	home, err := origo.FrontendURL(ctx, "/home")
+	return core.Redirect{URL: home}, err
+}
+```
+
+Link the sign-in button to `/auth/google` so the browser navigates to the provider. Use `auth.LoginWithTwoFactor` in the callback if your app also requires its own second factor.
+
+## Configuration
+
+On a developer's machine no account at a provider is needed. With these two variables every provider is a page of the app that asks who logs in:
+
+```dotenv
+APP_ENV=local
+SOCIAL_DRIVER=local
+```
+
+Anybody can log in as anybody there, so the app does not start with it unless `APP_ENV` is local or testing. Open the app at the host of `APP_URL`, since the cookie of localhost does not reach 127.0.0.1.
+
+In production, register an OAuth app at each provider you offer, with the callback URL `APP_URL/auth/<provider>/callback`, and set its credentials:
+
+```dotenv
+SOCIAL_GOOGLE_CLIENT_ID=...
+SOCIAL_GOOGLE_CLIENT_SECRET=...
+```
+
+The same goes for `SOCIAL_GITHUB_` and `SOCIAL_MICROSOFT_`. `SOCIAL_<PROVIDER>_REDIRECT_URI` is for another callback URL, `SOCIAL_GITHUB_URL` for a GitHub Enterprise Server, and `SOCIAL_MICROSOFT_TENANT` for who may log in with Microsoft. `Config.Providers` adds other providers.
+
+## Finding the user
+
+Keep `Profile.Provider` and `Profile.ID` with the account, and look users up by them. Never log in to an existing account because the e-mail is the same: whoever can make a provider say an address that is not theirs, such as the administrator of any Microsoft organization, would take over the account. Neither is `VerifiedEmail` enough alone: an attacker can register here first, with the victim's address and a password, and wait for the victim to log in with a provider into the account the attacker knows the password of. When an account with the address exists, ask the user to log in to it the usual way first, and add the provider to it from there.
+
+## What is checked
+
+The state, the PKCE verifier and the nonce of a login live in the session. A callback counts once, within ten minutes, and only in the browser that started the login: the state is checked before the code goes to the provider. So the session cookie must keep `SESSION_SAME_SITE=lax`, the default: with strict the browser leaves it out when it comes back from the provider. ID tokens are checked for their issuer, audience, expiry and nonce. Their signature is not, since they come straight from the provider over TLS.
+
+See [the configuration reference](/docs/reference/configuration#social-socialconfig) for `social.Config`.

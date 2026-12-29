@@ -52,7 +52,7 @@ All settings are in [Configuration → Database](/docs/reference/configuration#d
 
 ## Use SQLite
 
-After `v0.4.0`, `origo new --with=http,cli,sqlite` creates an app that is already set up this way, and `origo add sqlite` prints the steps for an existing one.
+After `v0.4.0`, `origo new --with=http,cli,sqlite` creates an app that is already set up this way, and `origo add sqlite` wires the driver into an existing one.
 
 The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), with no cgo and no server:
 
@@ -249,3 +249,18 @@ warning deploy-module: database: DATABASE_URL sets no sslmode, which defaults to
 ```
 
 Set `sslmode=require`, `verify-ca` or `verify-full`. A `disable`, `allow` or `prefer` mode is reported the same way. The message never quotes the URL.
+
+## Find slow or failed statements
+
+Set a listener in `Configure` to inspect queries on every connection. It also receives transaction statements and failed queries.
+
+```go
+origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
+	if q.Duration > 200*time.Millisecond || q.ErrorClass != "" {
+		slog.WarnContext(ctx, "query", "connection", q.Connection,
+			"elapsed", q.Duration, "class", q.ErrorClass, "sql", q.SQL)
+	}
+}
+```
+
+The [debug log](/docs/how-to/log) already includes SQL, duration and dialect. Parameters remain placeholders. A literal in raw SQL is still visible. See [Search models](/docs/how-to/search) for indexed lookups and [Encrypt a model column](/docs/how-to/hash#encrypt-a-model-column) for stored secrets.

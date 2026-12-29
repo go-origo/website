@@ -226,3 +226,30 @@ The [session module](/docs/how-to/session) uses this hook to load a session befo
 | commands need a configured service through `ctx` | you add chain methods (`app.Public()`) or resolvers |
 | it reads env vars and starts or stops resources | it checks commands at `Build()` |
 | apps get it just by importing the package | the app opts in by embedding it in `App` |
+
+## Apply app defaults and bind commands
+
+Use `Defaults` for settings that depend on the final app configuration. It runs after `Configure`, before validation. A module can register its own commands in `Setup` after extensions have initialized and before the app registers routes.
+
+```go
+Defaults: func(c *Config, app origo.AppConfig) {
+	if c.From == "" {
+		c.From = app.Name
+	}
+},
+Setup: func(app *core.App, client *Client) error {
+	if client.cfg.Host != "" {
+		app.CLI("mail:status").Command(client.Status)
+	}
+	return nil
+},
+```
+
+Here `Status` is a command method on your client. For standard provider settings such as AWS credentials, `value, ok := env.Global("AWS_REGION")` reads the unprefixed name from the module's `Env` hook.
+
+| Hook | When to use it |
+| --- | --- |
+| `Mounts` | Serve HTTP handlers such as [storage](/docs/how-to/drive#serve-files-over-http). App routes take precedence. |
+| `Logger` | Supply the one app logger. `Run` installs it as the slog default. `New` leaves the process logger alone. The logger module stops last. |
+| `Report` | Receive unexpected errors after logging, as [Sentry](/docs/how-to/sentry) does. |
+| `Uses` | Return a short description of the selected driver for `deploy:check`. Omit credentials and URLs. |

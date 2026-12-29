@@ -20,6 +20,7 @@ origo.Run(origo.Options[core.App]{
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `Errors` | zero value | Filter or report unexpected failures with `Ignore` and `Report` |
 | `App` | zero `origo.AppConfig` | Settings shared by every channel (see below) |
 | `HTTP` | `nil` | `*web.Config`. Non-nil adds the HTTP channel |
 | `CLI` | `nil` | `*cli.Config`. Non-nil adds the command line channel |
@@ -42,7 +43,9 @@ Each field fills the matching channel field only when that field is empty, so a 
 | `Name` | `web.Config.Title`, `mcp.Config.Name`, `cli.Config.Name` |
 | `Version` | `web.Config.Version`, `mcp.Config.Version` |
 | `Description` | `web.Config.Description` |
-| `Env` | Nothing: names the environment the app runs in, such as `local`, `staging` or `production`. Only [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) reads it, and expects `production`. Pass it on yourself where it matters, such as to `migrate.Options.Environment` |
+| `Env` | Environment for module defaults, migrations and deployment checks (`APP_ENV`) |
+| `URL` | Public API origin, defaults to localhost with the HTTP port (`APP_URL`) |
+| `FrontendURL` | Public frontend address, defaults to `URL` (`APP_FRONTEND_URL`) |
 
 Commands read the final values, after `APP_*` and `Configure`, with `origo.AppOf(ctx)`, for example to report the app's version without wiring it in. It fails outside a command (`context.Background()`):
 
@@ -79,6 +82,9 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `Health` | empty | GET and HEAD health path, `/up` in generated apps (`HTTP_HEALTH`) |
+| `CORS` | `api/*` | Browser access from any origin without credentials |
+| `DisableCORS` | `false` | Leave CORS to a proxy or middleware |
 | `Addr` | `"127.0.0.1:8080"` | Listen address (loopback by default; use `":8080"` to listen on all interfaces) |
 | `Title`, `Version` | `"API"`, `"0.0.0"` | OpenAPI `info` block and startup banner title |
 | `Description` | `""` | OpenAPI `info.description` |
@@ -179,6 +185,7 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `QueryListener` | `nil` | Receive successful and failed statements without their bound values |
 | `URL` | `""` (env `DATABASE_URL`) | Connection URL; its scheme selects the driver. Empty keeps the default connection dormant (`db.ErrNotConfigured`) |
 | `Connections` | `nil` | Named databases besides the default one (`map[string]string`, name to URL) selected with `db.Connection(ctx, name)`. Shares `Drivers` and pool limits unless overridden in `ConnectionPools`, one pool per connection. Env: `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` |
 | `ConnectionPools` | `nil` | Per-connection `db.PoolConfig` overrides (`MaxConnections`, `MaxIdleConnections`, `MaxLifetime`, `MaxIdleTime`; nil fields inherit the shared pool limit). Env: `DATABASE_<NAME>_MAX_*` |
@@ -210,7 +217,9 @@ The [`cache` module](/docs/how-to/cache), read with `origo.Section[cache.Config]
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Driver` | `cache.Memory` | Where values are stored. `cache.Memory` (in the process) or the name of one of `Drivers` |
+| `Failover` | `nil` | Ordered fallback stores (`CACHE_FAILOVER`) |
+| `Stores` | `nil` | Named stores selected by `cache.Use` (`CACHE_STORES`) |
+| `Driver` | `cache.Memory` | Where values are stored. `cache.Memory`, `discard`, `failover` or the name of one of `Drivers` |
 | `Drivers` | `nil` | The drivers `Driver` may name besides `cache.Memory`, such as `redis.Driver` or `database.Driver` |
 | `URL` | `""` | Address or target for the driver (`redis://localhost:6379/1`, or table name such as `cache` or `app.cache` for `database`). `cache.Memory` ignores it |
 | `Prefix` | `""` | Starts every key, to keep apps that share a store apart |
@@ -224,7 +233,10 @@ The [`mail` module](/docs/how-to/mail), read with `origo.Section[mail.Config](cf
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Driver` | `mail.Log` | Default mailer driver (`MAIL_DRIVER`): `log`, `smtp`, `failover`, or the name of one of `Drivers` |
+| `Queue` | automatic | Worker queue for mailables (`MAIL_QUEUE`) |
+| `LogoURL` | empty | Header image for views (`MAIL_LOGO_URL`) |
+| `Lang` | English | Layout language (`MAIL_LANG`) |
+| `Driver` | URL scheme or `log` | Default mailer driver (`MAIL_DRIVER`): `log`, `smtp`, `failover`, or the name of one of `Drivers` |
 | `URL` | `""` | Address for the default driver (`MAIL_URL`), such as `smtp://user:pass@smtp.example.com:587`, `resend://re_xxx` or `ses://default?region=eu-west-1` |
 | `Failover` | `nil` | Named mailers tried in order when `Driver` is `mail.Failover` (`MAIL_FAILOVER`) |
 | `Mailers` | `nil` | Additional named mailers (`map[string]mail.MailerConfig`) selected with `mail.Use(name)`. Env: `MAIL_MAILERS` and `MAIL_<NAME>_*` |
@@ -245,6 +257,7 @@ The [`drive` module](/docs/how-to/drive), read with `origo.Section[drive.Config]
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `DisableServe` | `false` | Disable automatic local and memory disk mounts (`DRIVE_SERVE=false`) |
 | `Driver` | `drive.Memory` | Driver of the default disk (`DRIVE_DRIVER`): `memory`, `local`, or the name of one of `Drivers` |
 | `Root` | `""` | Directory of the `local` driver (`DRIVE_ROOT`) |
 | `URL` | `""` | Address for an external driver (`DRIVE_URL`) |
@@ -294,24 +307,186 @@ The [`queue` module](/docs/how-to/queue), read with `origo.Section[queue.Config]
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `Driver` | automatic | `database` with a default database, otherwise `sync` (`QUEUE_DRIVER`) |
+| `Drivers`, `Store` | `nil` | Register external drivers or supply a store directly |
+| `URL`, `Prefix` | empty | External store address and key namespace (`QUEUE_URL`, `QUEUE_PREFIX`) |
+| `ReportFirstFailure` | `false` | Report the first failed attempt as well as a terminal failure (`QUEUE_REPORT_FIRST_FAILURE`) |
 | `Queues` | `nil` | Worker counts by queue, e.g. default=5,mail=2 (default=5 when unset) |
 | `Attempts` | `25` | Maximum attempts per job |
 | `Timeout` | `1m` | Time limit per attempt |
 | `PollInterval` | `1s` | Time between polls by idle workers |
 | `ShutdownTimeout` | `30s` | Time for running jobs to finish on shutdown |
 
-## Notifications (`notifications.Config`)
+## Auth (`auth.Config`)
 
-The [`notifications` module](/docs/how-to/notifications), read with `origo.Section[notifications.Config](cfg)`.
+The [`auth` module](/docs/how-to/auth), read with `origo.Section[auth.Config](cfg)`.
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `Channels` | `nil` | Custom `notifications.Channel`s added by name, or replacing a built-in channel |
-| `SlackURL` | `""` | Default Slack incoming webhook URL used by `notifications.DefaultRoute` (`NOTIFICATIONS_SLACK_URL`) |
-| `WebhookURL` | `""` | Default webhook URL used by `notifications.DefaultRoute` (`NOTIFICATIONS_WEBHOOK_URL`) |
-| `Timeout` | `10s` (`notifications.DefaultTimeout`) | Caps each webhook and Slack HTTP request (`NOTIFICATIONS_TIMEOUT`) |
-| `AllowInsecureURLs` | `false` | Allows `http://`, `HTTP_PROXY`/`HTTPS_PROXY`, and non-public IP addresses for webhooks and Slack (`NOTIFICATIONS_ALLOW_INSECURE_URLS`); `deploy:check` warns when set |
-| `Logger` | `slog.Default()` | `*slog.Logger` used by the `log` channel and event listener errors |
+| `Tokens` | `false` | Accept bearer tokens (`AUTH_TOKENS`) |
+| `TokenPrefix` | empty | Prefix newly issued tokens (`AUTH_TOKEN_PREFIX`) |
+| `Username` | `"email"` | Column users log in with, and the field `Attempt` reports credential errors on |
+| `RememberFor` | `400d` | Lifetime of the encrypted `remember_web` cookie (at least `1s`) |
+| `Users` | `auth.ModelUsers[U]` | Custom `auth.Users[U]` implementation for finding and updating users |
+| `Guard` | session only | Request guard chain built with `auth.Via(...).Or(...).OrSession()` |
+| `PasswordReset` | `TTL: 60m`, `Throttle: 60s`, `Table: "password_reset_tokens"` | `auth.PasswordResetConfig` (`TTL`, `Throttle`, `DisableThrottle`, `Table`, `Tokens`) for `SendResetLinkWith` and `ResetPassword` |
+| `EmailVerification` | `TTL: 60m` | `auth.EmailVerificationConfig` (`TTL`) for `SendVerificationLinkWith` and `VerifyEmail` |
+
+## Notification (`notification.Config`)
+
+See [Send notifications](/docs/how-to/notifications).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Channels` | mail built in | Register additional channels such as `inbox.Channel` |
+| `SlackURL`, `WebhookURL` | empty | Default destinations (`NOTIFICATION_SLACK_URL`, `NOTIFICATION_WEBHOOK_URL`) |
+| `Timeout` | 10s | Slack or webhook deadline (`NOTIFICATION_TIMEOUT`) |
+| `AllowPrivate` | `false` | Allow HTTP and private destinations for local tests (`NOTIFICATION_ALLOW_PRIVATE`) |
+| `Queue` | automatic | Worker queue (`NOTIFICATION_QUEUE`) |
+| `Logger` | `slog.Default()` | Listener failures and skipped recipients |
+
+## Social (`social.Config`)
+
+See [Sign in with Google, GitHub or Microsoft](/docs/how-to/social).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | real providers | Set `SOCIAL_DRIVER=local` for development |
+| `Google`, `GitHub`, `Microsoft` | unset | OAuth client IDs, secrets and callback URLs |
+| `GitHubURL` | public GitHub | GitHub Enterprise Server address |
+| `MicrosoftTenant` | `common` | Tenant allowed to sign in |
+| `Providers` | `nil` | Add or replace OAuth providers |
+
+## Passkeys (`passkeys.Config`)
+
+See [Sign in with a passkey](/docs/how-to/passkeys).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `RelyingPartyID` | frontend host | Domain that owns the credentials |
+| `AllowedOrigins` | frontend origin | Pages that can request credentials |
+| `AllowedTopOrigins` | none | Sites allowed to embed the login frame |
+| `UserHandleSecret` | `HASH_KEY` | Stable key for device user IDs |
+| `Timeout` | 60s | Browser prompt deadline |
+| `Throttle`, `GuestThrottle` | 6 per minute | Calls per user or guest network across both steps |
+
+## Billing (`billing.Config`)
+
+See [Sell a subscription](/docs/how-to/billing).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `fake` | Provider selected by `BILLING_DRIVER` |
+| `Drivers` | `nil` | Additional providers such as `stripe.Driver` |
+| `URL`, `WebhookSecret` | unset | Provider credentials and webhook signing secret |
+| `ReturnURL` | required for real providers | Destination after checkout |
+| `Prices` | unset | Plan names mapped to provider price IDs |
+| `KeepPastDue` | `false` | Keep access during renewal retries |
+
+## Sms (`sms.Config`)
+
+See [Send text messages](/docs/how-to/sms).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `log` | Default sender (`SMS_DRIVER`) |
+| `URL`, `From`, `AlwaysTo` | empty | Provider URL, sender and optional staging recipient |
+| `Timeout` | 10s | Per-send deadline |
+| `Senders`, `Drivers` | `nil` | Named senders and additional drivers |
+| `Queue` | automatic | Worker queue (`SMS_QUEUE`) |
+| `Transport`, `Logger` | `nil` | Override delivery or logging |
+
+## Webhook (`webhook.Config`)
+
+See [Send signed webhooks](/docs/how-to/webhook).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `AllowPrivate` | `false` | Permit local HTTP endpoints in development (`WEBHOOK_ALLOW_PRIVATE`) |
+| `Timeout` | 15s | Maximum wait per attempt |
+| `Queue` | automatic | Worker queue (`WEBHOOK_QUEUE`) |
+| `MaxEndpoints` | 10 | Endpoint limit per owner |
+
+## Tracing (`tracing.Config`)
+
+See [Trace a request](/docs/how-to/tracing).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Provider` | `nil` | Supply an OpenTelemetry provider |
+| `Exporter` | `otlp` | OTLP, console or none |
+| `Endpoint`, `Headers` | unset | Collector URL and request headers |
+| `ServiceName`, `ResourceAttributes` | app settings | Identify the service and deployment |
+| `Sampler`, `SamplerRatio` | `parentbased_always_on` | Sampling policy and fraction |
+| `IgnoreIncomingTraces` | `false` | Start independent traces for incoming requests |
+| `ShutdownTimeout` | 5s, 1s after CLI | Bound the wait for pending exports |
+
+## Sentry (`sentry.Config`)
+
+See [Report errors to Sentry](/docs/how-to/sentry).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `DSN` | empty | Set `SENTRY_DSN` to enable delivery |
+| `Environment`, `Release` | app settings | Identify the deployment |
+| `SampleRate` | 1 | Fraction of errors sent |
+| `BeforeSend` | `nil` | Edit or drop an event before delivery |
+
+## Feature (`feature.Config`)
+
+See [Roll out a feature](/docs/how-to/feature).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Store` | automatic | Database when configured, memory otherwise (`FEATURE_STORE`) |
+| `Stores` | `nil` | Additional stores by name |
+
+## Httpclient (`httpclient.Config`)
+
+See [Call another API](/docs/how-to/httpclient).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Timeout`, `ConnectTimeout` | 30s / 10s | Per-attempt response and connection deadlines |
+| `UserAgent` | automatic | Outgoing User-Agent |
+| `Clients` | `nil` | Named API clients selected with `Use` |
+| `Fake` | `nil` | Answer requests in tests |
+
+## Image (`image.Config`)
+
+See [Resize an upload](/docs/how-to/image).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `go` | Image processor (`IMAGE_DRIVER`) |
+| `URL`, `Drivers` | unset | External driver address and registrations |
+| `MaxPixels` | 15,000,000 | Limit on source and cover dimensions in pixels |
+| `Concurrency` | 2 | Maximum simultaneous operations |
+
+## Log (`log.Config`)
+
+See [Log requests and commands](/docs/how-to/log).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Channels` | stderr | Destinations (`LOG_CHANNEL`) |
+| `Level`, `Levels` | info | Global and per-package thresholds |
+| `Format` | text | Text or JSON output |
+| `Days`, `Path` | 14 / `storage/logs` | Daily file retention and directory |
+| `IncomingRequestID` | `true` | Reuse incoming request IDs |
+| `Drivers`, `Handler` | `nil` | Register destinations or wrap the handler |
+
+## Search (`search.Config`)
+
+See [Search models](/docs/how-to/search).
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Driver` | `database` | Search engine (`SEARCH_DRIVER`) |
+| `URL`, `Prefix` | empty | Remote address and index namespace |
+| `Timeout` | 3s | Engine deadline |
+| `Models` | `nil` | Models with search tags |
+| `Drivers`, `Engine` | `nil` | Register drivers or provide the engine directly |
 
 ## Environment variables & `.env`
 
@@ -350,10 +525,21 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 
 | Variable | Field | Accepts |
 | --- | --- | --- |
+| `APP_URL`, `APP_FRONTEND_URL` | `AppConfig.URL`, `FrontendURL` | Public HTTP or HTTPS addresses |
+| `HTTP_HEALTH` | `web.Config.Health` | Health check path |
+| `AUTH_TOKENS`, `AUTH_TOKEN_PREFIX` | `auth.Config` | Enable bearer authentication and prefix new tokens |
+| `NOTIFICATION_QUEUE`, `NOTIFICATION_TIMEOUT` | `notification.Config` | Queue name and HTTP timeout |
+| `NOTIFICATION_SLACK_URL`, `NOTIFICATION_WEBHOOK_URL` | `notification.Config` | Default channel destinations |
+| `DRIVE_SERVE` | `drive.Config.DisableServe` | Set to false to disable automatic serving |
+| `QUEUE_DRIVER`, `QUEUE_URL`, `QUEUE_PREFIX` | `queue.Config` | Job storage and key namespace |
+| `CACHE_STORES`, `CACHE_FAILOVER` | `cache.Config` | Named stores and fallback order |
 | `APP_NAME` | `AppConfig.Name` | string |
 | `APP_VERSION` | `AppConfig.Version` | string |
 | `APP_DESCRIPTION` | `AppConfig.Description` | string |
 | `APP_ENV` | `AppConfig.Env` | string (`local`, `staging`, `production`, ...) |
+| `HTTP_HOST` | `web.Config.Addr` | Replace the host when `HTTP_ADDR` is absent |
+| `PORT` | `web.Config.Addr` | Replace only the port when `HTTP_ADDR` is absent. Process environment only, always unprefixed |
+| `HTTP_DOCS` | `web.Config.Docs` | `false` disables the configured UI |
 | `HTTP_ADDR` | `web.Config.Addr` | listen address (`":8080"`, `"0.0.0.0:8080"`) |
 | `HTTP_MAX_BODY_BYTES` | `web.Config.MaxBodyBytes` | positive integer (bytes) |
 | `HTTP_READ_HEADER_TIMEOUT` | `web.Config.ReadHeaderTimeout` | positive Go duration (`"5s"`) |
@@ -451,10 +637,6 @@ Set `Options.EnvPrefix` (for example `"TODOAPP_"`) to prepend a prefix to every 
 | `QUEUE_TIMEOUT` | `queue.Config.Timeout` | Time limit per attempt |
 | `QUEUE_POLL_INTERVAL` | `queue.Config.PollInterval` | Time between polls by idle workers |
 | `QUEUE_SHUTDOWN_TIMEOUT` | `queue.Config.ShutdownTimeout` | Time for running jobs to finish on shutdown |
-| `NOTIFICATIONS_SLACK_URL` | `notifications.Config.SlackURL` | Default Slack incoming webhook URL for `notifications.DefaultRoute` |
-| `NOTIFICATIONS_WEBHOOK_URL` | `notifications.Config.WebhookURL` | Default webhook URL for `notifications.DefaultRoute` |
-| `NOTIFICATIONS_TIMEOUT` | `notifications.Config.Timeout` | Go duration (`"10s"`) capping each webhook/Slack request |
-| `NOTIFICATIONS_ALLOW_INSECURE_URLS` | `notifications.Config.AllowInsecureURLs` | Boolean allowing `http://`, proxies, and non-public IP addresses |
 
 ### Check the environment
 
@@ -495,7 +677,7 @@ Some defaults can be changed for one command, or for every command in a branch. 
 
 ```go
 app.HTTP("POST /imports", web.MaxBody(50<<20), web.ReadTimeout(5*time.Minute)).Command(importTodos)
-app.Cron("0 9 * * *", cron.Location(rome)).Command(sendDigest)
+app.CRON("0 9 * * *", cron.Location(rome)).Command(sendDigest)
 
 internal := app.HTTP("/internal", web.Undocumented()).Branch() // applies to every command in the branch
 ```

@@ -11,6 +11,20 @@ Go **1.27** or later.
 go version
 ```
 
+## Choose a version
+
+The latest release is `v0.4.0`. These guides also cover changes on `main`. To follow the new examples before the next release, install the CLI and the modules you use from the same branch:
+
+```bash
+go install github.com/go-origo/origo/cmd/origo@main
+# Inside an existing Go module:
+go get github.com/go-origo/origo@main github.com/go-origo/origo/mail@main
+```
+
+For other optional modules in the guides, append `@main` to their install paths too. When upgrading, rename the binding methods `Cron`, `Queue` and `On` to `CRON`, `QUEUE` and `ON`. Use `WithCRON` and `WithQUEUE` for their middleware. The queue selector stays `queue.On("mail")`.
+
+Check [mail settings](/docs/how-to/mail) before starting an upgraded app. A configured `MAIL_URL` can now send real mail without `MAIL_DRIVER`.
+
 ## Install the origo command
 
 Start here: the `origo` command creates apps, runs them while you edit them, generates code and checks it.
@@ -91,11 +105,11 @@ See [Hash passwords & encrypt values](/docs/how-to/hash).
 go get github.com/go-origo/origo/cache
 ```
 
-To share the cache between instances, add either the Redis driver or the PostgreSQL database driver:
+To share the cache between instances, add either the Redis driver or the PostgreSQL or SQLite database driver:
 
 ```bash
 go get github.com/go-origo/origo/cache/redis     # Redis / Valkey (go-redis)
-go get github.com/go-origo/origo/cache/database  # PostgreSQL table on origo/database
+go get github.com/go-origo/origo/cache/database  # PostgreSQL or SQLite table
 ```
 
 See [Cache values & limit calls](/docs/how-to/cache).
@@ -118,10 +132,10 @@ See [Send emails](/docs/how-to/mail).
 
 ### Notifications
 
-Depends only on `origo` and `origo/mail` (mail, database, broadcast, webhook, Slack, log, custom channels, and `notificationtest` fakes):
+Install the notification module and register the channels your app uses:
 
 ```bash
-go get github.com/go-origo/origo/notifications
+go get github.com/go-origo/origo/notification
 ```
 
 See [Send notifications](/docs/how-to/notifications).
@@ -150,6 +164,16 @@ go get github.com/go-origo/origo/session
 
 Memory, file and encrypted-cookie sessions come with the module. See [Keep browser sessions](/docs/how-to/session) for the database and Redis drivers.
 
+### Authentication
+
+Installed separately so `golang.org/x/text` and `golang.org/x/crypto` (via `hash`) stay out of the root module:
+
+```bash
+go get github.com/go-origo/origo/auth
+```
+
+See [Authenticate & authorize users](/docs/how-to/auth).
+
 ### Background jobs
 
 ```bash
@@ -157,7 +181,7 @@ go get github.com/go-origo/origo/queue \
   github.com/go-origo/origo/database/postgres github.com/go-origo/origo/database/migrate
 ```
 
-See [Run background jobs](/docs/how-to/queue) to migrate the PostgreSQL tables and start workers.
+See [Run background jobs](/docs/how-to/queue) for PostgreSQL, SQLite, Redis and synchronous delivery.
 
 ### Distributed event brokers
 

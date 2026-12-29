@@ -1,0 +1,119 @@
+---
+title: Send signed webhooks
+description: Let customers subscribe to order events, verify signatures and retry failed deliveries.
+---
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/webhook
+```
+
+## Publish an order event
+
+The messages follow the Standard Webhooks specification (https://www.standardwebhooks.com), so customers verify them with the library of their language, or in Go with Verify. An event has a name and typed data:
+
+```go
+// package orders
+var Paid = webhook.Event[PaidData]("order.paid")
+```
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := model.Save(ctx, &order); err != nil {
+		return err
+	}
+	return Paid.Send(ctx, order.AccountID, PaidData{OrderID: order.ID})
+})
+```
+
+Send joins the transaction, so nothing is sent for data that is rolled back, and nothing is lost after the commit. It stores one delivery for each endpoint that the owner added for the event:
+
+```go
+type AddInput struct {
+	webhook.NewEndpoint             // url and events
+	User                models.User `ext:"auth"`
+}
+```
+
+```go
+type AddOutput struct {
+	webhook.Endpoint
+	Secret string `json:"secret"`
+}
+```
+
+```go
+func Add(ctx context.Context, in AddInput) (AddOutput, core.Err[webhook.Refused]) {
+	ep, secret, err := webhook.CreateEndpoint(ctx, in.User.AccountID, in.NewEndpoint)
+	return AddOutput{ep, secret}, err
+}
+```
+
+The command declares `webhook.Refused`, whose reason says what is wrong with the URL: without it the customer gets an internal error. In the same way `DeleteEndpoint`, `RotateSecret` and Deliveries need `webhook.NotFound`, and `UpdateEndpoint` and Redeliver need both, as in `core.Err2[webhook.NotFound, webhook.Refused]`.
+
+The owner is any text that names your customer, such as "team:42". Take it from the user who is logged in, never from the input: each function refuses the endpoints and deliveries of another owner with `NotFound`. Show the customer the secret then, since no function returns it again.
+
+An owner may have 10 endpoints, or `WEBHOOK_MAX_ENDPOINTS`: each of them gets the message, so without a maximum a customer could make the app flood the server of someone else.
+
+This package doesn't know which events the app sends: an endpoint for a misspelled one, such as "order.payd", is saved and never gets anything. Check the names in the commands that create and update endpoints:
+
+```go
+for _, name := range in.Events {
+	if !slices.Contains(eventNames, name) {
+		return AddOutput{}, webhook.Refused{Reason: "there is no event " + name}
+	}
+}
+```
+
+## Setup
+
+The app needs `origo/database`, `origo/queue`, a migration and `HASH_KEY`, 32 random bytes in base64 (openssl rand -base64 32), which encrypts the secrets. It does not start without the queue channel or the key:
+
+```go
+Channels: []core.Channel{queue.New()}
+```
+
+```go
+migrate.Migration{Name: "2026_01_02_150405_create_webhook_tables", Run: webhook.CreateTables}
+```
+
+This package binds its job, "webhook.deliver", and the command `webhook:prune`. Locally, `WEBHOOK_ALLOW_PRIVATE=true` sends to http://localhost too. In production, give the job a queue of its own, so that customers whose servers hang don't hold up your other jobs (`deploy:check` warns without one):
+
+```dotenv
+QUEUE_QUEUES=default=5,webhooks=20
+WEBHOOK_QUEUE=webhooks
+```
+
+## Deliveries
+
+A delivery is done when the endpoint answers with a 2xx status within `WEBHOOK_TIMEOUT`. It is otherwise tried 10 times in about 75 hours, each time with the same webhook-id and the same bytes: after 5 seconds, 5 and 30 minutes, then 2, 5, 10, 14, 20 and 24 hours, with up to a tenth more at random, and never before the Retry-After of the answer, up to a day. Redirects are not followed. An endpoint can get a message twice, when a worker dies or the database fails after sending it, and in another order than they were sent.
+
+An endpoint that answers 410 is disabled. So is one where a delivery is given up while nothing has succeeded for 5 days. `EndpointDisabled` then tells your app, and `UpdateEndpoint` enables it again:
+
+```go
+a.ON(webhook.EndpointDisabled).Command(hooks.TellOwner)
+```
+
+Show the status and response preview from `webhook.Deliveries`. Use `webhook.Redeliver` to request another attempt. Each message is stored as plain text, with what it says of a person, until Prune deletes it: run `webhook:prune` from a daily cron job.
+
+## Addresses
+
+An endpoint must have an https URL whose host has only public addresses, checked when it is saved and again on each connection, so that a customer can't reach a service of your network, whatever a name resolves to. `HTTP_PROXY` and `HTTPS_PROXY` are ignored.
+
+Tests record the events with package webhooktest, without a database or a network.
+
+See [the configuration reference](/docs/reference/configuration#webhook-webhookconfig) for `webhook.Config`.
+
+## Verify an incoming delivery
+
+On the customer's server, keep the original request bytes. Re-encoding JSON changes the signed content.
+
+```go
+body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+if err != nil || webhook.Verify(secret, r.Header, body) != nil {
+	http.Error(w, "invalid webhook", http.StatusBadRequest)
+	return
+}
+// Deduplicate by webhook-id before applying the event.
+```
