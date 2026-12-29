@@ -1,0 +1,10 @@
+{
+  "title": "Developer tools",
+  "defaultOpen": false,
+  "pages": [
+    "../origo-command",
+    "../inspect-an-app",
+    "../testing",
+    "../check-and-ci"
+  ]
+}

@@ -97,6 +97,14 @@ web.New(web.Config{
 })
 ```
 
+For a named function such as `orders.List`, the default tag is `orders` and the operation ID is `orders.List`. Set either field in `core.Doc` to control how the operation appears in the documentation and generated clients.
+
+```go
+app.HTTP("GET /orders").
+	Doc(core.Doc{Tags: []string{"Sales"}, OperationID: "listOrders"}).
+	Command(orders.List)
+```
+
 To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or contract tests) without starting a server:
 
 ```go

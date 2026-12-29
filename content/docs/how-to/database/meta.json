@@ -1,5 +1,6 @@
 {
   "title": "Database",
+  "defaultOpen": false,
   "pages": [
     "setup",
     "queries",
@@ -8,6 +9,7 @@
     "transactions",
     "migrations",
     "generators",
-    "testing"
+    "testing",
+    "../search"
   ]
 }

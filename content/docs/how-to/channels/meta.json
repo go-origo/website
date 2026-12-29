@@ -1,0 +1,13 @@
+{
+  "title": "Channels",
+  "defaultOpen": false,
+  "pages": [
+    "../http-openapi",
+    "../cli",
+    "../mcp",
+    "../websocket",
+    "../grpc",
+    "../cron",
+    "../queue"
+  ]
+}

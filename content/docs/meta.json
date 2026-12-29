@@ -2,13 +2,14 @@
   "title": "Documentation",
   "pages": [
     "index",
-    "---Tutorials---",
+    "---Get started---",
+    "reference/installation",
     "...tutorials",
-    "---How-to guides---",
+    "how-to/app-structure",
+    "---Packages---",
     "...how-to",
-    "---Reference---",
-    "...reference",
-    "---Explanation---",
-    "...explanation"
+    "---Resources---",
+    "how-to/tools",
+    "reference"
   ]
 }

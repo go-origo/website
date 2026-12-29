@@ -1,0 +1,9 @@
+{
+  "title": "Billing & features",
+  "defaultOpen": false,
+  "pages": [
+    "../billing",
+    "../stripe",
+    "../feature"
+  ]
+}

@@ -27,6 +27,7 @@ const sources: Record<string, string> = {
   queue: "queue/queue.go",
   notification: "notification/notification.go",
   auth: "auth/auth.go",
+  ai: "ai/ai.go",
   social: "auth/social/config.go",
   passkeys: "auth/passkeys/passkeys.go",
   billing: "billing/billing.go",

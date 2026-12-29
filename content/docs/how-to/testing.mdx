@@ -3,6 +3,29 @@ title: Test your app & check wiring
 description: Test commands directly or across HTTP, CLI, MCP, and Call with github.com/go-origo/origo/testing, and catch registration bugs with origo check.
 ---
 
+## Start a generated app
+
+In a generated database app, import `tests` from your own module. For example, an app created with `origo new shop` uses `"shop/tests"`. The helper starts the app, creates its tables and returns an test client with a database for that test.
+
+```go title="accounts/accounts_test.go"
+func TestGuest(t *testing.T) {
+	app := tests.New(t)
+	app.HTTP("GET /api/me").Status(http.StatusUnauthorized)
+}
+```
+
+With the default SQLite setup, leaving `DATABASE_URL` unset gives each test an in-memory database. To override settings or capture mail before startup, pass a function to `tests.New`:
+
+```go
+var outbox *mailtest.Fake
+app := tests.New(t, func(opts *tests.Options) {
+	opts.Env = opts.Env.With(map[string]string{"APP_URL": "https://shop.example.com"})
+	*opts, outbox = mailtest.Isolate(*opts)
+})
+app.HTTP("GET /api/me").Status(http.StatusUnauthorized)
+mailtest.AssertNothingSent(t, outbox)
+```
+
 ## Test a command directly
 
 A command is a plain Go function or method, so a unit test calls it like any other function. Pass resolved values such as the current user yourself:

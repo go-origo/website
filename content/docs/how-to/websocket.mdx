@@ -281,10 +281,6 @@ The `Origin` check is not authentication either: clients that send no `Origin` h
 
 A connection opened with a session of [`origo/session`](/docs/how-to/session) closes by itself, with code `1008`, when that session ends: at a logout, a login or another change of session ID, or its expiry. Other devices of the same user stay connected.
 
-<Callout type="warn" title="Not released yet">
-  Until the first release after `v0.4.0`, install origo and the session module from `main`: `go get github.com/go-origo/origo@main github.com/go-origo/origo/session@main`.
-</Callout>
-
 To close connections for another reason, such as a blocked user, give each one a key when it opens. Set it in `Configure`:
 
 ```go
