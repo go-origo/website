@@ -96,10 +96,10 @@ checkout, err := sale.Checkout(ctx)
 
 Set `APP_ENV=local` or `testing` to use the default fake provider. Open the checkout URL and choose **Pay** or **Decline**. The app serves these pages under `/billing/fake/`. For a checkout created in a CLI command, keep the HTTP server running at `BILLING_URL` (default `http://localhost:8080`). A restart restores subscriptions from the app's tables and clears fake invoices.
 
-A real provider, such as [Stripe](/docs/how-to/stripe), needs its driver in the bootstrap, and the environment selects it:
+A real provider, such as [Stripe](/docs/how-to/stripe), needs its driver imported in the bootstrap, and the environment selects it:
 
 ```go
-origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
+import _ "github.com/go-origo/origo/billing/stripe"
 ```
 
 ```dotenv

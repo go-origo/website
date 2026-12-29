@@ -12,10 +12,10 @@ go get github.com/go-origo/origo/queue \
   github.com/go-origo/origo/database/postgres github.com/go-origo/origo/database/migrate
 ```
 
-Import `github.com/go-origo/origo/queue` and add `queue.New()` to `origo.Config.Channels`:
+Import `github.com/go-origo/origo/queue` and add `queue.New()` to `Channels`:
 
 ```go
-Channels: []core.Channel{queue.New()},
+Channels: []core.Channel{web.New(web.Config{}), queue.New()},
 ```
 
 Add a [migration](/docs/how-to/database/migrations) for River's tables and `queue_batches`. River runs its own migration steps, so leave the outer transaction off:
@@ -136,10 +136,10 @@ Without `QUEUE_DRIVER`, the app uses `database` when a default database is confi
 
 - `sync` runs once during dispatch or after commit. It ignores delays, scheduling, uniqueness and debounce.
 - `discard` validates the input and drops the job.
-- For Redis or Valkey, install `github.com/go-origo/origo/queue/redis` and register its driver in `Configure`:
+- For Redis or Valkey, install `github.com/go-origo/origo/queue/redis` and import it in the bootstrap:
 
 ```go
-origo.Section[queue.Config](cfg).Drivers = []queue.Driver{redis.Driver}
+import _ "github.com/go-origo/origo/queue/redis"
 ```
 
 ```dotenv

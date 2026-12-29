@@ -156,13 +156,11 @@ See [Inputs & validation](/docs/how-to/inputs-and-validation#validate-across-mul
 Add `RequestID` from `github.com/go-origo/origo/web/middleware` to your HTTP configuration.
 
 ```go
-cfg := origo.Config{
-	HTTP: &web.Config{
-		Middleware: []func(http.Handler) http.Handler{
-			middleware.RequestID(),
-		},
+web.New(web.Config{
+	Middleware: []func(http.Handler) http.Handler{
+		middleware.RequestID(),
 	},
-}
+})
 ```
 
 When a command returns an internal error, the client sees `internal error` and an `X-Request-Id` response header. Search your server logs for the same value in `request_id` to find the original error.

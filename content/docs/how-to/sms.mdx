@@ -44,20 +44,13 @@ Send returns once the provider accepts the text. A carrier can still refuse it l
 
 The default driver, "log", needs no account: it logs who a text would go to, with the number masked, at info level, and what it says at debug level, since texts hold login codes. `slog.SetLogLoggerLevel`(`slog.LevelDebug`) in main shows them during development.
 
-The providers are packages of this module. Add them in bootstrap once, and the environment switches between them:
+The providers are packages of this module. Import them in the bootstrap once, and the environment switches between them:
 
 ```go
 import (
-	"github.com/go-origo/origo/sms"
-	"github.com/go-origo/origo/sms/telnyx"
-	"github.com/go-origo/origo/sms/twilio"
+	_ "github.com/go-origo/origo/sms/telnyx"
+	_ "github.com/go-origo/origo/sms/twilio"
 )
-```
-
-```go
-Configure: func(cfg *origo.Config, env *origo.Env) {
-	origo.Section[sms.Config](cfg).Drivers = []sms.Driver{telnyx.Driver, twilio.Driver}
-},
 ```
 
 Telnyx, with its API key in the URL:

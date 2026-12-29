@@ -21,6 +21,41 @@ a.ON(orders.Paid).QUEUE("orders.fulfil").Command(orders.Fulfil)
 | `Queue`, `WithQueue` | `QUEUE`, `WithQUEUE` |
 | `On` | `ON` |
 
+## List the channels
+
+`Channels` replaces the fields `HTTP`, `CLI`, `MCP`, `WS` and `Cron`. `Name`, `Version` and the other fields of `App` move up one level, and all of them can go directly in `Options`:
+
+```go
+origo.Run(origo.Options[core.App]{
+	Name: "todos",
+	Channels: []core.Channel{
+		web.New(web.Config{Addr: ":8080"}),
+		cli.New(cli.Config{}),
+	},
+	Routes: routes.Register,
+})
+```
+
+| Before | Now |
+| --- | --- |
+| `HTTP: &web.Config{...}` | `web.New(web.Config{...})` in `Channels` |
+| `CLI`, `MCP`, `WS`, `Cron` | `cli.New`, `mcp.New`, `ws.New`, `cron.New` in `Channels` |
+| `App: origo.AppConfig{Name: "todos"}` | `Name: "todos"` |
+| `cfg.HTTP.Middleware` in `Configure` | `origo.Section[web.Config](cfg).Middleware` |
+| `cfg.App.Version` in `Configure` | `cfg.Version` |
+
+List every channel in `Channels`. One that `Configure` adds or replaces does not get variables such as `HTTP_ADDR`.
+
+## Import the drivers
+
+Importing a driver package is enough. Replace each `Drivers` list in `Configure` with an import in the bootstrap:
+
+```go
+import _ "github.com/go-origo/origo/database/postgres"
+```
+
+A list you leave in place still works, and replaces the imported drivers.
+
 ## Check configuration before starting workers
 
 - **Mail.** A URL alone selects a real transport. Set `MAIL_DRIVER=log` for local work. For [queued mail](/docs/how-to/mail#send-in-the-background), implement `ShouldQueue()` on the message and call `Send`.

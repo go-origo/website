@@ -49,9 +49,7 @@ func (Person) TableName() string { return "people" }
 List models in `Config.Models` to validate them when the app starts, without connecting:
 
 ```go
-c := origo.Section[db.Config](cfg)
-c.Drivers = []db.Driver{postgres.Driver}
-c.Models = []db.Model{model.Of[User](), model.Of[Post](), model.Of[Comment]()}
+origo.Section[db.Config](cfg).Models = []db.Model{model.Of[User](), model.Of[Post](), model.Of[Comment]()}
 ```
 
 Unlisted models are checked on first use, with the same rules.

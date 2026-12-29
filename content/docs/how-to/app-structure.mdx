@@ -1,20 +1,20 @@
 ---
 title: Organize an app
-description: Start the app with origo.Run, configure every channel in one origo.Config, and split a larger app into bootstrap, config and routes packages, Laravel style.
+description: Start the app with origo.Run, list its channels in one place, and split a larger app into bootstrap, config and routes packages, Laravel style.
 ---
 
 ## Configure channels in one place
 
-`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its `origo.Config`, and the `Routes` that register the commands. `origo.Config` has one pointer field per channel. A `nil` field leaves the channel out of the app. `&web.Config{}` enables it with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
+`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its settings, and the `Routes` that register the commands. `Channels` lists everything that can call the app. A channel that is not listed is not there. `web.New(web.Config{})` adds one with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
 
 ```go
 origo.Run(origo.Options[core.App]{
-	Config: origo.Config{
-		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
-		HTTP: &web.Config{Addr: ":8080"},
-		CLI:  &cli.Config{},
-		MCP:  &mcp.Config{Path: "/mcp"},
-		// WS and Cron are nil: no WebSocket or cron channel.
+	Name:    "Todos",
+	Version: "1.0.0",
+	Channels: []core.Channel{
+		web.New(web.Config{Addr: ":8080"}),
+		cli.New(cli.Config{}),
+		mcp.New(mcp.Config{Path: "/mcp"}),
 	},
 	Routes: func(app *core.App) {
 		app.HTTP("GET /todos").CLI("todo list").MCP("todo_list").Command(listTodos)
@@ -22,21 +22,21 @@ origo.Run(origo.Options[core.App]{
 })
 ```
 
-`App.Name`, `App.Version` and `App.Description` are set once. They fill the OpenAPI `info` block, the MCP `serverInfo` and the CLI help title, unless a channel sets its own value. See the [configuration reference](/docs/reference/configuration#app-origoconfig) for every field.
+`Name`, `Version` and `Description` are set once. They fill the OpenAPI `info` block, the MCP `serverInfo` and the CLI help title, unless a channel sets its own value. See the [configuration reference](/docs/reference/configuration#app-origoconfig) for every field.
 
 <Callout type="info">
-  Turning a channel off is a one-line change. If a command is still bound to it, for example <code>.CLI("todo list")</code> with <code>CLI: nil</code>, <code>Build()</code> fails and names the missing channel, so nothing is silently left unreachable.
+  Turning a channel off is a one-line change. If a command is still bound to it, for example <code>.CLI("todo list")</code> without <code>cli.New</code> in <code>Channels</code>, <code>Build()</code> fails and names the missing channel, so nothing is silently left unreachable.
 </Callout>
 
 ## Add gRPC and other channels
 
-Channels from other modules go in `Channels`. They are added after the built-in ones. The built-in channels can only be set through their own field: `web.New(...)` in `Channels` fails at `Build()`.
+Channels from other modules go in the same list. Listing the same channel twice fails at `Build()`.
 
 ```go
-origo.Config{
-	HTTP:     &web.Config{},
-	Channels: []core.Channel{grpc.New(grpc.Config{Reflection: true})},
-}
+Channels: []core.Channel{
+	web.New(web.Config{}),
+	grpc.New(grpc.Config{Reflection: true}),
+},
 ```
 
 ## Split a larger app
@@ -80,21 +80,27 @@ package config
 import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
 
 func Origo() origo.Config {
 	return origo.Config{
-		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
-		CLI:  &cli.Config{},
-		MCP:  &mcp.Config{Path: "/mcp"},
+		Name:    "Todos",
+		Version: "1.0.0",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{Path: "/mcp"}),
+		},
 	}
 }
 ```
 
-Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on enabled channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
+Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on the listed channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
+
+To change a channel's settings in `Configure`, use its section, such as `origo.Section[web.Config](cfg).Middleware`. Don't add or replace a channel there: it would not get the environment variables.
 </Step>
 
 <Step>

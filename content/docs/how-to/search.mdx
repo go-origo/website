@@ -56,10 +56,10 @@ func (Post) SearchIndexed(q model.Builder[Post]) model.Builder[Post] {
 
 Start with the default `database` engine. It scans the table and matches all terms within a single field, ignoring weights. SQLite folds case for ASCII letters only. Use `discard` to skip indexing and return no matches.
 
-For typo tolerance and relevance ranking, import `github.com/go-origo/origo/database/search/meilisearch` and register the driver:
+For typo tolerance and relevance ranking, import the Meilisearch driver in the bootstrap:
 
 ```go
-origo.Section[search.Config](cfg).Drivers = []search.Driver{meilisearch.Driver}
+import _ "github.com/go-origo/origo/database/search/meilisearch"
 ```
 
 ```dotenv

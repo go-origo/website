@@ -175,7 +175,7 @@ origo.Run(origo.Options[App]{
 
 ## Run from the CLI
 
-The commands exist only on the CLI channel, so they need `Config.CLI`. Run them through [`origo`](/docs/how-to/origo-command) from the app's directory, or on the built binary in production (`./blog migrate`):
+The commands exist only on the CLI channel, so they need `cli.New` in `Channels`. Run them through [`origo`](/docs/how-to/origo-command) from the app's directory, or on the built binary in production (`./blog migrate`):
 
 ```bash
 origo migrate:status

@@ -3,36 +3,32 @@ title: Channel configuration
 description: Every channel Config struct and default value in one reference table.
 ---
 
-Configure the whole app in one `origo.Config`, passed to `origo.New` or `origo.Run`. Each channel has its own pointer field: a `nil` field leaves that channel out of the app, and a non-nil one enables it. Omitted fields inside a channel config use the defaults below.
+Configure the whole app in the `origo.Options` passed to `origo.New` or `origo.Run`. They embed `origo.Config`, whose `Channels` lists everything that can call the app. A channel that is not listed is not there. Omitted fields inside a channel config use the defaults below.
 
 ```go
 origo.Run(origo.Options[core.App]{
-	Config: origo.Config{
-		App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
-		HTTP: &web.Config{Addr: ":9000", Docs: &web.DocsConfig{}},
-		CLI:  &cli.Config{},
-		// MCP, WS and Cron are nil: the app has no such channels.
+	Name:    "Todos",
+	Version: "1.0.0",
+	Channels: []core.Channel{
+		web.New(web.Config{Addr: ":9000", Docs: &web.DocsConfig{}}),
+		cli.New(cli.Config{}),
 	},
 })
 ```
 
 ## App (`origo.Config`)
 
+Besides these fields, `origo.Config` embeds the [shared settings](#shared-settings-origoappconfig), such as `Name` and `Version`.
+
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Errors` | zero value | Filter or report unexpected failures with `Ignore` and `Report` |
-| `App` | zero `origo.AppConfig` | Settings shared by every channel (see below) |
-| `HTTP` | `nil` | `*web.Config`. Non-nil adds the HTTP channel |
-| `CLI` | `nil` | `*cli.Config`. Non-nil adds the command line channel |
-| `MCP` | `nil` | `*mcp.Config`. Non-nil adds the MCP channel |
-| `WS` | `nil` | `*ws.Config`. Non-nil adds the WebSocket channel |
-| `Cron` | `nil` | `*cron.Config`. Non-nil adds the cron channel |
 | `Broker` | `nil` | Shared `core.Broker` required for WS subscriptions or a nonempty `Broadcast` list |
 | `Broadcast` | `nil` | `[]core.EventSpec` for publishing events without local WS subscriptions. Grants no client access |
-| `Channels` | `nil` | `[]core.Channel` for channels from other modules, such as `grpc.New(...)` and `queue.New()`. They are added after the channels above |
+| `Channels` | `nil` | `[]core.Channel` with everything that can call the app: `web.New`, `cli.New`, `mcp.New`, `ws.New`, `cron.New`, `grpc.New` and `queue.New` |
 | `Clock` | `nil` (`time.Now`) | `func() time.Time` returned by `core.Now(ctx)` in invocations and used by `schedule:list` (domain time only, never server timeouts). Frozen in tests with [`origotest.FreezeTime`](/docs/how-to/testing) |
 
-`origo.New` and `origo.Run` copy each channel config, so they never change the structs you pass. A command bound to a channel that the config leaves out (for example `.CLI("greet")` with `CLI: nil`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
+`origo.New` and `origo.Run` copy each channel config, so they never change the values you pass. A command bound to a channel that is not listed (for example `.CLI("greet")` without `cli.New`) makes `Build()` fail. A duplicate channel in `Channels` (for example a second `web.New`) fails the same way.
 
 ### Shared settings (`origo.AppConfig`)
 
@@ -62,7 +58,7 @@ return Summary{Version: app.Version}, nil
 | Field of `origo.Options[S]` | Purpose |
 | --- | --- |
 | `App` | Your app value. Leave it zero: an extension that needs settings takes them from a [module](/docs/how-to/modules#extensions-that-need-settings) through `Configure`, not from a value built here |
-| `Config` | The `origo.Config` above |
+| `Config` | The `origo.Config` above, embedded: write its fields directly in `Options`, or pass a whole one as `Config: config.Origo()` |
 | `Env` | `*origo.Env` supplying environment overrides and passed to `Configure`. When `nil`, `New` and `Run` read the process environment overlaid on `.env` in the working directory (process variables win). Pass `origo.NewEnv(nil)` in tests to ignore both |
 | `EnvPrefix` | Optional prefix prepended to every built-in variable name applied to `Config` (for example `"TODOAPP_"` reads `TODOAPP_HTTP_ADDR`) |
 | `Configure` | `func(cfg *origo.Config, env *origo.Env)` called after built-in environment overrides run, receiving the same `*origo.Env`. Errors recorded on `env` (such as from `env.Require`) fail `New` and `Run` |
@@ -75,7 +71,7 @@ return Summary{Version: app.Version}, nil
 See [Organize an app](/docs/how-to/app-structure) for a full layout.
 
 <Callout type="info">
-  <code>origo.Config</code> is the only way to configure channels. The built-in ones (<code>web</code>, <code>cli</code>, <code>mcp</code>, <code>ws</code>, <code>cron</code>) can only be set through their own field: passing <code>web.New(...)</code> in <code>Channels</code> fails at <code>Build()</code> with <code>origo: the http channel is configured with Config.HTTP, not Config.Channels</code>.
+  In <code>Configure</code>, change the settings of <code>web</code>, <code>cli</code>, <code>mcp</code>, <code>ws</code> and <code>cron</code> with <code>origo.Section</code>, for example <code>origo.Section[web.Config](cfg)</code>. List the channels in <code>Channels</code>: one that <code>Configure</code> adds or replaces does not get environment variables such as <code>HTTP_ADDR</code>, and <code>Section</code> does not find one it adds.
 </Callout>
 
 ## HTTP (`web.Config`)
@@ -171,6 +167,19 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `Overlap` | `false` | Allow overlapping runs (`false` skips busy ticks and makes `cron.Trigger` return `cron.ErrJobRunning`). Override per job with [`cron.Overlap`](#per-command-overrides) |
 | `OnError` | `slog.ErrorContext` | Handler called when a scheduled job fails |
 
+## Drivers
+
+Importing a driver package adds the driver to the `Drivers` of its module. Import it once in the bootstrap, and the environment selects it:
+
+```go title="bootstrap/app.go"
+import (
+	_ "github.com/go-origo/origo/cache/redis"
+	_ "github.com/go-origo/origo/database/postgres"
+)
+```
+
+Set `Drivers` in `Configure` only to restrict the list or to append a driver that you don't import. An appended driver replaces an imported one with the same name.
+
 ## Database (`db.Config`)
 
 Not a channel: the `database` module reads its section with `origo.Section[db.Config](cfg)` inside `Configure`. See [Connect a database](/docs/how-to/database/setup).
@@ -178,7 +187,6 @@ Not a channel: the `database` module reads its section with `origo.Section[db.Co
 ```go
 Configure: func(cfg *origo.Config, _ *origo.Env) {
 	c := origo.Section[db.Config](cfg)
-	c.Drivers = []db.Driver{postgres.Driver}
 	c.Models = []db.Model{model.Of[User](), model.Of[Post]()}
 },
 ```
@@ -189,7 +197,7 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 | `URL` | `""` (env `DATABASE_URL`) | Connection URL; its scheme selects the driver. Empty keeps the default connection dormant (`db.ErrNotConfigured`) |
 | `Connections` | `nil` | Named databases besides the default one (`map[string]string`, name to URL) selected with `db.Connection(ctx, name)`. Shares `Drivers` and pool limits unless overridden in `ConnectionPools`, one pool per connection. Env: `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` |
 | `ConnectionPools` | `nil` | Per-connection `db.PoolConfig` overrides (`MaxConnections`, `MaxIdleConnections`, `MaxLifetime`, `MaxIdleTime`; nil fields inherit the shared pool limit). Env: `DATABASE_<NAME>_MAX_*` |
-| `Drivers` | `nil` | Drivers the URL may use, such as `postgres.Driver` or `sqlite.Driver` |
+| `Drivers` | imported drivers | [Drivers](#drivers) the URL may use, from `database/postgres` and `database/sqlite` |
 | `MaxConnections` | `10` | Maximum open connections |
 | `MaxIdleConnections` | `2` | Maximum idle connections (`0` to `MaxConnections`) |
 | `MaxLifetime` | `30m` | Close connections older than this (`0` keeps them) |
@@ -220,7 +228,7 @@ The [`cache` module](/docs/how-to/cache), read with `origo.Section[cache.Config]
 | `Failover` | `nil` | Ordered fallback stores (`CACHE_FAILOVER`) |
 | `Stores` | `nil` | Named stores selected by `cache.Use` (`CACHE_STORES`) |
 | `Driver` | `cache.Memory` | Where values are stored. `cache.Memory`, `discard`, `failover` or the name of one of `Drivers` |
-| `Drivers` | `nil` | The drivers `Driver` may name besides `cache.Memory`, such as `redis.Driver` or `database.Driver` |
+| `Drivers` | imported drivers | [Drivers](#drivers) that `Driver` may name besides the built-in ones, from `cache/redis` and `cache/database` |
 | `URL` | `""` | Address or target for the driver (`redis://localhost:6379/1`, or table name such as `cache` or `app.cache` for `database`). `cache.Memory` ignores it |
 | `Prefix` | `""` | Starts every key, to keep apps that share a store apart |
 | `MaxEntries` | `100000` (`cache.DefaultMaxEntries`) | Caps entries in the `memory` driver (`CACHE_MAX_ENTRIES`). Drops `Put`/`Remember` values expiring first; never drops locks, limits, counters or `Add` values, returning `cache.ErrFull` once full. Other drivers ignore it |
@@ -246,7 +254,7 @@ The [`mail` module](/docs/how-to/mail), read with `origo.Section[mail.Config](cf
 | `Timeout` | `15s` (`mail.DefaultTimeout`) | Caps each delivery when `ctx` has no shorter deadline (`MAIL_TIMEOUT`). With `failover`, it applies to each mailer in turn |
 | `MaxAttachmentBytes` | `10 MiB` (`mail.DefaultMaxAttachmentBytes`) | Caps total attachment bytes per message (`MAIL_MAX_ATTACHMENT_BYTES`) |
 | `Templates` | `nil` | Optional `fs.FS` of `.html`/`.gohtml` and `.txt`/`.gotxt` templates precompiled at startup for `mail.Render` |
-| `Drivers` | `nil` | The drivers `Driver` may name besides `log`, `smtp` and `failover`, such as `resend.Driver` or `ses.Driver` |
+| `Drivers` | imported drivers | [Drivers](#drivers) that `Driver` may name besides `log`, `smtp` and `failover`, such as those of `mail/resend` and `mail/ses` |
 | `Transport` | `nil` | Custom `mail.Transport` replacing the default driver (such as `mailtest.Fake`); whoever sets it closes it |
 | `Logger` | `slog.Default()` | `*slog.Logger` used by the `log` driver |
 | `Now` | `core.Now` (`time.Now`) | Clock for the RFC 5322 `Date` header; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
@@ -267,7 +275,7 @@ The [`drive` module](/docs/how-to/drive), read with `origo.Section[drive.Config]
 | `SigningKey` | `""` | Base64 32-byte HMAC-SHA256 key of signed URLs (`DRIVE_SIGNING_KEY`) |
 | `PreviousSigningKeys` | `nil` | Older keys still accepted, for rotation (`DRIVE_PREVIOUS_SIGNING_KEYS`) |
 | `MaxFileBytes` | `50 MiB` (`drive.DefaultMaxFileBytes`) | Size limit of one file (`DRIVE_MAX_FILE_BYTES`); `0` selects the default |
-| `Drivers` | `nil` | External `drive.Driver`s besides `memory` and `local` |
+| `Drivers` | imported drivers | External `drive.Driver`s besides `memory` and `local` |
 | `Store` | `nil` | Your own `drive.Store` for the default disk (such as `drivetest.Fake`), used instead of `Driver`. Whoever sets it closes it |
 | `Now` | `core.Now` (`time.Now`) | Clock of file times and signed URL expiry; `nil` uses the app's clock (`origo.Config.Clock`, `origotest.FreezeTime`) |
 
@@ -280,7 +288,7 @@ The [`session` module](/docs/how-to/session), read with `origo.Section[session.C
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Driver` | `session.Memory` | memory, file, cookie or a registered driver |
-| `Drivers` | `nil` | Additional drivers |
+| `Drivers` | imported drivers | Additional drivers |
 | `URL` | `""` | Directory, table name or Redis URL |
 | `Prefix` | `""` | Key prefix for shared stores |
 | `Store` | `nil` | Custom store in place of the driver |
@@ -377,7 +385,7 @@ See [Sell a subscription](/docs/how-to/billing).
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Driver` | `fake` | Provider selected by `BILLING_DRIVER` |
-| `Drivers` | `nil` | Additional providers such as `stripe.Driver` |
+| `Drivers` | imported drivers | Additional providers such as `stripe.Driver` |
 | `URL`, `WebhookSecret` | unset | Provider credentials and webhook signing secret |
 | `ReturnURL` | required for real providers | Destination after checkout |
 | `Prices` | unset | Plan names mapped to provider price IDs |
@@ -498,7 +506,7 @@ When `Options.Env` is `nil`, `origo.New` and `origo.Run` load `.env` from the cu
 
 Rules:
 
-- **Only enabled channels.** `HTTP_ADDR` does nothing when `Config.HTTP` is `nil`. Environment variables never turn on a disabled channel.
+- **Only listed channels.** `HTTP_ADDR` does nothing without `web.New` in `Channels`. Environment variables never add a channel.
 - **Fail closed.** Invalid integers, booleans, durations, timezones, non-positive limits, or malformed `.env` lines fail `New` and `Run` with the variable name (or file and line number).
 - **Unread module variables.** A variable in the `.env` file with a module's prefix (`HASH_`, `CACHE_`, `DATABASE_`, or your own module's) that neither the module nor `Configure` reads fails `New` and `Run`, so a typo never silently falls back to a default:
 
@@ -507,7 +515,7 @@ Rules:
   ```
 
   Variables of the process environment are not checked, since other programs share them. Rename variables in `.env` meant for another tool, such as a `DATABASE_NAME` for docker-compose (the official Postgres image reads `POSTGRES_*`).
-- **No mutation.** `New` and `Run` shallow-copy `Config` and each enabled channel struct before applying overrides or calling `Configure`.
+- **No mutation.** `New` and `Run` shallow-copy `Config` and the configuration of each channel before applying overrides or calling `Configure`.
 - **`.env` format (`godotenv`).** Blank lines and `#` comment lines are ignored; UTF-8 BOM and CRLF/CR are normalized. Keys match `[A-Za-z0-9_.-]` with an optional `export` prefix and `=` or `:` separator. Single-quoted values stay literal across lines (no escape or variable expansion). Double-quoted values span lines and expand `\n`, `\r`, `\\`, `\"`, `\$`, plus `$VAR` / `${VAR}`. Unquoted values trim surrounding horizontal whitespace, strip inline `#` comments preceded by whitespace (including `FOO= # comment` → `""`, while `COLOR=#38bdf8` stays intact), and expand `$VAR` / `${VAR}` from previously parsed keys first, then the process environment. Syntax errors, NUL bytes, and files over 1 MiB fail closed with `file:line`.
 
 ```dotenv title=".env"
@@ -653,10 +661,10 @@ Use `Options.Configure` to read custom settings from the same `*origo.Env`:
 
 ```go
 origo.Run(origo.Options[core.App]{
-	Config:    origo.Config{HTTP: &web.Config{Addr: "127.0.0.1:8080"}},
+	Channels:  []core.Channel{web.New(web.Config{Addr: "127.0.0.1:8080"})},
 	EnvPrefix: "TODOAPP_",
 	Configure: func(cfg *origo.Config, env *origo.Env) {
-		cfg.App.Version = env.String("RELEASE_SHA", "dev")
+		cfg.Version = env.String("RELEASE_SHA", "dev")
 		_ = env.Require("DATABASE_URL") // fails startup if unset
 	},
 	Routes: registerRoutes,
@@ -673,7 +681,7 @@ origo.Run(origo.Options[core.App]{
 
 ## Per-command overrides
 
-Some defaults can be changed for one command, or for every command in a branch. Pass the channel's options to `HTTP`, `MCP` or `Cron`:
+Some defaults can be changed for one command, or for every command in a branch. Pass the channel's options to `HTTP`, `MCP` or `CRON`:
 
 ```go
 app.HTTP("POST /imports", web.MaxBody(50<<20), web.ReadTimeout(5*time.Minute)).Command(importTodos)
