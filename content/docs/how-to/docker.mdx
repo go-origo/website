@@ -82,7 +82,7 @@ Set `DATABASE_URL=sqlite://storage/shop.db`, and use the same volume for `migrat
 
 ## Work the queue
 
-Run the [queue](/docs/how-to/queue) in a container of its own, from the same image. `QUEUE_QUEUES=default=0` stops the serving container from taking jobs:
+Run the [queue](/docs/how-to/queue) in a container of its own, from the same image. `QUEUE_QUEUES=default=0` stops the serving container from taking jobs. Name every queue of the app there, as in `default=0,mail=0`:
 
 ```bash
 docker run -d --name shop --env-file .env.production -e QUEUE_QUEUES=default=0 -p 8080:8080 shop
