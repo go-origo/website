@@ -5,7 +5,7 @@ description: Why Origo keeps domain logic transport-free, compiles work at Build
 
 ## One origin, every transport
 
-Most Go services duplicate validation, authentication, error formatting, and documentation whenever a capability needs to be exposed in more than one place — an HTTP endpoint, an admin CLI, an MCP tool for AI agents, or an internal Go call.
+Most Go services duplicate validation, authentication, error formatting, and documentation whenever a capability is exposed over more than one interface — HTTP, an admin CLI, an MCP tool for AI agents, WebSocket, gRPC, or background jobs.
 
 Origo flips that model. A **command** is a plain Go function with a typed input, a typed output, and an explicit list of domain errors:
 
@@ -13,16 +13,84 @@ Origo flips that model. A **command** is a plain Go function with a typed input,
 func Create(ctx context.Context, in CreateTodo) (Todo, core.Err[TitleTaken])
 ```
 
-Your domain packages import only `core` (or plain Go standard library types). They never import `web`, `cli`, `mcp`, `ws`, `grpc`, or `cron`. Channels attach at the edge in `main.go` and share one compiled execution pipeline.
+```mermaid
+flowchart LR
+    subgraph Domain["Domain package (core + stdlib only)"]
+        Fn["func Create(ctx, CreateTodo)<br/>(Todo, core.Err[TitleTaken])"]
+    end
+
+    subgraph Core["core compiled pipeline"]
+        Pipe["Resolvers → Decode → Transform<br/>Validate → Middleware → Handler"]
+    end
+
+    subgraph Channels["Channels attached at the edge"]
+        HTTP["web — HTTP + OpenAPI 3.1"]
+        CLI["cli — Flags, help & JSON"]
+        MCP["mcp — stdio & Streamable HTTP"]
+        WS["ws — JSON RPC & server push"]
+        GRPC["grpc — Unary RPC & .proto"]
+        BG["cron & queue — Jobs & schedules"]
+        Call["Direct Go — cmd.Call(ctx, in)"]
+    end
+
+    Fn --> Pipe
+    Pipe --> HTTP
+    Pipe --> CLI
+    Pipe --> MCP
+    Pipe --> WS
+    Pipe --> GRPC
+    Pipe --> BG
+    Pipe --> Call
+```
+
+Your domain packages import only `core` (or plain Go standard library types). They never import `web`, `cli`, `mcp`, `ws`, `grpc`, `cron`, or `queue`. Channels attach at the edge in `bootstrap` / `routes` and share one compiled execution pipeline.
 
 ## Compile once at `Build()`
 
-Rather than inspecting struct tags, compiling regexes, or building OpenAPI / protobuf / MCP schemas on every request, Origo performs reflection and validation once during `app.Build()`:
+Instead of inspecting struct tags, compiling regexes, or building OpenAPI / protobuf / MCP schemas on every request, Origo splits work cleanly between startup and request time:
+
+```mermaid
+flowchart TD
+    subgraph Startup["Startup — origo.New() / app.Build()"]
+        S1["Reflect input/output types & struct tags"]
+        S2["Compile decoders & 50-rule validators"]
+        S3["Check routes, resolver graph & OnBuild policies"]
+        S4["Prebuild OpenAPI 3.1, MCP & .proto schemas"]
+        S1 --> S2 --> S3 --> S4
+    end
+
+    S4 -->|"Any mismatch → fail with file:line<br/>before opening a port"| Fail["Startup aborted"]
+    S4 -->|"Valid"| Ready["Compiled invocation plans"]
+
+    subgraph Runtime["Per request — zero schema reflection"]
+        R1["Run precompiled decoder & validator"]
+        R2["Execute middleware, hooks & command"]
+        R3["Encode typed output or channel error"]
+        R1 --> R2 --> R3
+    end
+
+    Ready --> R1
+```
 
 - **Fast startup feedback**: Unbound exported fields, malformed tags, duplicate routes, resolver cycles, or broken `OnBuild` security rules fail immediately with exact `file:line` diagnostics — before opening a port.
-- **Minimal per-request work**: At request time, Origo runs precompiled decoders, validation functions, and prebuilt schema bytes.
+- **Minimal per-request work**: At request time, Origo executes precompiled decoders, validation functions, and prebuilt schema bytes.
 
 ## Process lifecycle: `Run()` vs `Exec()`
 
-- **`app.Run()`** is designed for `main()`. It listens for `SIGINT` and `SIGTERM`, passes `os.Args[1:]` to `Exec`, and returns `nil` on clean signal cancellation. It never calls `os.Exit`, so your `defer` cleanups always run.
-- **`app.Exec(ctx, args...)`** is designed for tests and embedding. When `args` are present, it dispatches to built-in help, CLI subcommands, or stdio MCP. When `args` are empty, it starts all attached long-running servers (`web`, `grpc`, and `cron`) concurrently and coordinates graceful shutdown when `ctx` cancels.
+- **`app.Run()`** is for `main()`. It listens for `SIGINT` and `SIGTERM`, passes `os.Args[1:]` to `Exec`, stops modules in reverse order, and returns `nil` on clean signal cancellation. It never calls `os.Exit`, so your `defer` cleanups always run.
+- **`app.Exec(ctx, args...)`** is for tests and embedding. Behavior branches on whether `args` are supplied:
+
+```mermaid
+flowchart TD
+    Entry["app.Run() / app.Exec(ctx, args...)"] --> Builtin{"Built-in command?<br/>(route:list, about, env:check, ...)"}
+    Builtin -->|"Yes"| RunBuiltin["Run inspection command & exit"]
+    Builtin -->|"No"| Args{"args present?"}
+
+    Args -->|"Yes"| OneShot["Dispatch single CLI subcommand<br/>or stdio MCP server"]
+    OneShot --> Exit["Return exit code & stop modules"]
+
+    Args -->|"No"| Serve["Start attached servers concurrently<br/>(web, grpc, cron, queue workers)"]
+    Serve --> Signal["SIGINT / SIGTERM or ctx canceled"]
+    Signal --> Drain["Graceful drain → cancel in-flight streams"]
+    Drain --> Stop["Stop modules in reverse start order"]
+```

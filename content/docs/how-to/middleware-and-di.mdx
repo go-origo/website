@@ -120,7 +120,16 @@ app.Resolver("auth", resolveUser)
 
 ### Consume the resolved value
 
-A command asks for the value with a field tagged `ext:"auth"` of the resolver's output type. A middleware or `Before` hook asks for it the same way. The resolver runs once per call, even when both the middleware and the command read the value.
+A command asks for the value with a field tagged `ext:"auth"` of the resolver's output type. A middleware or `Before` hook asks for it the same way. The resolver runs **at most once per call**, even when several steps read the value:
+
+```mermaid
+flowchart LR
+    Req["GET /me<br/>Authorization: Bearer ..."] --> Res["Resolver('auth')<br/>runs ONCE per call"]
+    Res -->|"Unauthorized"| Err["401 response<br/>(middleware & command skipped)"]
+    Res -->|"User (memoized)"| Mid["With(audit)<br/>reads ext:'auth'"]
+    Mid --> Cmd["WhoAmI<br/>reuses same ext:'auth'"]
+    Cmd --> OK["200 'hello Ana'"]
+```
 
 ```go
 type WhoAmIInput struct {

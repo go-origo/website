@@ -34,11 +34,21 @@ If you need no extensions, use `core.App`, which is `struct{ core.Core[App] }`.
 
 ## Who depends on `App`?
 
-A struct that passes itself as a type parameter (`core.Core[App]`) can make it look as if all code depends on `App`. In practice only the wiring code does:
+A struct that passes itself as a type parameter (`core.Core[App]`) can look as if everything depends on `App`. In practice, only the composition root knows `App`:
+
+```mermaid
+flowchart TD
+    Main["main.go & bootstrap/<br/>calls origo.Run(Options[App])"] --> App["app.App<br/>embeds Core[App], Auth[App], Admin[App]"]
+    Routes["routes/<br/>wires chains onto *app.App"] --> App
+    Routes --> Domain["Domain packages (todos/, orders/)<br/>plain functions: core + stdlib only"]
+    App --> Core["core.Core[S]"]
+    App --> Ext["Generic extensions<br/>Auth[S any], Admin[S any]"]
+    Ext --> Core
+```
 
 - Domain commands are plain functions such as `func(ctx, in) (out, core.Err[...])`. They never import `App` or `core.Core`.
-- Only the composition root knows `App`: `main`, or the function that wires routes, such as `routes(a *app.App, ...)`.
-- Extensions are generic over `S` (`Auth[S any]`), so they work with any app and can live in their own package or module.
+- Only the composition root knows `App`: `main`, `bootstrap`, and the `routes` package that wires commands.
+- Extensions are generic over `S` (`Auth[S any]`), so they work with any app and live in their own reusable package or module.
 
 The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) follows this layout: `app/app.go` declares `App`, `bootstrap/` passes it to `origo.Run` and sets the extensions' module settings in `Configure`, `routes/` registers the commands, and `todos/` holds commands that know nothing about any of them.
 
@@ -46,7 +56,23 @@ Every field of `App` must be exported and must be either `core.Core[App]` or an 
 
 ## How does an extension get its configuration?
 
-From a [module](/docs/how-to/modules#extensions-that-need-settings), like every other setting: `.env` and `Configure` in the bootstrap set it, and the extension stays a zero value the app never builds. `Setup` reads the module with `Registered.Of(app)` and fails the build when a required setting is missing:
+From a [module](/docs/how-to/modules#extensions-that-need-settings), like every other setting: `.env` and `Configure` in the bootstrap populate the module, while the extension itself stays a zero value embedded in `App`. `Setup` reads the module with `Registered.Of(app)` and fails the build when a required setting is missing:
+
+```mermaid
+sequenceDiagram
+    participant Run as origo.New / Run
+    participant Mod as auth Module
+    participant Ext as Auth[App].Setup
+    participant App as Routes & Build
+
+    Run->>Mod: Default → AUTH_* Env → Configure → Validate → Start
+    Run->>Ext: Setup(app *core.App)
+    Ext->>Mod: module.Of(app)
+    Mod-->>Ext: Config (Secret)
+    Ext->>App: app.Resolver("auth", ...) & app.OnBuild(...)
+    Run->>App: Routes(app *App)
+    Run->>App: Build() runs every OnBuild check
+```
 
 ```go
 type Config struct {

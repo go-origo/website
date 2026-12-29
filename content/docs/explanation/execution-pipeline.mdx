@@ -5,30 +5,52 @@ description: Understand the exact per-call input lifecycle, why resolvers cannot
 
 ## Middleware and hooks
 
-Origo runs `With` middleware and `Before` hooks in registration order, from the outermost branch to the command. Each step prepares its own input before running. A hook passes its returned context to the next step. An error stops downstream execution and reaches any enclosing middleware through `next(ctx)`.
+Origo runs `With` middleware and `Before` hooks in registration order, from the outermost branch to the command. Each step prepares its own input before running, passes its returned context downstream, and stops execution on error so enclosing middleware observes the failure through `next(ctx)`.
 
-Consecutive `Before` hooks run in a loop. A `With` middleware wraps the remaining steps and can run code after they finish. Retrying `next(ctx)` reruns those steps and reuses successful resolver values from the same invocation. A panic in a downstream hook is reported as an error to the enclosing middleware.
+```mermaid
+flowchart LR
+    Req["Incoming call"] --> W1["With(outer)"]
+    W1 --> B1["Before(hook 1)"]
+    B1 --> B2["Before(hook 2)"]
+    B2 --> W2["With(inner)"]
+    W2 --> Cmd["Command(fn)"]
+    Cmd -->|"Result / error"| W2
+    W2 -->|"Can retry next(ctx)<br/>reusing memoized resolvers"| W1
+    W1 --> Res["Channel response"]
+```
+
+- Consecutive `Before` hooks run in a tight loop without extra closure frames.
+- `With` middleware wraps all downstream steps, letting you run post-processing, cleanup, or retries around `next(ctx)`.
+- Retrying `next(ctx)` reruns downstream steps while reusing successful resolver values memoized for this invocation.
+- A panic in a downstream hook or command is caught, reported, and surfaced as an error to enclosing middleware.
 
 ## Per-call input lifecycle
 
-Every command invocation — whether from HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go `Call` — prepares inputs in the same fixed order:
+Every command invocation — over HTTP, CLI, MCP, WebSocket, gRPC, Cron, Queue, or direct Go `Call` — prepares inputs in the exact same seven-step sequence:
 
-1. **Resolve `ext` dependencies** (memoized once per call).
-2. **Decode client fields** from JSON, path/query/header/cookie, CLI flags, or protobuf.
-3. **Re-apply `ext` fields** so client payloads can never overwrite resolved server values.
-4. **Run `InTransform(ctx)`** if the input struct implements it.
-5. **Re-apply `ext` fields** so transforms cannot tamper with resolved values either.
-6. **Run compiled validation tags** recursively across structs, pointers, slices, and arrays.
-7. **Run `Validate(ctx)`** if the input struct implements it, mapping field errors to channel-visible names.
+```mermaid
+flowchart TD
+    S1["1. Resolve ext dependencies<br/>(memoized once per call)"] --> S2["2. Decode client fields<br/>(JSON, path, query, header, cookie, flags, proto)"]
+    S2 --> S3["3. Re-apply ext fields<br/>(client payload cannot overwrite resolved values)"]
+    S3 --> S4["4. Run InTransform(ctx)<br/>(if input implements it)"]
+    S4 --> S5["5. Re-apply ext fields<br/>(transforms cannot tamper with resolved values)"]
+    S5 --> S6["6. Run compiled validate tags<br/>(recursively across structs, pointers, slices, arrays)"]
+    S6 --> S7["7. Run Validate(ctx)<br/>(if implemented; maps errors to channel field names)"]
+    S7 --> Run["Execute handler"]
+```
+
+Re-applying `ext` fields after both decoding and `InTransform` guarantees that server-resolved values (such as the authenticated user) can never be overwritten by crafted payloads or buggy normalizers.
 
 ## Why Origo fails closed
 
-Origo treats ambiguity and misconfiguration as startup or client errors instead of silently falling back:
+Origo treats ambiguity and misconfiguration as startup or client errors rather than silently falling back:
 
-- **No silent unknown fields**: Unknown JSON object keys and unknown protobuf fields fail decoding rather than being silently dropped.
-- **No spoofed dependencies**: Registered resolver types (`ext:"..."`) cannot appear as client-supplied fields anywhere in an input tree, even nested inside another struct.
-- **No leaked internal errors**: If a command returns an error type not declared in its `core.Err[...]` signature — or panics — Origo logs the real error internally and sends a generic `500` / `internal` response to external callers. Direct Go `.Call(...)` preserves the original error value for in-process callers.
-- **Startup policy enforcement**: Extensions combine `.Set(key, value)` (inherited down branches) with `app.OnBuild(func(*core.Info) error)` to enforce security invariants — such as rejecting any command that neither requires authentication nor explicitly calls `.Public()`.
+| Invariant | How Origo enforces it |
+| --- | --- |
+| **No silent unknown fields** | Unknown JSON object keys and unknown protobuf fields fail decoding instead of being silently dropped. |
+| **No spoofed dependencies** | Registered resolver types (`ext:"..."`) cannot appear as client-supplied fields anywhere in an input tree, even nested inside another struct. |
+| **No leaked internal errors** | An undeclared error or panic is logged and reported internally, while external callers receive only a generic `500` / `internal` response. Direct Go `.Call(...)` preserves the original error value for in-process callers. |
+| **Startup policy enforcement** | Extensions combine `.Set(key, value)` (inherited down branches) with `app.OnBuild(func(*core.Info) error)` to reject commands that violate invariants — such as forgetting `.Public()` or authentication. |
 
 ## Shared fields and `InTransform`
 

@@ -43,6 +43,22 @@ Run `migrate` before starting the workers.
 
 ## Dispatch a command
 
+With `QUEUE_DRIVER=database`, dispatching inside `db.Transaction` writes the job atomically with your domain changes — workers only see it after commit, and a rollback drops it automatically:
+
+```mermaid
+flowchart LR
+    Tx["db.Transaction(ctx)"] --> Write["Write domain rows +<br/>Job.Dispatch(tx, in)"]
+    Write --> Commit{"Commit?"}
+    Commit -->|"Rollback"| Drop["Job never visible"]
+    Commit -->|"Commit"| Store["Queue store<br/>(PostgreSQL / SQLite)"]
+    Store --> Worker["Worker runs command<br/>(hooks, resolvers, validation)"]
+    Worker --> Outcome{"Result"}
+    Outcome -->|"nil"| Done["Completed"]
+    Outcome -->|"queue.Snooze(d)<br/>or 429 Retry-After"| Delay["Re-schedule without<br/>spending an attempt"]
+    Outcome -->|"Transient error"| Retry["Backoff retry<br/>(up to Attempts)"]
+    Outcome -->|"queue.Discard(err) /<br/>Permanent() / exhausted"| Failed["Failed jobs table<br/>(queue:failed / queue:retry)"]
+```
+
 Give the job a name and the input type of its command:
 
 ```go title="emails/welcome.go"

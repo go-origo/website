@@ -5,6 +5,18 @@ description: Group writes in db.Transaction, join nested commands, retry seriali
 
 ## Run writes in a transaction
 
+```mermaid
+flowchart TD
+    Start["db.Transaction(ctx)"] --> Outer["Outer transaction (tx)"]
+    Outer --> Nested["Nested db.Transaction(tx)<br/>(SQL SAVEPOINT)"]
+    Nested -->|"Error"| SPRollback["Rollback savepoint only;<br/>outer tx can continue"]
+    Nested -->|"nil"| OuterEnd["Outer callback finishes"]
+    Outer -->|"db.AfterCommit(tx, fn)<br/>core.Event.Dispatch(tx, ev)"| Pending["Queued until outermost commit"]
+    Outer -->|"db.Outside(tx)"| Pool["Runs immediately on pool<br/>(commits independently)"]
+    OuterEnd -->|"nil"| Commit["COMMIT → run AfterCommit<br/>& deliver domain events"]
+    OuterEnd -->|"error / panic"| Rollback["ROLLBACK → discard<br/>queued callbacks & events"]
+```
+
 ```go
 err := db.Transaction(ctx, func(tx context.Context) error {
 	post := Post{UserID: uid, Title: in.Title}

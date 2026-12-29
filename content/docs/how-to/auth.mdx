@@ -49,6 +49,24 @@ type App struct {
 
 Every command reachable by clients (HTTP, WebSocket, MCP, or gRPC) must declare who may call it, or `Build()` fails at startup:
 
+```mermaid
+flowchart LR
+    Req["Incoming request"] --> Guard["Guard chain<br/>auth.Via(...) → .OrSession()"]
+    Guard -->|"User or guest"| Policy{"Route protection"}
+    Policy -->|"Public()"| Allow["Run command"]
+    Policy -->|"User *models.User"| Allow
+    Policy -->|"User models.User<br/>or WithAuth()"| Auth{"Authenticated?"}
+    Auth -->|"No"| U401["401 Unauthenticated"]
+    Auth -->|"Yes"| Extra{"Extra guards?"}
+    Extra -->|"RequireVerifiedEmail()"| Ver{"Verified?"}
+    Ver -->|"No"| F403["403 EmailUnverified"]
+    Ver -->|"Yes"| Allow
+    Extra -->|"RequirePassword()"| Conf{"Recently confirmed?"}
+    Conf -->|"No"| L423["423 Password confirmation required"]
+    Conf -->|"Yes"| Allow
+    Extra -->|"None"| Allow
+```
+
 - **Take the user as an input (`ext:"auth"`):** `User models.User` requires a login (guests get `401 Unauthenticated`); `User *models.User` is optional (`nil` for a guest).
 - **Guard without taking the user:** put the command or branch behind `.WithAuth()` (or `.RequireVerifiedEmail()` to also require a verified email address).
 - **Allow anyone:** mark the command or branch `.Public()`.
@@ -120,6 +138,26 @@ With no duration the confirmation lasts three hours. Check it inside a command w
 ## Add an authenticator app
 
 Set `HASH_KEY` and add a nullable text column named `two_factor`. Map it to `TwoFactor *auth.TwoFactorCredentials` with the tag `json:"-"`. Implement both methods on the user:
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant App
+    participant Session
+
+    Browser->>App: POST /login (email, password)
+    App->>App: auth.Attempt() checks password + throttle
+    alt 2FA not enrolled
+        App->>Session: Start authenticated session
+        App-->>Browser: 200 OK
+    else 2FA enrolled
+        App->>Session: Store pending 2FA challenge (10 min TTL)
+        App-->>Browser: 200 OK {"two_factor": true}
+        Browser->>App: POST /two-factor (TOTP or recovery code)
+        App->>Session: CompleteTwoFactorChallenge() → authenticated session
+        App-->>Browser: 200 OK
+    end
+```
 
 ```go
 func (u User) TwoFactorCredentials() *auth.TwoFactorCredentials { return u.TwoFactor }
