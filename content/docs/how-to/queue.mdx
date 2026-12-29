@@ -18,7 +18,7 @@ Import `github.com/go-origo/origo/queue` and add `queue.New()` to `Channels`:
 Channels: []core.Channel{web.New(web.Config{}), queue.New()},
 ```
 
-Embed `queue.Queue[App]` in the app type. It adds `QUEUE` and `WithQUEUE` to the chains, so without it `a.QUEUE` does not compile:
+Embed `queue.Queue[App]` in the app type. It adds `QUEUE`, `ONQUEUED` and `WithQUEUE` to the chains, so without it `a.QUEUE` does not compile:
 
 ```go title="app/app.go"
 type App struct {
@@ -145,11 +145,13 @@ Failed jobs stay in the queue store. Inspect them and retry one by ID:
 
 ## Queue an event listener
 
-Bind the listener to a job name. Dispatching the event queues the listener in the caller's transaction:
+`ON` runs a listener at once, and does not retry it. `ONQUEUED` runs it as a job, with retries. Give it the event and a job name. Dispatching the event queues the job in the caller's transaction:
 
 ```go
-a.ON(orders.Paid).QUEUE("orders.invoice").Command(orders.SendInvoice)
+a.ONQUEUED(orders.Paid, "orders.invoice", queue.Attempts(5)).Command(orders.SendInvoice)
 ```
+
+It takes the same options as `QUEUE`. `ON` and `QUEUE` in one chain stop the app at startup.
 
 For work that must run in order, build each job with `job.With(in)` and call `queue.Chain(first, second).Dispatch(ctx)`. The next job is queued when the previous one completes successfully. For independent jobs, `queue.Batch` groups them with `Then`, `Catch` and `Finally` callbacks.
 
