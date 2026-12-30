@@ -1,186 +1,186 @@
 ---
 title: How extensions work
-description: The Ext[S] model. What type your app has, who depends on it, and how extensions get configuration, register commands and avoid method collisions.
+description: What extensions are for, how Core[App] and Ext[S] add typed chain methods to your app, and how extensions get configuration and register commands.
 ---
 
-An extension is a struct that embeds `core.Ext[S]`. It can add chain methods such as `app.Public()`, register resolvers and commands, and check every command at `Build()`. For a short recipe, see [Build a reusable extension](/docs/how-to/middleware-and-di#build-a-reusable-extension-exts).
+## What extensions are for
 
-## What type does `app` have?
+Middleware and resolvers attach behavior to routes. Extensions add three capabilities that middleware alone does not have:
 
-`origo.Run` builds a pointer to your own struct and hands it to `Register`:
+1. **Typed chain methods on your app** such as `app.Public()`, `app.WithAuth()`, `app.QUEUE(...)`, or `app.GRPC(...)`, composed directly with `.HTTP(...)` and `.CLI(...)` in `routes/routes.go`.
+2. **Startup policy checks (`app.OnBuild`)** that reject commands violating an app-wide rule (for example forgetting `.Public()` on an auth-protected app) before a server starts.
+3. **Reusable packages that register their own commands and resolvers** automatically in `Setup`.
 
-```go
+[`origo/auth`](/docs/how-to/auth), [`origo/queue`](/docs/how-to/queue), and [`origo/grpc`](/docs/how-to/grpc) are built as extensions.
+
+## How `Core[App]` and `Ext[S]` connect
+
+An extension is a generic struct embedding `core.Ext[S]`. Opt into it by embedding it in `App` inside `app/app.go`:
+
+```go title="app/app.go"
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/authguard"
+)
+
 type App struct {
 	core.Core[App]
-	Auth[App]
+	authguard.Guard[App]
 }
-
-origo.Run(origo.Options[App]{
-	Channels: []core.Channel{web.New(web.Config{})},
-	Register: func(app *App) { // app is *App
-		app.Public().HTTP("GET /health").Command(health)
-	},
-})
 ```
 
-`S` is your app type, so the chain methods of `core.Core[S]` (`HTTP`, `CLI`, `With`, `Before`, ...) return `*S`, which here is `*App`. Extension methods and core methods can therefore follow each other in one chain:
+Passing `App` as the type parameter `S` makes every chain method on both `core.Core[App]` and `authguard.Guard[App]` return `*app.App`. Core methods and extension methods interleave in one chain inside `routes/routes.go`:
 
-```go
-app.Public().HTTP("GET /health").With(logCall).Command(health)
-//  ^ Auth     ^ Core             ^ Core       ^ Core
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Public().HTTP("GET /health").With(logCall).Command(health.Check)
+	//  ^ Guard    ^ Core             ^ Core         ^ Core
+}
 ```
 
-If you need no extensions, use `core.App`, which is `struct{ core.Core[App] }`.
+If an app uses no extensions, `core.App` (defined as `struct{ core.Core[App] }`) works directly without defining your own `App` struct.
 
 ## Who depends on `App`?
 
-A struct that passes itself as a type parameter (`core.Core[App]`) can look as if everything depends on `App`. In practice, only the composition root knows `App`:
+A struct passing itself as a type parameter (`core.Core[App]`) does not spread `App` across the codebase. Dependencies point one way:
 
 ```mermaid
 flowchart TD
-    Main["main.go & bootstrap/<br/>calls origo.Run(Options[App])"] --> App["app.App<br/>embeds Core[App], Auth[App], Admin[App]"]
-    Routes["routes/<br/>wires chains onto *app.App"] --> App
-    Routes --> Domain["Domain packages (todos/, orders/)<br/>plain functions: core + stdlib only"]
+    Main["main.go & bootstrap/<br/>origo.Run(Options[app.App])"] --> App["app/app.go<br/>embeds Core[App] + Extensions"]
+    Routes["routes/routes.go<br/>chains on *app.App"] --> App
+    Routes --> Domain["Domain packages (greet/, orders/)<br/>plain Go functions: core + stdlib only"]
     App --> Core["core.Core[S]"]
-    App --> Ext["Generic extensions<br/>Auth[S any], Admin[S any]"]
+    App --> Ext["Reusable extensions<br/>Guard[S any], Admin[S any]"]
     Ext --> Core
 ```
 
-- Domain commands are plain functions such as `func(ctx, in) (out, core.Err[...])`. They never import `App` or `core.Core`.
-- Only the composition root knows `App`: `main`, `bootstrap`, and the `routes` package that wires commands.
-- Extensions are generic over `S` (`Auth[S any]`), so they work with any app and live in their own reusable package or module.
+- Domain commands never import `app` or `core.Core`.
+- Extensions are generic over `S`, so they work in any app and live in their own package.
+- Only `main`, `bootstrap`, and `routes` import `app`.
 
-The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) follows this layout: `app/app.go` declares `App`, `bootstrap/` passes it to `origo.Run` and sets the extensions' module settings in `Configure`, `routes/` registers the commands, and `todos/` holds commands that know nothing about any of them.
+Every field of `App` must be exported and must be either `core.Core[App]` or an extension embedded by value. Do not put configuration fields on `App`; extensions read settings from a module.
 
-Every field of `App` must be exported and must be either `core.Core[App]` or an extension, embedded by value. Configuration does not go in `App`: extensions read it from a module.
+## How an extension gets configuration
 
-## How does an extension get its configuration?
-
-From a [module](/docs/how-to/modules#extensions-that-need-settings), like every other setting: `.env` and `Configure` in the bootstrap populate the module, while the extension itself stays a zero value embedded in `App`. `Setup` reads the module with `Registered.Of(app)` and fails the build when a required setting is missing:
+An extension stays a zero value in `app.App`. When it needs settings (such as a signing secret), register a [module](/docs/how-to/modules#extensions-that-need-settings) in the same package and read it inside `Setup` with `module.Of(app)`:
 
 ```mermaid
 sequenceDiagram
     participant Run as origo.New / Run
-    participant Mod as auth Module
-    participant Ext as Auth[App].Setup
+    participant Mod as authguard Module
+    participant Ext as Guard[App].Setup
     participant App as Register & Build
 
-    Run->>Mod: Default → AUTH_* Env → Configure → Validate → Start
+    Run->>Mod: Default → AUTHGUARD_* Env → Configure → Validate → Start
     Run->>Ext: Setup(app *core.App)
     Ext->>Mod: module.Of(app)
     Mod-->>Ext: Config (Secret)
-    Ext->>App: app.Resolver("auth", ...) & app.OnBuild(...)
-    Run->>App: Register(app *App)
+    Ext->>App: app.Resolver(...) & app.OnBuild(...)
+    Run->>App: routes.Register(app *app.App)
     Run->>App: Build() runs every OnBuild check
 ```
 
-```go
+```go title="authguard/guard.go"
+package authguard
+
+import (
+	"errors"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+)
+
 type Config struct {
 	Secret string
 }
 
 var module = origo.Register(origo.Module[Config, Config]{
-	Name:  "auth",
-	Env:   func(c *Config, env *origo.Env) { c.Secret = env.String("SECRET", c.Secret) }, // AUTH_SECRET
+	Name: "authguard",
+	Env: func(c *Config, env *origo.Env) {
+		c.Secret = env.String("SECRET", c.Secret) // AUTHGUARD_SECRET
+	},
 	Start: func(c Config) (Config, error) { return c, nil },
 })
 
-type Auth[S any] struct {
+type Guard[S any] struct {
 	core.Ext[S]
 }
 
-func (a *Auth[S]) Setup(app *core.App) error {
+func (g *Guard[S]) Setup(app *core.App) error {
 	cfg, err := module.Of(app)
 	if err != nil {
 		return err
 	}
 	if cfg.Secret == "" {
-		return errors.New("auth: AUTH_SECRET is required")
+		return errors.New("authguard: AUTHGUARD_SECRET is required")
 	}
-	app.Resolver("auth", resolveUser(cfg.Secret))
+	app.Resolver("auth", newResolver(cfg.Secret))
 	return nil
 }
 ```
 
-```go
-origo.Run(origo.Options[App]{
-	Channels: []core.Channel{web.New(web.Config{})},
-	// AUTH_SECRET from .env, or here:
-	Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[auth.Config](cfg).Secret = secret },
-	Register:  routes,
-})
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Channels: []core.Channel{web.New(web.Config{})},
+		// Reads AUTHGUARD_SECRET from .env automatically, or set it in Go:
+		Configure: func(cfg *origo.Config, env *origo.Env) {
+			origo.Section[authguard.Config](cfg).Secret = env.Require("AUTHGUARD_SECRET")
+		},
+		Register: routes.Register,
+	}
+}
 ```
 
-`Start` accepts an empty `Secret` on purpose: a program can import the package for its types without embedding `Auth`. Only an app that embeds the extension needs the setting, and `Setup` runs only there.
-
-An error returned from `Setup` is reported by `Build()`.
+`Start` allows an empty `Secret` while `Setup` rejects it so another package can import `authguard` solely for its types without embedding `Guard[App]`. Only an app that embeds the extension runs `Setup`. Any error returned by `Setup` fails `Build()`.
 
 <Callout type="warn">
-  The chain copies extensions by value. <code>origo.Run</code> rejects an extension that holds a <code>sync.Mutex</code>, <code>sync.WaitGroup</code>, atomic value or other non-copyable state by value (<code>contains mu (sync.Mutex) by value: keep locks and non-copyable state behind pointers</code>). Keep such state behind a pointer, for example <code>store *Store</code>.
+  Registration chains copy extensions by value. Never store a <code>sync.Mutex</code>, <code>sync.WaitGroup</code>, or atomic value directly on an extension struct. <code>origo.Run</code> rejects non-copyable fields at startup; keep mutable state behind a pointer or inside a module.
 </Callout>
 
-## How does a reusable module register its own commands?
+## How an extension registers its own commands
 
-`Setup` receives a `*core.App`, and the module can register commands there like on any app:
+Because `Setup` receives `*core.App`, an extension can register commands of its own (for example `queue:work` or admin routes):
 
-```go
+```go title="admin/extension.go"
+package admin
+
+import "github.com/go-origo/origo/core"
+
 type Admin[S any] struct {
 	core.Ext[S]
 }
 
 func (a *Admin[S]) Setup(app *core.App) error {
-	app.CLI("admin-ping").Command(ping)
-	app.HTTP("GET /admin/health").Command(health)
+	app.CLI("admin-ping").Command(Ping)
+	app.HTTP("GET /admin/health").Command(Health)
 	return nil
 }
 ```
 
-The other approaches do not work:
+Extension chain methods (such as `Public()` or `WithAuth()`) can only add steps to a chain via `a.Set(...)` or `a.Chain(...)`. The caller in `routes/routes.go` always closes the chain with `.Command(...)`, `.Branch()`, or `.Handler(...)`.
 
-- A generic helper `func Register[S any](c *core.Core[S])` cannot close a chain. `c.CLI("x")` returns `*S`, and Go does not know any methods on `*S` inside generic code, so `c.CLI("x").Command(ping)` does not compile (`*S is pointer to type parameter`).
-- An extension chain method that calls `Chain` cannot close the chain either. `Chain` adds several steps (middleware, metadata) at once, and the user closes the chain:
+## Resolving method name collisions
 
-  ```go
-  func (a *Admin[S]) Bad() *S {
-  	return a.Chain(func(c *core.App) { c.CLI("x").Command(ping) })
-  }
-  // Build(): Chain can't close the chain: the user does it, with Command or Branch
-  ```
+Extensions are embedded Go structs, so standard Go promotion rules apply. If two embedded extensions both define `Public()`, qualify the call through the field name in `routes/routes.go`:
 
-**A package that ships its own commands must be an extension and register them in `Setup`.** Chain methods on extensions (`Public()`, `WithAuth()`) only add steps, and the user always closes the chain with `Command`, `Branch` or `Handler`.
-
-## Method name collisions between extensions
-
-Extensions are embedded fields, so normal Go promotion rules apply. If two extensions at the same depth both define `Public()`, Go reports `ambiguous selector app.Public`, but only where you call it. Call the method through the field:
-
-```go
+```go title="app/app.go"
 type App struct {
 	core.Core[App]
-	Auth[App]
-	Billing[App] // also defines Public()
-}
-
-app.Auth.Public().HTTP("GET /health").Command(health)
-```
-
-The same applies to the core chain methods: an extension method named `HTTP`, `CLI`, `With`, ... makes `app.HTTP(...)` ambiguous too. Give extension methods names that the core does not use.
-
-## Full example
-
-```go
-type App struct {
-	core.Core[App]
-	auth.Auth[App]   // configured by AUTH_SECRET, adds Public() and a resolver
-	admin.Admin[App] // registers its own commands in Setup
-}
-
-func main() {
-	origo.Run(origo.Options[App]{
-		Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})},
-		Register: func(app *App) {
-			app.Public().HTTP("GET /health").Command(health)
-			app.HTTP("GET /me").CLI("whoami").Command(todos.WhoAmI)
-		},
-	})
+	authguard.Guard[App]
+	billing.Billing[App] // also defines Public()
 }
 ```
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Guard.Public().HTTP("GET /health").Command(health.Check)
+}
+```
+
+Do not name extension methods after `core.Core` chain methods (`HTTP`, `CLI`, `MCP`, `WS`, `CRON`, `With`, `Before`, `Branch`, `Command`, `Handler`, `Doc`, `Set`).
+
+Next: [Add a module to an app](/docs/how-to/add-a-module).

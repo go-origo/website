@@ -1,174 +1,163 @@
 ---
 title: Test your app & check wiring
-description: Test commands directly or across HTTP, CLI, MCP, and Call with github.com/go-origo/origo/testing, and catch registration bugs with origo check.
+description: Test commands directly or across HTTP, CLI, MCP, and Call with github.com/go-origo/origo/testing, freeze time, isolate modules, and catch wiring bugs with origo check.
 ---
+
+Because Origo commands are plain Go functions wired from one `bootstrap.Options()` function, you can test them at two levels: direct unit calls with no server, and full cross-channel tests through `github.com/go-origo/origo/testing` (`package origotest`).
 
 ## Start a generated app
 
-In a generated database app, import `tests` from your own module. For example, an app created with `origo new shop` uses `"shop/tests"`. The helper starts the app, creates its tables and returns an test client with a database for that test.
+In a database app created by `origo new shop`, import your app's generated `tests` package (`"shop/tests"`). `tests.New(t)` starts the app with an isolated database and runs migrations automatically:
 
 ```go title="accounts/accounts_test.go"
 func TestGuest(t *testing.T) {
-	app := tests.New(t)
-	app.HTTP("GET /api/me").Status(http.StatusUnauthorized)
+	c := tests.New(t)
+	c.HTTP("GET /api/me").Status(http.StatusUnauthorized)
 }
 ```
 
-With the default SQLite setup, leaving `DATABASE_URL` unset gives each test an in-memory database. To override settings or capture mail before startup, pass a function to `tests.New`:
+With the default SQLite setup, leaving `DATABASE_URL` unset gives each test a fresh in-memory database. Pass an option callback to `tests.New` to override environment variables or isolate modules such as mail:
 
-```go
+```go title="accounts/accounts_test.go"
 var outbox *mailtest.Fake
-app := tests.New(t, func(opts *tests.Options) {
+c := tests.New(t, func(opts *tests.Options) {
 	opts.Env = opts.Env.With(map[string]string{"APP_URL": "https://shop.example.com"})
 	*opts, outbox = mailtest.Isolate(*opts)
 })
-app.HTTP("GET /api/me").Status(http.StatusUnauthorized)
+c.HTTP("GET /api/me").Status(http.StatusUnauthorized)
 mailtest.AssertNothingSent(t, outbox)
 ```
 
-`tests.New` sets `QUEUE_DRIVER=sync`, so a [job](/docs/how-to/queue) runs as soon as it is dispatched. It ignores delays and does not retry: test those with [`queuetest.Isolate`](/docs/how-to/queue#test-a-dispatch), or set `QUEUE_DRIVER` to `database` in `opts.Env`. An app created with v0.5.0 or earlier keeps its `tests/tests.go`: add `"QUEUE_DRIVER": "sync"` to its `env` map for the same behavior.
+`tests.New` sets `QUEUE_DRIVER=sync` so [background jobs](/docs/how-to/queue) run immediately on dispatch (without delays or retries). Wrap options with [`queuetest.Isolate`](/docs/how-to/queue#test-a-dispatch) to record dispatches instead, or set `QUEUE_DRIVER=database` in `opts.Env`.
 
 ## Test a command directly
 
-A command is a plain Go function or method, so a unit test calls it like any other function. Pass resolved values such as the current user yourself:
+Call a command function directly like any Go function, setting `ext` fields on the input struct yourself:
 
-```go
-func TestCreateTodo(t *testing.T) {
-	store := &Store{}
-	out, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: User{Name: "ada"}})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+```go title="greet/greet_test.go"
+func TestGreetReservedName(t *testing.T) {
+	_, err := greet.Greet(t.Context(), greet.Input{
+		Name:   "root",
+		Caller: identity.User{Name: "Ada"},
+	})
+	if _, ok := errors.AsType[greet.NameReserved](err); !ok {
+		t.Fatalf("expected NameReserved, got %v", err)
 	}
-	if out.Title != "Buy milk" {
-		t.Fatalf("got %q, want %q", out.Title, "Buy milk")
-	}
-}
-```
-
-Typed failures are ordinary errors, so check them with `errors.Is` or `errors.AsType`:
-
-```go
-_, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: ada})
-if _, ok := errors.AsType[TitleTaken](err); !ok {
-	t.Fatalf("expected TitleTaken, got %v", err)
 }
 ```
 
 ## Cross-channel tests with `origo/testing`
 
-Use `origotest.New` to exercise the routes you registered in `bootstrap.Options()`. Set `opts.Env` to `origo.NewEnv(nil)` to ignore the host environment and `.env`, or pass a map to `origo.NewEnv` to test specific overrides.
+Pass `bootstrap.Options()` to `origotest.New` to test your real routes, validation, middleware, and resolvers across HTTP, CLI, and MCP without opening a port. Set `opts.Env = origo.NewEnv(nil)` so tests ignore your host environment and `.env` (or pass a map to `origo.NewEnv` for specific variables):
 
-```go
+```go title="notes/notes_test.go"
+package notes_test
+
 import (
 	"testing"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	origotest "github.com/go-origo/origo/testing"
-	"myapp/bootstrap"
+
+	"example.com/myapp/bootstrap"
 )
 
-func TestCreateTodoAcrossChannels(t *testing.T) {
+func TestCreateAcrossChannels(t *testing.T) {
 	opts := bootstrap.Options()
 	opts.Env = origo.NewEnv(nil)
 	c := origotest.New(t, opts)
 
-	c.HTTP("POST /v1/todos",
+	c.HTTP("POST /v1/notes",
 		origotest.JSON(map[string]any{"title": "Buy milk"}),
-		origotest.Header("Authorization", "ada"),
-	).OK().Status(201).Header("Location", "/v1/todos/1").JSON("title", "Buy milk")
+		origotest.Header("Authorization", "secret-ada"),
+	).OK().Status(201).Header("Location", "/v1/notes/1").JSON("title", "Buy milk")
 
-	c.CLI("todo", "create", "Buy bread", "--authorization", "ada").
+	c.CLI("note", "create", "Buy bread", "--authorization", "secret-ada").
 		OK().JSON("title", "Buy bread")
 
-	c.MCP("todo_create", map[string]any{"title": "Buy eggs"},
-		origotest.Header("Authorization", "ada"),
+	c.MCP("note_create", map[string]any{"title": "Buy eggs"},
+		origotest.Header("Authorization", "secret-ada"),
 	).OK().JSON("title", "Buy eggs")
 
-	c.HTTP("POST /v1/todos",
+	c.HTTP("POST /v1/notes",
 		origotest.JSON(map[string]any{}),
-		origotest.Header("Authorization", "ada"),
+		origotest.Header("Authorization", "secret-ada"),
 	).Category(core.CategoryInvalid).Field("title", "is required")
 }
 ```
 
-`origotest.New` clones `Config`, redirects `CLI.Out` and `CLI.Err` to in-memory buffers, mounts `web.Handler` and `mcp.Handler` without opening a port, and runs the MCP `initialize` plus `Mcp-Session-Id` handshake automatically. Pass `origotest.WithConfig`, `WithHTTP`, `WithCLI`, or `WithMCP` to adjust channel settings for a single test without mutating the shared config.
+`origotest.New` clones `Config`, captures `CLI.Out`/`CLI.Err` in memory, mounts `web.Handler` and `mcp.Handler` directly, completes the MCP `initialize` handshake automatically, and registers `app.Close` with `t.Cleanup`. Pass `origotest.WithConfig`, `WithHTTP`, `WithCLI`, or `WithMCP` to adjust channel settings for one test.
 
 ### Assertions on `*origotest.Result`
 
-Each call returns a `*origotest.Result` (`Channel`, `StatusCode`, `Headers`, `Body`, `Stderr`, `Err`) with chainable assertions that call `t.Helper()` and `t.Errorf`:
+Each call returns a `*origotest.Result` (`Channel`, `StatusCode`, `Headers`, `Body`, `Stderr`, `Err`) with chainable assertions:
 
 | Method | Checks |
 | --- | --- |
-| `OK()` | no error (2xx on HTTP, status 0 on CLI/MCP) |
+| `OK()` | No error (`2xx` on HTTP, status `0` on CLI/MCP) |
 | `Status(n)` | HTTP status code, CLI exit code, or MCP status (`0` / `1`) |
-| `JSON(path, want)` | value at a dotted path (`items.0.title`) equals `want` after JSON round-trip |
-| `JSONEq(want)` | entire JSON body, ignoring key order and whitespace |
-| `Category(c)` / `Code(s)` | error category or code |
-| `Field(name, msg)` | validation error contains `name` (and `msg` substring, if given) |
+| `JSON(path, want)` | Value at dotted path (`items.0.title`) matches `want` |
+| `JSONEq(want)` | Entire JSON body matches, ignoring key order and whitespace |
+| `Category(c)` / `Code(s)` | Error category or machine-readable code |
+| `Field(name, msg)` | Validation error contains `name` (and optional `msg` substring) |
 | `Header(k, v)` | HTTP response header value |
-| `Decode(&v)` | unmarshal `Body` with Origo's JSON codec (preserving `time.Duration`) |
+| `Decode(&v)` | Unmarshal `Body` with Origo's JSON codec (preserving `time.Duration`) |
 
-To assert a specific declared failure type and inspect its extra JSON fields, use `origotest.ErrorIs[T]`:
+To assert a declared failure type and inspect its extra JSON fields, use `origotest.ErrorIs[T]`:
 
-```go
-dup := c.HTTP("POST /v1/todos",
-	origotest.JSON(map[string]any{"title": "Buy milk"}),
-	origotest.Header("Authorization", "ada"),
+```go title="notes/notes_test.go"
+dup := c.HTTP("POST /v1/notes",
+	origotest.JSON(map[string]any{"title": "welcome"}),
+	origotest.Header("Authorization", "secret-ada"),
 ).Category(core.CategoryConflict).Code("title_taken")
 
-taken := origotest.ErrorIs[TitleTaken](t, dup)
-if taken.Name != "Buy milk" {
+taken := origotest.ErrorIs[notes.NameTaken](t, dup)
+if taken.Name != "welcome" {
 	t.Fatalf("got %q", taken.Name)
 }
 ```
 
 ### Cross-channel parity checks
 
-`origotest.Parity` takes a typed `*core.Command[I, O]` and input, runs it through `Call`, and encodes the same input for every enabled channel the command is bound to (HTTP path/query/body/headers/cookies, CLI flags, MCP arguments/headers). Pass middleware or resolver inputs with `origotest.With`:
+`origotest.Parity` runs a `*core.Command[I, O]` through `Call` and every enabled channel it is bound to (HTTP, CLI, MCP), failing if error category, code, validation fields, or JSON output differ across channels. Supply resolver or middleware inputs with `origotest.With`:
 
-```go
-origotest.Parity(t, c, createCmd, CreateTodo{Title: ""},
-	origotest.With(auth.TokenInput{Token: "ada"}),
+```go title="notes/notes_test.go"
+origotest.Parity(t, c, createCmd, notes.CreateInput{Title: ""},
+	origotest.With(identity.TokenInput{Token: "secret-ada"}),
 )
 ```
 
-This example checks validation with an empty title. `Parity` runs the command once per channel and compares the error category, code, validation fields and JSON output with `Call`. For a command that writes to a store, use a repeatable case like this one or reset the store between calls.
-
-For [partial updates](/docs/how-to/inputs-and-validation#update-only-the-fields-a-client-sends), test both `EditTodo{}` and `EditTodo{Done: core.Some(false)}`. `Parity` preserves the difference between an omitted field and an explicit zero value, even in nested inputs.
+For [partial updates](/docs/how-to/inputs-and-validation#update-only-the-fields-a-client-sends), test both `PatchInput{}` and `PatchInput{Done: core.Some(false)}`. `Parity` preserves omitted vs zero `core.Sometimes` fields across every channel.
 
 ### Freeze and move the clock
 
-A command that reads the time through `core.Now(ctx)` instead of `time.Now()` sees the app's clock. Without one, `core.Now` is `time.Now`. In a test, freeze it with `origotest.FreezeTime` and install it with `origotest.WithClock`:
+Commands reading `core.Now(ctx)` (instead of `time.Now()`) follow the app's clock. In tests, freeze it with `origotest.FreezeTime` and attach it with `origotest.WithClock`:
 
-```go
+```go title="tokens/expires.go"
 func Expires(ctx context.Context, in ExpiresInput) (ExpiresOutput, core.NoErrors) {
 	return ExpiresOutput{Expired: core.Now(ctx).After(in.At)}, nil
 }
 ```
 
-```go
+```go title="tokens/expires_test.go"
 clock := origotest.FreezeTime(time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC))
 c := origotest.New(t, bootstrap.Options(), origotest.WithClock(clock))
 
 at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-origotest.Parity(t, c, expiresCmd, ExpiresInput{At: at}) // not expired yet
+origotest.Parity(t, c, expiresCmd, tokens.ExpiresInput{At: at}) // not expired yet
 
 clock.Travel(2 * time.Minute) // or clock.Set(t)
 c.HTTP("GET /expires?at=2027-01-01T00:00:00Z").OK().JSON("expired", true)
 ```
 
-The clock is the app's, so every channel sees it, `Parity` included, and so do the database timestamps unless `db.Config.Now` is set. `Travel` and `Set` are safe while commands run. In an app, `origo.Config.Clock` sets the clock the same way.
-
-Only the time of the domain follows the clock: HTTP, WebSocket and gRPC timeouts keep the wall clock, so a frozen clock never stalls a request. Relative `before`/`after` validation rules, such as `after:+24h`, also read the wall clock for now.
-
-To test a [cron](/docs/how-to/cron#test-schedules-without-waiting) schedule without waiting, run the scheduler in a `testing/synctest` bubble.
+Every channel and database timestamp (unless `db.Config.Now` is set) reads the frozen clock. Server timeouts (HTTP, WebSocket, gRPC) and relative `before`/`after` validation tags still use the wall clock. To test [cron schedules](/docs/how-to/cron#test-schedules-without-waiting) without waiting, use `testing/synctest`.
 
 ## Replace a module with a fake
 
-Some modules ship a test package whose `Isolate` wraps your options before `origotest.New`, so a test sends no email and writes no file outside the process: [`drivetest.Isolate`](/docs/how-to/drive#test-with-drivetest) keeps files in memory, and [`mailtest.Isolate`](/docs/how-to/mail#test-with-mailtest) records emails. Each returns the fake to assert on:
+Modules with external side effects ship `Isolate` helpers that swap in an in-memory fake before `origotest.New`: [`drivetest.Isolate`](/docs/how-to/drive#test-with-drivetest), [`mailtest.Isolate`](/docs/how-to/mail#test-with-mailtest), [`queuetest.Isolate`](/docs/how-to/queue#test-a-dispatch), and others:
 
-```go
+```go title="reports/export_test.go"
 opts, files := drivetest.Isolate(bootstrap.Options())
 c := origotest.New(t, opts)
 
@@ -178,9 +167,9 @@ drivetest.AssertExists(t, files, "reports/2026.csv")
 
 ## Low-level channel testing with `origo.New`
 
-When you need direct access to `web.Handler`, `mcp.Handler`, `app.Exec`, or `cron.Trigger`, build the app directly with `origo.New`:
+When a test needs direct access to `web.Handler`, `mcp.Handler`, `app.Exec`, or `cron.Trigger`, build the app directly with `origo.New`:
 
-```go
+```go title="notes/purge_test.go"
 func TestPurgeJob(t *testing.T) {
 	opts := bootstrap.Options()
 	opts.Env = origo.NewEnv(nil)
@@ -188,6 +177,7 @@ func TestPurgeJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer app.Close(t.Context())
 
 	var purgeInfo *core.Info
 	for _, cmd := range app.Commands() {
@@ -205,21 +195,15 @@ func TestPurgeJob(t *testing.T) {
 
 ## Catch wiring mistakes with `origo check`
 
-Run [`origo check`](/docs/how-to/check-and-ci) in CI or locally to flag exported commands that were never registered, unclosed chains, and discarded `.Branch()` results. It also runs `go vet`:
+Run [`origo check`](/docs/how-to/check-and-ci) locally and in CI to find unregistered exported commands, unclosed chains, discarded `.Branch()` or query builder results, non-constant `db.Raw` SQL, invalid model columns/relations, `context.Background()` passed straight to a module function, and calls to `Build()`/`web.Spec` inside inline `OnBuild`/`OnOpenAPI` hooks (plus `go vet`):
 
 ```bash
 origo check
 ```
 
-For database code it also reports model columns and relationship paths that don't exist (with a suggestion), discarded `Where`/`OrderBy` results, and `db.Raw` calls whose SQL is not a constant (opt out with `//origo:ignore raw`).
+Silence an intentional exception with an `//origo:ignore <kind>` comment:
 
-It also flags `context.Background()` or `context.TODO()` passed straight to a function that reads a [module](/docs/how-to/modules) from `ctx`, such as `hash.Make`: outside a command that call always fails (opt out with `//origo:ignore ctx`).
-
-The checker also flags direct calls to `Build()`, `Commands()`, or `web.Spec` inside inline `OnBuild` and `OnOpenAPI` hooks. The app holds its build lock while these hooks run, so calling back into the same app can deadlock. Use the command info or OpenAPI document passed to the hook. The checker doesn't follow calls through named helpers.
-
-Opt out of an intentional case with a comment on the same line or the line above:
-
-```go
+```go title="routes/routes.go"
 //origo:ignore unregistered: registered dynamically by a plugin
 func Export(ctx context.Context, in Query) (Report, core.NoErrors) { ... }
 
@@ -227,4 +211,4 @@ func Export(ctx context.Context, in Query) (Report, core.NoErrors) { ... }
 app.HTTP("/v2").With(authMW)
 ```
 
-Each finding has a stable code and tags, so CI can filter them with `--code` and `--tag`. See [Diagnostic codes](/docs/reference/diagnostic-codes) for the list, and [Check an app](/docs/how-to/check-and-ci) for `--app`, `--deploy` and `origo diff`.
+See [Diagnostic codes](/docs/reference/diagnostic-codes) and [Check an app](/docs/how-to/check-and-ci) for `--app`, `--deploy`, and `origo diff`.

@@ -1,7 +1,58 @@
 ---
 title: Roll out a feature
-description: Give a group of users a new checkout, keep their selection and pause the rollout.
+description: Give a group of users a new checkout, keep their selection, and pause the rollout.
 ---
+
+`origo/feature` is a [module](/docs/how-to/modules) that resolves per-user feature flags and experiment variants, caches each answer for the duration of a command call, and supports pausing a rollout for everyone without a deploy.
+
+Define a flag as a package-level variable and check it inside a command with `ctx`:
+
+```go title="features/flags.go"
+package features
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/feature"
+	"example.com/shop/models"
+)
+
+var NewCheckout = feature.Define("new-checkout",
+	func(ctx context.Context, u *models.User) (bool, error) {
+		return u.Beta || u.ID%10 == 0, nil
+	})
+```
+
+```go title="orders/checkout.go"
+package orders
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	"example.com/shop/features"
+	"example.com/shop/models"
+)
+
+type CheckoutInput struct {
+	User *models.User `ext:"auth"`
+}
+
+type CheckoutOutput struct {
+	Flow string `json:"flow"`
+}
+
+func Checkout(ctx context.Context, in CheckoutInput) (CheckoutOutput, core.NoErrors) {
+	on, err := features.NewCheckout.For(in.User).Active(ctx)
+	if err != nil {
+		return CheckoutOutput{}, err
+	}
+	if on {
+		return CheckoutOutput{Flow: "v2"}, nil
+	}
+	return CheckoutOutput{Flow: "legacy"}, nil
+}
+```
 
 ## Install
 
@@ -9,56 +60,99 @@ description: Give a group of users a new checkout, keep their selection and paus
 go get github.com/go-origo/origo/feature
 ```
 
-## Choose the first users
+Importing `origo/feature` registers the module automatically. Without a database, each process keeps answers in memory and loses them on restart.
 
-A flag is a package-level variable: a name, and a function that decides the first answer. Importing the package is all the setup:
+To keep answers across restarts when using a database, add `feature.CreateTable` to `migrations/migrations.go`:
 
-```go
-var NewCheckout = feature.Define("new-checkout",
-	func(ctx context.Context, u *models.User) (bool, error) {
-		return u.Beta || u.ID%10 == 0, nil
-	})
+```go title="migrations/migrations.go"
+migrate.Migration{
+	Name: "2026_12_28_100000_create_features_table",
+	Run:  feature.CreateTable,
+}
 ```
 
-```go
-on, err := features.NewCheckout.For(user).Active(ctx)
+Set `FEATURE_STORE` in `.env` to `database`, `memory`, or a custom store name from `feature.Config.Stores`, and check the selected store with `origo about`:
+
+```dotenv title=".env"
+FEATURE_STORE=database
 ```
 
-The first question for a user runs the function and stores its answer. Later ones read it, so a user keeps the answer until Activate, Deactivate or Forget changes it:
+See [the configuration reference](/docs/reference/configuration#feature-featureconfig) for `feature.Config`.
 
-```go
-err = features.NewCheckout.For(user).Activate(ctx)
-err = features.NewCheckout.ForEveryone().Activate(ctx)
+## Keep and update user answers
+
+The first check for a user runs the resolver and stores its answer. Later checks read the stored value, so a user keeps that answer until `Activate`, `Deactivate`, or `Forget` changes it:
+
+```go title="admin/rollout.go"
+func enableForUser(ctx context.Context, user *models.User) error {
+	return features.NewCheckout.For(user).Activate(ctx)
+}
+
+func enableForStoredUsers(ctx context.Context) error {
+	return features.NewCheckout.ForEveryone().Activate(ctx)
+}
 ```
 
-`ForEveryone` changes the stored answers only. When a feature has a bug, Pause switches it off for everyone, also for those who have not asked yet, until Resume.
+`ForEveryone` changes stored answers only. When a feature has a bug, call `features.NewCheckout.Pause(ctx)` to switch it off for everyone (including users who have not checked it yet) until `features.NewCheckout.Resume(ctx)` restores the saved choices.
 
-Answers are read from the store once for each call of a command, which sees the same one until it ends. An answer may also be a value, such as the variant of an experiment: its zero value is inactive.
+Answers are read from the store once per command invocation, so the command sees a consistent value until it finishes. A flag's answer can also be a non-boolean value, such as an experiment variant: its zero value is treated as inactive.
 
 ## Protect a command
 
-Use the same flag in middleware and in the endpoint that tells the frontend which controls to show.
+Use `feature.Require` in `routes/routes.go` to gate a command, and `feature.All` in a command that tells the frontend which flags are active for the signed-in user:
 
-```go
-type caller struct {
+```go title="routes/routes.go"
+type flagCaller struct {
 	User *models.User `ext:"auth"`
 }
 
-func user(_ context.Context, in caller) (*models.User, error) { return in.User, nil }
+func resolveUser(_ context.Context, in flagCaller) (*models.User, error) {
+	return in.User, nil
+}
 
-// In routes:
-a.With(feature.Require(features.NewCheckout, user)).
-	HTTP("POST /checkout").Command(orders.Checkout)
+func Register(app *app.App) {
+	app.With(feature.Require(features.NewCheckout, resolveUser)).
+		HTTP("POST /checkout").Command(orders.Checkout)
+}
 ```
 
-```go
-flags, err := feature.All(ctx, currentUser, features.NewCheckout)
+```go title="features/list.go"
+type ListInput struct {
+	User *models.User `ext:"auth"`
+}
+
+func List(ctx context.Context, in ListInput) (map[string]any, core.NoErrors) {
+	return feature.All(ctx, in.User, features.NewCheckout)
+}
 ```
 
-List only the flags the frontend may see. Call `features.NewCheckout.Pause(ctx)` to turn the feature off for everyone and `Resume(ctx)` to restore the saved choices.
+Pass only the flags the frontend is allowed to see to `feature.All`.
 
-## Keep answers across restarts
+## Test feature flags with `featuretest`
 
-Add `feature.CreateTable` to the migrations when using the database. Without a database each process has its own in-memory answers and loses them on restart. Check the selected store with `origo about`. Set `FEATURE_STORE` to `database`, `memory` or a name from `Config.Stores`.
+`github.com/go-origo/origo/feature/featuretest` gives each test an empty in-memory store (needing no database table) and lets you force any flag answer with `featuretest.Set`:
 
-See [the configuration reference](/docs/reference/configuration#feature-featureconfig) for `feature.Config`.
+```go title="orders/checkout_test.go"
+package orders_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo/auth/authtest"
+	"github.com/go-origo/origo/feature/featuretest"
+	"github.com/go-origo/origo/origotest"
+	"example.com/shop/bootstrap"
+	"example.com/shop/features"
+	"example.com/shop/models"
+)
+
+func TestCheckoutFlag(t *testing.T) {
+	opts, flags := featuretest.Isolate(bootstrap.Options())
+	featuretest.Set(flags, features.NewCheckout, true)
+
+	c := origotest.New(t, opts)
+	user := models.User{ID: 1}
+	c.HTTP("POST /checkout", authtest.ActingAs(t.Context(), &user)).
+		OK().JSON("flow", "v2")
+}
+```

@@ -1,58 +1,106 @@
 ---
-title: Middleware, resolvers & extensions
-description: Group routes with branches, scope middleware per channel, inject dependencies, and build reusable extensions.
+title: Middleware, hooks & resolvers
+description: Compose branches, middleware, Before hooks, Decorate singletons, and per-call Resolvers inside routes/routes.go.
 ---
 
-## Group commands with branches
+Cross-cutting work such as logging, role checks, and caller lookup lives on the registration chain in `routes/routes.go` rather than inside command functions.
 
-Use `.Branch()` to share channel prefixes, middleware, and metadata across a group of commands.
+Origo provides five primitives for this:
 
-```go
-v1 := app.HTTP("/v1").CLI("todo").WS("todo").With(logCall).Branch()
-
-v1.HTTP("GET /todos").CLI("list").WS("list").Command(listTodos)
-v1.HTTP("POST /todos").CLI("create").WS("create").Command(createTodo)
-```
-
-Every registration chain must end with `.Command(fn)`, `.Branch()`, or `.Handler(h)`.
+| Primitive | Purpose | When it runs |
+| --- | --- | --- |
+| **`.Branch()`** | Share channel prefixes, middleware, and hooks across a group of commands | Registration time |
+| **`.Before(fn)`** | Run a check or enrich `ctx` before a command (for example a role check) | Before the command, on every channel and `Call` |
+| **`.With(fn)`** | Wrap downstream steps to time calls, clean up, inspect errors, or retry `next(ctx)` | Around the command (or one channel via `WithHTTP`, `WithCLI`, ...) |
+| **`app.Decorate`** | Provide a static app-wide value via `ext:"name"` | Registered once |
+| **`app.Resolver`** | Compute a per-call value (such as the current user) via `ext:"name"` | On demand, at most once per call |
 
 ## Write global or channel-specific middleware
 
-A middleware takes `(ctx, input, next)` and calls `next(ctx)`.
+A middleware function takes `(ctx, input, next)` and calls `next(ctx)` to continue the chain. Define the middleware first, then attach it inside `Register` in `routes/routes.go`:
 
-```go
+```go title="routes/middleware.go"
+package routes
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/go-origo/origo/core"
+)
+
 func logCall(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 	start := time.Now()
 	defer func() {
 		cur := core.Current(ctx)
-		slog.InfoContext(ctx, "done", "channel", cur.Channel, "elapsed", time.Since(start))
+		slog.InfoContext(ctx, "done", "channel", cur.Channel, "command", cur.Command, "elapsed", time.Since(start))
 	}()
 	return next(ctx)
 }
 ```
 
-Attach middleware to every channel or to a single one. Each call starts a chain: end it with a command, or with `.Branch()` to share it, as in `api := app.With(logCall).Branch()`:
+Use `.Branch()` to share channel prefixes and middleware across several commands in `routes/routes.go`:
 
-```go
-app.With(logCall)         // runs on all channels and Command.Call
-app.WithHTTP(corsCheck)   // HTTP only
-app.WithCLI(loadProfile)  // CLI only
-app.WithMCP(auditTool)    // MCP only
-app.WithWS(checkOrigin)   // WebSocket only
-app.WithGRPC(traceRPC)    // gRPC only, with grpc.Services[App] embedded
-app.WithCRON(logJob)      // Cron only
-app.WithQUEUE(logJob)     // queued jobs only, with queue.Queue[App] embedded
+```go title="routes/routes.go"
+package routes
+
+import (
+	"example.com/myapp/app"
+	"example.com/myapp/greet"
+)
+
+func Register(app *app.App) {
+	// v1 prepends /v1 on HTTP, "greet" on CLI, and wraps every command below with logCall.
+	v1 := app.HTTP("/v1").CLI("greet").With(logCall).Branch()
+
+	v1.HTTP("POST /hello").CLI("hello").Command(greet.Greet)
+	v1.HTTP("POST /farewell").CLI("farewell").Command(greet.Farewell)
+}
+```
+
+Every registration chain ends with `.Command(fn)`, `.Branch()`, or `.Handler(h)`.
+
+To limit a middleware to one channel, call the channel-specific method on `app` or a branch:
+
+```go title="routes/routes.go (channel-scoped middleware)"
+func Register(app *app.App) {
+	// Global: runs on every channel and in cmd.Call(ctx, in)
+	base := app.With(logCall).Branch()
+
+	// Channel-specific variants:
+	_ = base.WithHTTP(addVersion).Branch()  // HTTP only
+	_ = base.WithCLI(loadProfile).Branch()  // CLI only
+	_ = base.WithMCP(auditTool).Branch()    // MCP only
+	_ = base.WithWS(checkOrigin).Branch()   // WebSocket only
+	_ = base.WithCRON(logJob).Branch()      // Cron only
+	// WithGRPC(...) requires grpc.Services[App]; WithQUEUE(...) requires queue.Queue[App]
+}
 ```
 
 <Callout type="info">
-  Channel-scoped middleware must match at least one command exposed on that channel, or <code>Build()</code> reports an error.
+  Channel-scoped middleware must cover at least one command bound to that channel, or <code>Build()</code> fails so dead middleware is caught at startup.
 </Callout>
 
-## Run a check before a command
+## Run a check before a command with `.Before`
 
-Use `.Before(fn)` when the work finishes before the command starts. A hook takes `(ctx, input)` and returns a context and a typed result. Return `ctx` or a context derived from it to continue. Return a declared error to stop the rest of the chain.
+Use `.Before(fn)` when a step only runs before the command and does not need to wrap `next(ctx)`. A `Before` hook takes `(ctx, input)` and returns `(context.Context, core.Err[...])`. Returning a declared error stops the chain immediately.
 
-```go
+Define the error and hook first, then attach `.Before(requireAdmin)` in `routes/routes.go`:
+
+```go title="routes/admin.go"
+package routes
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type Forbidden struct {
+	core.Forbidden[Forbidden] `message:"admin role required"`
+}
+
 type RoleInput struct {
 	Role string `ext:"role"`
 }
@@ -63,20 +111,36 @@ func requireAdmin(ctx context.Context, in RoleInput) (context.Context, core.Err[
 	}
 	return ctx, nil
 }
-
-app.HTTP("DELETE /todos/{id}").With(logCall).Before(requireAdmin).Command(deleteTodo)
 ```
 
-With a registered `role` resolver and a declared `Forbidden` error, this chain starts logging, checks the role, and runs the command if the check passes. The logging middleware sees the result of the check through `next(ctx)`.
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	// Assumes a "role" resolver is registered with app.Resolver("role", ...).
+	admin := app.HTTP("/admin").With(logCall).Before(requireAdmin).Branch()
+	admin.HTTP("DELETE /cache").Command(cache.Clear)
+}
+```
 
-`With` and `Before` run in registration order, starting with the outermost branch. A `Before` hook runs on every channel and in `Command.Call`. If a `With` middleware retries `next(ctx)`, the hooks downstream of it run again. Use `With` when you need to observe the result, run cleanup, or control retries.
+`With` and `Before` run in registration order from the outermost branch inward. Here `logCall` starts first, `requireAdmin` runs next, and `cache.Clear` runs only if `requireAdmin` returns `nil`. Because `logCall` wraps `requireAdmin`, it still logs when `requireAdmin` returns `Forbidden`.
 
 ## Inject dependencies with `Decorate` and `Resolver`
 
-Use `app.Decorate` for static singletons, and `app.Resolver` for values computed per request. Request them in a command, middleware, or hook with `ext:"name"`.
+Both `Decorate` and `Resolver` supply values to commands, middleware, and hooks through `ext:"name"` struct tags. Clients cannot supply or overwrite an `ext` field from JSON, query strings, or CLI flags.
 
-```go
-type Plans map[string]int // monthly price in cents, by plan
+### Static values with `app.Decorate`
+
+Use `app.Decorate` for read-only values known at startup:
+
+```go title="pricing/price.go"
+package pricing
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type Plans map[string]int // monthly price in cents
 
 type PriceInput struct {
 	Plan  string `json:"plan" validate:"required"`
@@ -86,52 +150,61 @@ type PriceInput struct {
 func Price(_ context.Context, in PriceInput) (int, core.NoErrors) {
 	return in.Plans[in.Plan], nil
 }
-
-// Registration:
-app.Decorate("plans", Plans{"free": 0, "pro": 1200})
-app.CLI("price").Command(Price)
 ```
 
-For settings, use the bootstrap rather than `Decorate`: commands read the app's name and version with [`origo.AppOf(ctx)`](/docs/reference/configuration#shared-settings-origoappconfig), and a configured service through its [module](/docs/how-to/modules).
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Decorate("plans", pricing.Plans{"free": 0, "pro": 1200})
+	app.CLI("price").Command(pricing.Price)
+}
+```
 
-For per-call values (like the authenticated user), register a resolver function. Each resolver runs at most once per call and can declare its own input tags and errors:
+For app metadata (`Name`, `Version`, `URL`), read [`origo.AppOf(ctx)`](/docs/reference/configuration#shared-settings-origoappconfig) instead of `Decorate`. For stateful services such as a database or mail client, use a [module](/docs/how-to/modules).
 
-```go
-type User struct{ ID, Name string }
+### Per-call values with `app.Resolver`
+
+Use `app.Resolver` when a value depends on the incoming call, such as the authenticated user. A resolver can declare its own input tags and typed errors, and runs at most once per call even when both middleware and the command request the same `ext` field:
+
+```mermaid
+flowchart LR
+    Req["GET /me<br/>Authorization: secret-ada"] --> Res["Resolver('auth')<br/>runs ONCE per call"]
+    Res -->|"Unauthorized"| Err["401 response<br/>(middleware & command skipped)"]
+    Res -->|"User (memoized)"| Mid["With(audit)<br/>reads ext:'auth'"]
+    Mid --> Cmd["WhoAmI<br/>reuses same ext:'auth'"]
+    Cmd --> OK["200 'hello Ada'"]
+```
+
+Define the resolver and the steps that consume `ext:"auth"`:
+
+```go title="identity/auth.go"
+package identity
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type User struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
 
 type Unauthorized struct {
-	core.Unauthenticated[Unauthorized]
+	core.Unauthenticated[Unauthorized] `message:"invalid token"`
 }
 
 type TokenInput struct {
 	Token string `http:"header=Authorization" cli:"flag=token"`
 }
 
-func resolveUser(ctx context.Context, in TokenInput) (User, core.Err[Unauthorized]) {
-	u, ok := lookupToken(ctx, in.Token)
-	if !ok {
+func ResolveUser(_ context.Context, in TokenInput) (User, core.Err[Unauthorized]) {
+	if in.Token != "secret-ada" {
 		return User{}, Unauthorized{}
 	}
-	return u, nil
+	return User{ID: "u1", Name: "Ada"}, nil
 }
 
-app.Resolver("auth", resolveUser)
-```
-
-### Consume the resolved value
-
-A command asks for the value with a field tagged `ext:"auth"` of the resolver's output type. A middleware or `Before` hook asks for it the same way. The resolver runs **at most once per call**, even when several steps read the value:
-
-```mermaid
-flowchart LR
-    Req["GET /me<br/>Authorization: Bearer ..."] --> Res["Resolver('auth')<br/>runs ONCE per call"]
-    Res -->|"Unauthorized"| Err["401 response<br/>(middleware & command skipped)"]
-    Res -->|"User (memoized)"| Mid["With(audit)<br/>reads ext:'auth'"]
-    Mid --> Cmd["WhoAmI<br/>reuses same ext:'auth'"]
-    Cmd --> OK["200 'hello Ana'"]
-```
-
-```go
 type WhoAmIInput struct {
 	User User `ext:"auth"`
 }
@@ -139,43 +212,71 @@ type WhoAmIInput struct {
 func WhoAmI(_ context.Context, in WhoAmIInput) (string, core.NoErrors) {
 	return "hello " + in.User.Name, nil
 }
+```
+
+```go title="routes/audit.go"
+package routes
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/identity"
+)
 
 type AuditInput struct {
-	User User `ext:"auth"`
+	User identity.User `ext:"auth"`
 }
 
 func audit(ctx context.Context, in AuditInput, next core.Next) core.NoErrors {
 	slog.InfoContext(ctx, "call", "user", in.User.ID)
 	return next(ctx)
 }
-
-app.Resolver("auth", resolveUser)
-app.HTTP("GET /me").CLI("whoami").With(audit).Command(WhoAmI)
 ```
 
-`GET /me` with a valid `Authorization` header greets the user returned by `lookupToken`. Without one, `resolveUser` returns `Unauthorized`, so neither `audit` nor `WhoAmI` runs and the client gets a `401`. The resolver's declared errors become part of every command that uses it, so `WhoAmI` can keep `core.NoErrors`.
+Register the resolver and command in `routes/routes.go`:
 
-The client cannot set the `User` field: values provided by a resolver may not appear as client fields anywhere in an input tree (see [Execution pipeline](/docs/explanation/execution-pipeline)).
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Resolver("auth", identity.ResolveUser)
+	app.HTTP("GET /me").CLI("whoami").With(audit).Command(identity.WhoAmI)
+}
+```
+
+With `Authorization: secret-ada`, `ResolveUser` runs once, `audit` logs `u1`, and `WhoAmI` returns `"hello Ada"`. Without a valid header, `ResolveUser` returns `Unauthorized` (`401` on HTTP, exit code `3` on CLI) and neither `audit` nor `WhoAmI` runs. `WhoAmI` keeps `core.NoErrors` because Origo merges the resolver's declared errors into every command that depends on it.
 
 ### Naming & collisions
 
-A value is identified by its **name and Go type** together, not by the name alone.
+A dependency is keyed by its **name and Go type** together:
 
-- **Same name and type registered twice** (with `Resolver` or `Decorate`, for example by two libraries): `Build()` fails with `only one can give ext:"auth" of type User: already registered at file:line`.
-- **Same name, different type** is allowed: `ext:"db"` can be a `*sql.DB` in one command and a `*pgxpool.Pool` in another.
-- **No provider**: a field whose name and type match no resolver or decorator fails at `Build()` with `no resolver gives ext:"auth" of type User`.
-- **Resolvers and decorators are app-wide.** Calling `Resolver` or `Decorate` on a branch does not limit them to that branch: every command in the app can use them.
+- Same name and same type registered twice: `Build()` fails and reports both registration sites.
+- Same name with different types: allowed (for example `ext:"db"` can provide two distinct Go types).
+- Missing provider: an `ext:"auth"` field with no matching resolver or decorator fails at `Build()`.
+- App-wide scope: `Resolver` and `Decorate` register for the entire app, not just one branch.
 
 <Callout type="info">
-  If you write a library that registers resolvers, prefix the names with the package name (<code>"mylib.db"</code>) and export them as constants (<code>const DBExt = "mylib.db"</code>). This avoids collisions with other libraries and lets users write <code>ext:"mylib.db"</code> without guessing.
+  In reusable packages, prefix resolver names with the package name (<code>"mylib.auth"</code>) and export the name as a constant so apps do not collide.
 </Callout>
+
+## Set response headers from middleware or commands
+
+`core.SetResponseHeader` and `core.AddResponseHeader` attach headers on HTTP responses and outgoing gRPC metadata (they are no-ops on other channels):
+
+```go title="routes/middleware.go"
+func addVersion(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	core.SetResponseHeader(ctx, "X-API-Version", "1")
+	return next(ctx)
+}
+```
 
 ## Lazy-initialize expensive resources
 
-Wrap database pools or external clients in `core.NewLazy` so commands like `--help` or OpenAPI export never open connections until a command actually calls `Get(ctx)`.
+Wrap database pools or external clients in `core.NewLazy` so inspection commands (`--help`, `route:list`, `openapi:dump`) do not open network connections until a command calls `Get(ctx)`:
 
-```go
-db := core.NewLazy(
+```go title="bootstrap/lazy.go"
+pool := core.NewLazy(
 	func(ctx context.Context) (*sql.DB, error) {
 		return sql.Open("postgres", os.Getenv("DATABASE_URL"))
 	},
@@ -183,74 +284,79 @@ db := core.NewLazy(
 		return conn.Close()
 	},
 )
-defer db.Close() // safe no-op if Get was never called
+defer pool.Close() // safe no-op if Get was never called
 ```
 
-## Set response headers from middleware or commands
+## Supply resolver inputs in direct Go `Call`
 
-`core.SetResponseHeader` and `core.AddResponseHeader` attach headers to HTTP responses and outgoing gRPC metadata, and are no-ops on other channels.
+When calling a command handle in Go with `.Call(ctx, in)`, supply any resolver, hook, or middleware input with `core.WithInput`:
 
-```go
-func addVersion(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
-	core.SetResponseHeader(ctx, "X-API-Version", "1")
-	return next(ctx)
-}
-```
-
-## Call commands programmatically
-
-`.Command(fn)` returns a typed `*core.Command[I, O]`. Calling `.Call(ctx, in)` runs global middleware, `Before` hooks, resolvers, transforms, and validation.
-
-```go
-create := v1.HTTP("POST /todos").Command(store.Create)
-
-// Supply middleware, hook, or resolver inputs with core.WithInput:
-ctx := core.WithInput(ctx, TokenInput{Token: "secret"})
-todo, err := create.Call(ctx, CreateTodo{Title: "Write docs"})
+```go title="identity/auth_test.go"
+ctx := core.WithInput(t.Context(), identity.TokenInput{Token: "secret-ada"})
+out, err := whoAmICmd.Call(ctx, identity.WhoAmIInput{})
 ```
 
 ## Build a reusable extension (`Ext[S]`)
 
-Embed `core.Ext[S]` to add custom chain methods to your `App`, enforce startup rules with `OnBuild`, and enrich OpenAPI with `OnOpenAPI`.
+To add custom chain methods (like `app.Public()`) or enforce startup checks across all commands (`app.OnBuild`), embed `core.Ext[S]` in a generic struct:
 
-For the model behind it (what type `app` has, how an extension gets configuration, how it registers its own commands, and method collisions), see [How extensions work](/docs/explanation/extensions).
+```go title="authguard/guard.go"
+package authguard
 
-```go
+import (
+	"errors"
+	"reflect"
+
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/identity"
+)
+
 type publicKey struct{}
 
-type Auth[S any] struct {
+type Guard[S any] struct {
 	core.Ext[S]
 }
 
-func (a *Auth[S]) Setup(app *core.App) error {
-	app.Resolver("auth", resolveUser)
+func (g *Guard[S]) Setup(app *core.App) error {
+	app.Resolver("auth", identity.ResolveUser)
 	app.OnBuild(func(cmd *core.Info) error {
 		_, isPublic := cmd.Value(publicKey{})
-		if !isPublic && !cmd.UsesExt("auth", reflect.TypeFor[User]()) {
-			return errors.New("command must use auth.User or call .Public()")
+		if !isPublic && !cmd.UsesExt("auth", reflect.TypeFor[identity.User]()) {
+			return errors.New("command must request identity.User or call .Public()")
 		}
 		return nil
 	})
 	return nil
 }
 
-func (a *Auth[S]) Public() *S {
-	return a.Set(publicKey{}, true)
+func (g *Guard[S]) Public() *S {
+	return g.Set(publicKey{}, true)
 }
 ```
 
-Compose extensions by embedding them into your `App` struct:
+Embed `Guard[App]` in `app/app.go`, then call `.Public()` in `routes/routes.go`:
 
-```go
+```go title="app/app.go"
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/authguard"
+)
+
 type App struct {
 	core.Core[App]
-	Auth[App]
+	authguard.Guard[App]
 }
-
-origo.Run(origo.Options[App]{
-	Channels: []core.Channel{web.New(web.Config{})},
-	Register: func(app *App) {
-		app.Public().HTTP("GET /health").Command(health)
-	},
-})
 ```
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Public().HTTP("GET /health").Command(health.Check)
+	app.HTTP("GET /me").CLI("whoami").Command(identity.WhoAmI)
+}
+```
+
+Next: [How extensions work](/docs/explanation/extensions).

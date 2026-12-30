@@ -1,96 +1,120 @@
 ---
 title: Organize an app
-description: Start the app with origo.Run, list its channels in one place, and split a larger app into bootstrap, app and routes packages, Laravel style.
+description: Split an Origo app into main, app, bootstrap, routes, and domain packages.
 ---
 
-## Configure channels in one place
+One `main.go` is enough for small tools. Once an app has more commands, or adds modules like a database, auth, or a queue, split it into five parts. This is the layout `origo new` generates and the layout every package guide assumes.
 
-`origo.Run` is the one-liner to create and start an app. It takes `origo.Options`: your app value, its settings, and the `Register` function that binds each command to what starts it: HTTP routes, console commands, events, queued and scheduled jobs. `Channels` lists everything that can call the app. A channel that is not listed is not there. `web.New(web.Config{})` adds one with its defaults. Use `origo.New` with the same `Options` when you want the built `*S` back without running it (for tests, `defer` cleanup in `main`, or mounting `web.Handler`).
+## How the packages connect
 
-```go
-origo.Run(origo.Options[core.App]{
-	Name:    "Todos",
-	Version: "1.0.0",
-	Channels: []core.Channel{
-		web.New(web.Config{Addr: ":8080"}),
-		cli.New(cli.Config{}),
-		mcp.New(mcp.Config{Path: "/mcp"}),
-	},
-	Register: func(app *core.App) {
-		app.HTTP("GET /todos").CLI("todo list").MCP("todo_list").Command(listTodos)
-	},
-})
+Dependencies point one way. Domain packages never import `app`, `bootstrap`, `routes`, or any channel:
+
+```mermaid
+flowchart TD
+    Main["main.go<br/>calls origo.Run(bootstrap.Options())"] --> Boot["bootstrap/bootstrap.go<br/>channels, modules, Configure, Register"]
+    Boot --> App["app/app.go<br/>type App struct { Core[App] + extensions }"]
+    Boot --> Routes["routes/routes.go<br/>binds commands to channels & middleware"]
+    Routes --> App
+    Routes --> Domain["Domain packages (hello/, orders/, ...)<br/>plain Go functions: core + modules via ctx"]
 ```
-
-`Name`, `Version` and `Description` are set once. They fill the OpenAPI `info` block, the MCP `serverInfo` and the CLI help title, unless a channel sets its own value. See the [configuration reference](/docs/reference/configuration#app-origoconfig) for every field.
-
-<Callout type="info">
-  Turning a channel off is a one-line change. If a command is still bound to it, for example <code>.CLI("todo list")</code> without <code>cli.New</code> in <code>Channels</code>, <code>Build()</code> fails and names the missing channel, so nothing is silently left unreachable.
-</Callout>
-
-## Add gRPC and other channels
-
-Channels from other modules go in the same list. gRPC and queued jobs also need an extension in the app type, [`grpc.Services[App]`](/docs/how-to/grpc) or [`queue.Queue[App]`](/docs/how-to/queue), which adds their methods. Listing the same channel twice fails at `Build()`.
-
-```go
-Channels: []core.Channel{
-	web.New(web.Config{}),
-	grpc.New(grpc.Config{Reflection: true}),
-},
-```
-
-## Split a larger app
-
-For more than a handful of commands, keep `main.go` to one line and give each concern its own package. `origo new myapp` writes this layout with an example command and its test (see [Use the origo command](/docs/how-to/origo-command#create-an-app)):
 
 ```text
 myapp/
-├── main.go                  origo.Run(bootstrap.Options())
-├── bootstrap/bootstrap.go   builds origo.Options: channels, settings, commands
-├── routes/routes.go         registers commands on the app
-├── app/app.go               the App type and its extensions
-└── todos/                   domain commands, no transport imports
+├── main.go                  entry point
+├── app/app.go               App struct (core.Core[App] + embedded extensions)
+├── bootstrap/bootstrap.go   origo.Options: name, channels, module imports, Configure
+├── routes/routes.go         Register(app *app.App): commands, branches, middleware
+└── greet/greet.go           domain commands (no HTTP/CLI/MCP imports)
 ```
+
+| File | Owns | Keeps out |
+| --- | --- | --- |
+| `main.go` | Calling `origo.Run(bootstrap.Options())` | Routes, config logic |
+| `app/app.go` | The `App` struct and embedded [extensions](/docs/explanation/extensions) (`auth.Auth`, `queue.Queue`, `grpc.Services`, custom extensions) | Settings or runtime state |
+| `bootstrap/bootstrap.go` | `origo.Options`: `Name`, `Version`, `Channels`, blank imports for [modules](/docs/how-to/add-a-module), `Configure`, `Register: routes.Register` | Domain logic |
+| `routes/routes.go` | Branches, middleware, hooks, resolvers, and `.HTTP`/`.CLI`/`.MCP` bindings | Business logic |
+| `<domain>/*.go` | Commands, input/output structs, validation, typed domain errors | Channel imports (`web`, `cli`, `mcp`, ...) |
+
+## Walk through each file
 
 <Steps>
 <Step>
-### `main.go`
+### `app/app.go`: declare the app type
 
-```go title="main.go"
-package main
+Embed `core.Core[App]`. When you adopt an extension later (such as `auth.Auth`, `queue.Queue`, `grpc.Services`, or your own `core.Ext[S]`), embed it here and its chain methods appear on `*app.App`:
 
-import (
-	"github.com/go-origo/origo"
-	"example.com/myapp/bootstrap"
-)
+```go title="app/app.go"
+package app
 
-func main() { origo.Run(bootstrap.Options()) }
+import "github.com/go-origo/origo/core"
+
+// App is the type passed to routes.Register.
+type App struct {
+	core.Core[App]
+}
 ```
 
-`origo.Run` builds the app, registers the commands and runs it with the program arguments: one command when there are arguments, otherwise every server until `SIGINT` or `SIGTERM`. On error it prints the error and exits with `core.ExitCode(err)`. `origo.Run` also stops modules such as the database pool on exit. If `main` needs its own deferred cleanup, call `origo.New(bootstrap.Options())`, `defer app.Close(ctx)` and run `app.Run()` yourself.
+Apps with no extensions can use `core.App` directly, though keeping `app/app.go` from the start avoids changing `routes.Register` when you add your first extension.
 </Step>
 
 <Step>
-### `routes/routes.go`
+### `greet/greet.go`: write transport-free commands
 
-```go title="routes/routes.go"
-package routes
+Domain packages import only `core` (and any modules they call through `ctx`, like `database` or `mail`):
+
+```go title="greet/greet.go"
+package greet
 
 import (
-	"example.com/myapp/app"
-	"example.com/myapp/todos"
+	"context"
+
+	"github.com/go-origo/origo/core"
 )
 
-func Register(a *app.App) {
-	v1 := a.HTTP("/v1").CLI("todo").Branch()
-	v1.HTTP("POST /todos").CLI("create").MCP("todo_create").Command(todos.Create)
-	v1.HTTP("GET /todos").CLI("list").MCP("todo_list").Command(todos.List)
+type Input struct {
+	Name string `json:"name" validate:"required,max=80"`
+}
+
+type Output struct {
+	Message string `json:"message"`
+}
+
+func Greet(_ context.Context, in Input) (Output, core.NoErrors) {
+	return Output{Message: "Hello, " + in.Name + "!"}, nil
 }
 ```
 </Step>
 
 <Step>
-### `bootstrap/bootstrap.go`
+### `routes/routes.go`: bind commands to channels
+
+`routes.Register` maps every command to its external entry points:
+
+```go title="routes/routes.go"
+package routes
+
+import (
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/app"
+	"example.com/myapp/greet"
+)
+
+func Register(app *app.App) {
+	api := app.HTTP("/api").Branch()
+	api.HTTP("POST /hello").CLI("hello").MCP("hello").
+		Doc(core.Doc{Summary: "Greet someone by name"}).
+		Command(greet.Greet)
+}
+```
+
+As the app grows, `Register` can call per-feature helpers such as `registerOrders(api)`.
+</Step>
+
+<Step>
+### `bootstrap/bootstrap.go`: enable channels and configure modules
+
+`bootstrap.Options()` is where channels are enabled, optional modules and drivers are imported, and settings are configured:
 
 ```go title="bootstrap/bootstrap.go"
 package bootstrap
@@ -101,47 +125,77 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
+
 	"example.com/myapp/app"
-	"example.com/myapp/auth"
 	"example.com/myapp/routes"
 )
 
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		Name:    "Todos",
+		Name:    "myapp",
 		Version: "1.0.0",
 		Channels: []core.Channel{
-			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
 			cli.New(cli.Config{}),
 			mcp.New(mcp.Config{Path: "/mcp"}),
-		},
-		// Modules take their settings from .env (HASH_*, DATABASE_*…) or here.
-		Configure: func(cfg *origo.Config, env *origo.Env) {
-			origo.Section[auth.Config](cfg).Secret = env.Require("SECRET")
 		},
 		Register: routes.Register,
 	}
 }
 ```
 
-Keep local defaults in Go. At deploy time, environment variables or a `.env` file override the supported settings on the listed channels (`HTTP_ADDR=0.0.0.0:8080 HTTP_SHUTDOWN_TIMEOUT=30s ./myapp`), with process variables winning over `.env`. Set `Options.EnvPrefix` to namespace built-in names or use `Options.Configure(cfg, env)` for custom variables. See [Environment variables & `.env`](/docs/reference/configuration#environment-variables--env).
+- Only channels listed in `Channels` exist. Binding `.CLI("hello")` without `cli.New` in `Channels` fails `Build()` and names the missing channel.
+- `Name`, `Version`, and `Description` fill OpenAPI `info`, MCP `serverInfo`, and CLI help titles unless a channel overrides them.
+- Environment variables and `.env` override channel and module settings (`HTTP_ADDR=0.0.0.0:8080`, `DATABASE_URL=...`), with process variables winning over `.env`.
+- Use `Configure: func(cfg *origo.Config, env *origo.Env)` with `origo.Section[...](cfg)` to adjust channel or module settings in Go, or `env.Require("MY_KEY")` for custom variables. Always list channels in `Channels`, not inside `Configure`, so they receive environment overrides.
+</Step>
 
-To change a channel's settings in `Configure`, use its section, such as `origo.Section[web.Config](cfg).Middleware`. Don't add or replace a channel there: it would not get the environment variables.
+<Step>
+### `main.go`: run the app
 
-`App` stays the zero value: [extensions](/docs/explanation/extensions) read their settings from a module, set in `Configure` or `.env`, so the bootstrap is the only place that configures anything.
+```go title="main.go"
+package main
+
+import (
+	"github.com/go-origo/origo"
+
+	"example.com/myapp/bootstrap"
+)
+
+func main() { origo.Run(bootstrap.Options()) }
+```
+
+`origo.Run` builds the app, starts modules, runs either one CLI command (when arguments are given) or every server until `SIGINT`/`SIGTERM`, stops modules in reverse start order, and exits with `core.ExitCode(err)` on failure.
+
+If `main` needs its own deferred cleanup or mounts `web.Handler(app)` into an existing `http.Server`, call `origo.New(bootstrap.Options())`, `defer app.Close(ctx)`, and run `app.Run()` yourself.
 </Step>
 </Steps>
 
-## Test with the same config
+## Reuse `bootstrap.Options()` in tests
 
-Call a command directly for a unit test. To go through HTTP, CLI, or MCP, pass the same options you use in `main` to `origotest.New` from `github.com/go-origo/origo/testing`.
+Pass `bootstrap.Options()` to `origotest.New` to test your real channels, middleware, and routes. Set `opts.Env = origo.NewEnv(nil)` so tests ignore your local `.env` and shell environment:
 
-```go
-opts := bootstrap.Options()
-opts.Env = origo.NewEnv(nil)
-c := origotest.New(t, opts)
+```go title="greet/greet_test.go"
+package greet_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo"
+	origotest "github.com/go-origo/origo/testing"
+
+	"example.com/myapp/bootstrap"
+)
+
+func TestGreetRoute(t *testing.T) {
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(nil)
+
+	client := origotest.New(t, opts)
+	client.HTTP("POST /api/hello",
+		origotest.JSON(map[string]any{"name": "Ada"}),
+	).Status(200)
+}
 ```
 
-Setting `Env` keeps the test independent of the host environment and the local `.env` file. See [Test your app](/docs/how-to/testing) for requests and assertions.
-
-The [todoapp example](https://github.com/go-origo/origo/tree/main/examples/todoapp) uses this layout.
+Next: [How Origo works](/docs/explanation/architecture) covers startup compilation and the process lifecycle.

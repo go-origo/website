@@ -1,7 +1,28 @@
 ---
 title: Send emails
-description: Send plain, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, log, or failover mailers with attachments, named mailers, staging rerouting, and mailtest fakes.
+description: Send plain, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, Postmark, log, or failover mailers with attachments, named mailers, staging rerouting, and mailtest fakes.
 ---
+
+`origo/mail` sends plain-text, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, Postmark, log, or failover mailers.
+
+```go title="users/welcome.go"
+package users
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/mail"
+)
+
+func sendWelcome(ctx context.Context) error {
+	return mail.Send(ctx, mail.Message{
+		To:      []mail.Address{mail.NamedAddr("Ada", "ada@example.com")},
+		Subject: "Welcome",
+		Text:    "Hello Ada!",
+		HTML:    "<p>Hello Ada!</p>",
+	})
+}
+```
 
 ## Install
 
@@ -9,30 +30,23 @@ description: Send plain, HTML, and template-rendered emails over SMTP, Resend, A
 go get github.com/go-origo/origo/mail
 ```
 
-A separate module with zero external dependencies (stdlib + `origo`). Importing the package registers the `"mail"` [module](/docs/how-to/modules) in every app.
+Import the package in `bootstrap/bootstrap.go` (or any command package) to register `"mail"` as an Origo [module](/docs/how-to/modules) in every app, then configure `MAIL_*` variables in `.env` (or `origo.Section[mail.Config](cfg)` in `Configure`):
+
+```go title="bootstrap/bootstrap.go"
+package bootstrap
+
+import _ "github.com/go-origo/origo/mail"
+```
 
 <Callout type="info" title="Log driver by default">
   Without a driver or URL, mail goes to the log. **Setting `MAIL_URL` alone selects its scheme and can send real mail.** Set `MAIL_DRIVER=log` explicitly to keep delivery local even when a URL is present. In log mode, deliveries are written to `slog` with `bcc_count` and never log raw bodies or Bcc addresses. `deploy:check` warns when `log` is active in production.
 </Callout>
 
-## Send a message
+## Address recipients
 
-Send a `mail.Message` directly from any command using its invocation `ctx`:
+To separate recipients from the message body, use the immutable `Pending` builder (`mail.To`, `Cc`, `Bcc`, `Use`). Any type implementing `mail.Addresser` (`MailAddress() mail.Address`) can be passed directly:
 
-```go
-import "github.com/go-origo/origo/mail"
-
-err := mail.Send(ctx, mail.Message{
-	To:      []mail.Address{mail.NamedAddr("Ada", "ada@example.com")},
-	Subject: "Welcome",
-	Text:    "Hello Ada!",
-	HTML:    "<p>Hello Ada!</p>",
-})
-```
-
-To decouple recipients from the email body, use the immutable `Pending` builder (`mail.To`, `Cc`, `Bcc`, `Use`). Any type implementing `mail.Addresser` (`MailAddress() mail.Address`) can be passed directly:
-
-```go
+```go title="users/welcome.go"
 type User struct {
 	Name  string
 	Email string
@@ -42,30 +56,51 @@ func (u User) MailAddress() mail.Address {
 	return mail.NamedAddr(u.Name, u.Email)
 }
 
-err := mail.To(user).
-	Cc(mail.Addr("onboarding@example.com")).
-	Bcc(mail.Addr("audit@example.com")).
-	Send(ctx, WelcomeMail{Name: user.Name})
+func notifyUser(ctx context.Context, user User) error {
+	return mail.To(user).
+		Cc(mail.Addr("onboarding@example.com")).
+		Bcc(mail.Addr("audit@example.com")).
+		Send(ctx, mail.Message{
+			Subject: "Welcome",
+			Text:    "Hello " + user.Name,
+		})
+}
 ```
 
 - `From` falls back to `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` (`Config.From`) when omitted on the message.
-- `Bcc` addresses are sent to SMTP `RCPT TO` envelopes and never written into RFC 5322 headers.
-- Addresses, subjects, custom headers and attachment filenames are validated before encoding: control characters (`\r`, `\n`, `\x00`), reserved header overrides (`From`, `Bcc`, `Content-Type`, …) and path-traversal filenames fail closed with `mail.ErrInvalidMessage`.
+- `Bcc` addresses are sent in SMTP `RCPT TO` envelopes and never written into RFC 5322 headers.
+- Addresses, subjects, custom headers, and attachment filenames are validated before encoding: control characters (`\r`, `\n`, `\x00`), reserved header overrides (`From`, `Bcc`, `Content-Type`, and similar), and path-traversal filenames fail closed with `mail.ErrInvalidMessage`.
 
-## Write a `Mailable` with templates & attachments
+## Write a Mailable with templates & attachments
 
-Implement `mail.Mailable` (`Build(ctx context.Context) (mail.Message, error)`) for reusable, testable emails. Precompile `.html`/`.gohtml` (`html/template`, auto-escaped) and `.txt`/`.gotxt` (`text/template`) files once at startup via `Config.Templates`:
+Implement `mail.Mailable` (`Build(ctx context.Context) (mail.Message, error)`) for reusable, testable emails. Precompile `.html`/`.gohtml` (`html/template`, auto-escaped) and `.txt`/`.gotxt` (`text/template`) templates once at startup via `Config.Templates`:
 
-```go title="bootstrap/options.go"
+```go title="bootstrap/bootstrap.go"
 //go:embed templates/*
 var mailTemplates embed.FS
 
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[mail.Config](cfg).Templates = mailTemplates
-},
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Channels: []core.Channel{web.New(web.Config{})},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[mail.Config](cfg).Templates = mailTemplates
+		},
+		Register: routes.Register,
+	}
+}
 ```
 
-```go
+Define the mailable and send it from a command:
+
+```go title="users/welcome_mail.go"
+package users
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/mail"
+)
+
 type WelcomeMail struct {
 	Name      string
 	VerifyURL string
@@ -88,14 +123,46 @@ func (w WelcomeMail) Build(ctx context.Context) (mail.Message, error) {
 }
 ```
 
+```go title="users/welcome.go"
+err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name, VerifyURL: verifyURL, GuidePDF: pdf})
+```
+
 - Use `mail.RenderFS(fsys, "welcome", data)` to render from a standalone `fs.FS` without setting `Config.Templates`.
 - Use `mail.AttachFS(fsys, "docs/guide.pdf", "", "application/pdf")` to read an attachment from an `fs.FS`. Set `Inline: true` and `ContentID: "logo@acme"` for inline images.
 - Total attachment bytes are capped by `MAIL_MAX_ATTACHMENT_BYTES` (default 10 MiB, failing with `mail.ErrAttachmentTooLarge`).
-- Syntax errors in `Config.Templates` fail `Module.Validate` and startup before any request runs.
+- Syntax errors in `Config.Templates` fail `Module.Validate` at startup before any request runs.
+
+## Render a view with a button
+
+Embed `order-shipped.html` at the root of `Config.Templates`, and return `mail.Message{Subject: "Shipped", View: "order-shipped", Data: order}` from `Build`. The view provides the body content while the built-in layout provides the header, footer, and inline styles:
+
+```html title="order-shipped.html"
+{{template "mail::layout" .}}
+{{define "content"}}
+<h1>Hello {{.Name}}</h1>
+{{template "mail::button" (dict "Label" "Track it" "URL" .TrackingURL)}}
+{{end}}
+```
+
+Pass an absolute URL for the button. The mailer generates a plain-text body automatically when needed. Set `MAIL_LOGO_URL` to replace the app name in the header.
+
+## Send in the background
+
+Add `ShouldQueue` to the mailable while keeping the same call to `Send`:
+
+```go title="users/welcome_mail.go"
+func (WelcomeMail) ShouldQueue() bool { return true }
+```
+
+```go title="users/welcome.go"
+err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
+```
+
+With the [queue channel](/docs/how-to/queue) enabled, `origo/mail` registers `mail.deliver` automatically. Set `MAIL_QUEUE=mail` and include `mail` in `QUEUE_QUEUES` to dedicate workers. Without the queue channel, delivery waits for the active database transaction to commit. Call `SendNow` to skip the queue for a single send. Queued email content is stored in plain text in the jobs table.
 
 ## Deliver over SMTP
 
-Set `MAIL_DRIVER=smtp` and `MAIL_URL`:
+Set `MAIL_DRIVER=smtp` and `MAIL_URL` in `.env`:
 
 ```dotenv title=".env"
 MAIL_DRIVER=smtp
@@ -104,28 +171,28 @@ MAIL_FROM_ADDRESS=noreply@example.com
 MAIL_FROM_NAME="Acme App"
 ```
 
-- **`smtp://`** (default port `587`) requires `STARTTLS` by default and fails closed if the server does not advertise it, preventing silent plaintext downgrade.
-- **`smtps://`** (default port `465`) connects with implicit TLS.
+- `smtp://` (default port `587`) requires `STARTTLS` by default and fails closed if the server does not advertise it, preventing silent plaintext downgrade.
+- `smtps://` (default port `465`) connects with implicit TLS.
 - For local development servers without TLS (such as Mailpit or MailHog), opt in explicitly with `?tls=none` (`smtp://localhost:1025?tls=none`). `deploy:check` warns on `?tls=none` and loopback SMTP hosts.
 - Pass `?helo=app.example.com` to customize the `EHLO` hostname.
-- Errors never quote `MAIL_URL`, usernames or passwords. `about` shows only the redacted scheme and host (`smtp (smtp.example.com:587)`).
+- Errors never quote `MAIL_URL`, usernames, or passwords. `about` shows only the redacted scheme and host (`smtp (smtp.example.com:587)`).
 
 ## Deliver through Resend or Amazon SES
 
-Import the drivers in the bootstrap, then select one with environment variables. Commands do not change:
+Import the drivers you use in `bootstrap/bootstrap.go`, then select one with environment variables. Commands do not change:
 
-```go title="bootstrap/options.go"
+```go title="bootstrap/bootstrap.go"
 import (
 	_ "github.com/go-origo/origo/mail/resend"
 	_ "github.com/go-origo/origo/mail/ses"
 )
 ```
 
-Import only the ones you use. A `MAIL_DRIVER` that is not imported fails at startup with the list of available drivers.
+Import only the drivers your app uses. Selecting a `MAIL_DRIVER` that is not imported fails at startup with the list of available drivers.
 
-### Resend (`mail/resend`)
+### Resend (mail/resend)
 
-Part of the `mail` module, with nothing else to install. The URL is the API key after `resend://`:
+`mail/resend` ships inside the `origo/mail` module, so nothing else needs to be installed. Put the API key after `resend://`:
 
 ```dotenv title=".env"
 MAIL_DRIVER=resend
@@ -133,20 +200,20 @@ MAIL_URL=resend://re_xxxxxxxx
 MAIL_FROM_ADDRESS=noreply@example.com
 ```
 
-A key that does not start with `re_` or has reserved characters goes in the longer form, percent-encoded: `resend://API_KEY@default`.
+If a key does not start with `re_` or contains reserved characters, use the percent-encoded form `resend://API_KEY@default`.
 
-Sends are never retried for you. To make your own retry safe, give the send an idempotency key (at most 256 bytes, which Resend keeps for 24 hours):
+Sends are never retried automatically. To make your own retries safe, attach an idempotency key (at most 256 bytes, retained by Resend for 24 hours):
 
-```go
+```go title="users/welcome.go"
 ctx = resend.WithIdempotencyKey(ctx, "welcome/"+user.ID)
 err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
 ```
 
-Use one key per email, and send the same content with it. A message needs 1 to 50 `To` recipients.
+Use one key per email and send the same content with it. A message requires 1 to 50 `To` recipients.
 
-### Amazon SES (`mail/ses`)
+### Amazon SES (mail/ses)
 
-A separate module, so the AWS SDK for Go v2 stays out of apps that do not use it:
+`mail/ses` is a separate module so the AWS SDK for Go v2 stays out of apps that do not use it:
 
 ```bash
 go get github.com/go-origo/origo/mail/ses
@@ -160,38 +227,55 @@ MAIL_FROM_ADDRESS=noreply@example.com
 
 | Query parameter | Sets |
 | --- | --- |
-| `region` | SES region. Without it, the AWS config provides it (such as `AWS_REGION`). One of the two is required |
-| `configuration_set` | SES configuration set, for event publishing |
-| `endpoint` | `http` or `https` address of a VPC endpoint or a local emulator. `deploy:check` warns about `http` |
+| `region` | SES region. When omitted, the AWS config provides it (such as `AWS_REGION`). One of the two is required |
+| `configuration_set` | SES configuration set for event publishing |
+| `endpoint` | `http` or `https` address of a VPC endpoint or local emulator. `deploy:check` warns about `http` |
 
-Credentials come only from the standard AWS chain (environment, `AWS_PROFILE` or an IAM role), never from the URL.
+Credentials come only from the standard AWS credential chain (environment, `AWS_PROFILE`, or an IAM role), never from the URL.
 
 <Callout type="warn" title="AWS variables in .env">
-  The AWS SDK reads the process environment, not origo's `.env` file. To keep `AWS_*` variables there, call `env.Export()` in `Configure` and handle its error.
+  The AWS SDK reads the process environment, not Origo's `.env` file. To keep `AWS_*` variables in `.env`, call `env.Export()` in `Configure` and handle its error.
 </Callout>
 
-- Only throttled requests are retried. After a 5xx or a lost connection SES may already have accepted the email.
-- SES does not support non-ASCII addresses: they are refused before the request. Write internationalized domains in Punycode.
-- For a client of your own (AssumeRole, custom HTTP client), set `Config.Transport` to `ses.NewTransport(client)`. It keeps its own retryer.
+- Only throttled requests are retried. After a 5xx response or a lost connection, SES may already have accepted the email.
+- SES does not support non-ASCII addresses: they are rejected before the request. Write internationalized domains in Punycode.
+- To pass your own AWS client (`AssumeRole`, custom HTTP client), set `Config.Transport` to `ses.NewTransport(client)`. It keeps its own retryer.
 
 ### Tags and provider errors
 
-On both providers, `Message.Metadata` entries become tags and each of `Message.Tags` becomes a tag with value `true`. Both take only ASCII letters, digits, `_` and `-`, at most 256 bytes.
+On both Resend and SES, `Message.Metadata` entries become tags, and each entry in `Message.Tags` becomes a tag with value `true`. Keys and values allow only ASCII letters, digits, `_`, and `-`, up to 256 bytes.
 
-A failed send matches `mail.ErrDelivery` and, when the provider gives a reason, one of these:
+A failed send matches `mail.ErrDelivery` and, when the provider reports a specific reason, one of these errors:
 
 | Error | Cause | `failover` |
 | --- | --- | --- |
 | `mail.ErrUnauthorized` | invalid key or missing credentials | tries the next mailer |
-| `mail.ErrRateLimited` | the provider is throttling you | tries the next mailer |
-| `mail.ErrRejected` | the provider refused the message, or it breaks one of the provider's limits | tries the next mailer |
-| `mail.ErrIdempotencyConflict` | another send holds the Resend idempotency key | stops: that send may still deliver |
+| `mail.ErrRateLimited` | provider is throttling requests | tries the next mailer |
+| `mail.ErrRejected` | provider refused the message or it exceeded a provider limit | tries the next mailer |
+| `mail.ErrIdempotencyConflict` | another send holds the Resend idempotency key | stops because that send may still deliver |
 
-`errors.AsType[*resend.APIError](err)` gives the status, the error name and `RetryAfter`. With SES, the SDK errors stay wrapped.
+Use `errors.AsType[*resend.APIError](err)` to inspect the HTTP status, error name, and `RetryAfter`. With SES, the underlying AWS SDK errors remain wrapped.
+
+## Send through Postmark
+
+Import `github.com/go-origo/origo/mail/postmark` in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/mail/postmark"
+```
+
+Test requests without delivering them using Postmark's test token:
+
+```dotenv title=".env"
+MAIL_URL=postmark://POSTMARK_API_TEST
+MAIL_FROM_ADDRESS=orders@example.com
+```
+
+Replace the test token with your server token for real sends. The default message stream is `outbound`. Configure a named mailer with `?stream=broadcast` for newsletters.
 
 ## Named mailers, failover & staging rerouting
 
-Configure additional mailers with `MAIL_MAILERS` and route specific sends with `mail.Use`:
+Configure additional mailers with `MAIL_MAILERS` and target a specific one with `mail.Use`:
 
 ```dotenv title=".env"
 MAIL_DRIVER=failover
@@ -205,18 +289,24 @@ MAIL_BACKUP_DRIVER=smtp
 MAIL_BACKUP_URL=smtp://user:pass@smtp-us.example.com:587
 ```
 
-```go
+```go title="billing/invoice.go"
+type InvoiceMail struct{ ID string }
+
+func (m InvoiceMail) Build(_ context.Context) (mail.Message, error) {
+	return mail.Message{Subject: "Invoice " + m.ID, Text: "Your invoice is ready."}, nil
+}
+
 // Send through a specific named mailer instead of the default:
 err := mail.Use("backup").To(user).Send(ctx, InvoiceMail{ID: invoice.ID})
 ```
 
-- **`failover`** tries each listed mailer in order on delivery errors (`mail.ErrDelivery`) and stops immediately on message validation errors or `ctx` cancellation. Unknown names and failover cycles fail `Module.Validate`.
-- `MAIL_TIMEOUT` (default 15s) applies to each mailer in turn, so one that hangs leaves time for the next.
-- After a timeout or a 5xx, the first provider may already have accepted the email: `failover` can then deliver it twice.
+- `failover` tries each listed mailer in order on delivery errors (`mail.ErrDelivery`) and stops immediately on message validation errors or `ctx` cancellation. Unknown names and failover cycles fail `Module.Validate`.
+- `MAIL_TIMEOUT` (default 15s) applies to each mailer in turn, so one hanging server leaves time for the next.
+- After a timeout or 5xx response, the first provider may already have accepted the email, so `failover` can deliver a duplicate.
 - Naming an unconfigured mailer in `mail.Use` returns `mail.ErrUnknownMailer`.
-- **`MAIL_ALWAYS_TO`** (`Config.AlwaysTo`) reroutes every outgoing message in staging to a single test inbox (clearing `Cc` and `Bcc`) while still validating the original recipients first. `deploy:check` warns when `MAIL_ALWAYS_TO` is set.
+- `MAIL_ALWAYS_TO` (`Config.AlwaysTo`) reroutes every outgoing message in staging to one test inbox (clearing `Cc` and `Bcc`) while still validating the original recipients first. `deploy:check` warns when `MAIL_ALWAYS_TO` is set.
 
-The same variables mix providers. For Resend with SES as backup, with both drivers registered:
+The same variables mix providers. For Resend with SES as backup (with both drivers imported in `bootstrap/bootstrap.go`):
 
 ```dotenv title=".env"
 MAIL_DRIVER=failover
@@ -230,73 +320,42 @@ MAIL_SES_DRIVER=ses
 MAIL_SES_URL=ses://default?region=eu-west-1
 ```
 
-To plug in a custom provider transport, create it with `mail.RegisterDriver` and import its package, or set `Config.Transport` in `Configure`. All fields are in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
+To plug in a custom provider transport, register it with `mail.RegisterDriver` and import its package, or set `Config.Transport` in `Configure`. All fields are listed in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
 
-## Send in the background
+## Test with mailtest
 
-Add one method to the mailable. Leave the call to `Send` in place:
+`mailtest.Isolate` replaces the default and named mailers with an in-memory `*mailtest.Fake` for [`origotest`](/docs/how-to/testing):
 
-```go
-func (WelcomeMail) ShouldQueue() bool { return true }
+```go title="users/signup_test.go"
+package users_test
 
-// In the command:
-err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
-```
-
-The [queue channel](/docs/how-to/queue) registers `mail.deliver` automatically. Set `MAIL_QUEUE=mail` and include `mail` in `QUEUE_QUEUES` to reserve workers. Without the channel, delivery waits for the transaction to commit. Use `SendNow` to send immediately. Queued content is stored in plain text.
-
-## Render a view with a button
-
-Embed `order-shipped.html` at the root of `Config.Templates`. Return `mail.Message{Subject: "Shipped", View: "order-shipped", Data: order}` from `Build`. The view supplies the content and the layout supplies the header, footer and inline styles.
-
-```html title="order-shipped.html"
-{{template "mail::layout" .}}
-{{define "content"}}
-<h1>Hello {{.Name}}</h1>
-{{template "mail::button" (dict "Label" "Track it" "URL" .TrackingURL)}}
-{{end}}
-```
-
-Use a complete URL for the button. The mailer generates a plain text body when needed. Set `MAIL_LOGO_URL` to replace the app name in the header.
-
-## Send through Postmark
-
-Import `github.com/go-origo/origo/mail/postmark` in the bootstrap. Test the request without delivering it:
-
-```dotenv
-MAIL_URL=postmark://POSTMARK_API_TEST
-MAIL_FROM_ADDRESS=orders@example.com
-```
-
-Replace the test value with the server token. The default stream is `outbound`. Use a named mailer with `?stream=broadcast` for newsletters.
-
-## Test with `mailtest`
-
-`mailtest.Isolate` replaces the default and named mailers with an in-memory `*mailtest.Fake` ready for [`origotest`](/docs/how-to/testing):
-
-```go
 import (
+	"testing"
+
 	"github.com/go-origo/origo/mail"
 	"github.com/go-origo/origo/mail/mailtest"
 	origotest "github.com/go-origo/origo/testing"
+
+	"example.com/myapp/bootstrap"
+	"example.com/myapp/users"
 )
 
 func TestSignUpSendsWelcomeMail(t *testing.T) {
 	opts, mailer := mailtest.Isolate(bootstrap.Options())
 	c := origotest.New(t, opts)
 
-	c.HTTP("POST /signup", origotest.JSON(SignUp{Name: "Ada", Email: "ada@example.com"})).OK()
+	c.HTTP("POST /signup", origotest.JSON(users.SignUpInput{Name: "Ada", Email: "ada@example.com"})).OK()
 
 	mailtest.AssertSentCount(t, mailer, 1)
 	mailtest.AssertSentTo(t, mailer, "ada@example.com")
-	mailtest.AssertSent[WelcomeMail](t, mailer, func(m WelcomeMail, msg mail.Message) bool {
+	mailtest.AssertSent[users.WelcomeMail](t, mailer, func(m users.WelcomeMail, msg mail.Message) bool {
 		return m.Name == "Ada" && msg.Subject == "Welcome to Acme"
 	})
 }
 ```
 
-- Use `mailer.FailNext(err)` to simulate a delivery failure on the next send, and `mailer.Reset()` to clear recorded deliveries and any armed failure.
-- `mailtest.Run(t, transport)` verifies any custom `mail.Transport` against the delivery and cancellation contract.
+- Call `mailer.FailNext(err)` to simulate a delivery failure on the next send, and `mailer.Reset()` to clear recorded deliveries and any armed failure.
+- `mailtest.Run(t, transport)` tests a custom `mail.Transport` against the delivery and cancellation contract.
 - When `Config.Now` is nil, `mail` uses `core.Now`, so `origotest.FreezeTime` produces deterministic `Date` headers.
 
 ## Reference
@@ -310,11 +369,11 @@ func TestSignUpSendsWelcomeMail(t *testing.T) {
 | `mail.Render(ctx, name, data)` | renders precompiled `.html`/`.txt` templates from `Config.Templates` |
 | `mail.RenderFS(fsys, name, data)` | renders templates from an arbitrary `fs.FS` |
 | `mail.AttachBytes(name, ct, data)` / `mail.AttachFS(...)` | builds an `Attachment` |
-| `mail.EncodeMIME(...)` | encodes a validated message as raw MIME, for custom transports |
+| `mail.EncodeMIME(...)` | encodes a validated message as raw MIME for custom transports |
 | `resend.WithIdempotencyKey(ctx, key)` | makes a repeated Resend send deliver once |
 | `mailtest.Isolate(opts)` | wires an in-memory `*mailtest.Fake` for default and named mailers |
 | `mailtest.AssertSent[M](t, fake, match...)` | asserts a matching `Mailable` of type `M` was sent |
 | `mailtest.AssertNotSent[M](t, fake, match...)` | asserts no matching `Mailable` of type `M` was sent |
 | `mailtest.AssertSentTo` / `AssertSentCount` / `AssertNothingSent` | asserts recipients and delivery counts |
 
-Every function that takes `ctx` needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.
+Every function that takes `ctx` requires the `ctx` of a command (or `Call`). Passing `context.Background()` fails.

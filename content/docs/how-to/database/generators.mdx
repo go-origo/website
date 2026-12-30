@@ -1,27 +1,11 @@
 ---
 title: Add a model & its commands
-description: Write the migration, model, factory and CRUD commands of a table, and describe a model as the runtime maps it with origo model:show.
+description: Write the migration, model, factory, and CRUD commands of a table, and describe a model as the runtime maps it with origo model:show.
 ---
 
-Each table of an app has a migration, a model and the commands that use it. The [blogapp example](https://github.com/go-origo/origo/tree/main/examples/blogapp) holds all of them for a `Post`, with a factory and a test: copy its files and change the names and fields.
+Add a database-backed resource by defining a model, writing transport-free commands, wiring the migration and routes, and testing with factories.
 
-## Write the migration
-
-`origo make:migration create_posts_table` writes the file and prints the line that registers it (see [its flags](/docs/how-to/origo-command#write-a-migration)). Add the columns of the table:
-
-```go title="database/migrations/2026_12_15_120122_create_posts_table.go"
-func createPostsTable(ctx context.Context) error {
-	return schema.Create(ctx, "posts", func(t *schema.Blueprint) {
-		t.ID()
-		t.String("title")
-		t.Timestamps()
-	})
-}
-```
-
-## Write the model
-
-The model is a plain struct, in the table that [the naming rules](/docs/how-to/database/models) give it:
+Start with a plain struct mapped by [the model naming conventions](/docs/how-to/database/models) and domain commands that return their own response struct so adding a database column never leaks it to clients by accident:
 
 ```go title="models/post.go"
 package models
@@ -36,25 +20,20 @@ type Post struct {
 }
 ```
 
-List it in `Configure`, so that it is [checked at startup](/docs/how-to/database/models#check-models-at-startup):
-
-```go title="bootstrap/bootstrap.go"
-origo.Section[db.Config](cfg).Models = []db.Model{model.Of[models.Post]()}
-```
-
-A [factory](/docs/how-to/database/testing#define-factories) makes its records for tests and seeders:
-
-```go title="database/factories/post.go"
-var Post = factory.New(func(f *factory.Faker) models.Post {
-	return models.Post{Title: f.Sentence(4)}
-})
-```
-
-## Write the commands
-
-A command reads and writes the model, and returns a type of its own, so a new column is not published by accident:
-
 ```go title="posts/posts.go"
+package posts
+
+import (
+	"context"
+	"errors"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+
+	"example.com/blog/models"
+)
+
 // Post is a post as clients see it.
 type Post struct {
 	ID    int64  `json:"id"`
@@ -93,30 +72,81 @@ func Get(ctx context.Context, in GetInput) (Post, core.Err[NotFound]) {
 }
 ```
 
-Bind them in `routes.Register`:
+## Wire the migration, model, and routes
 
-```go title="routes/routes.go"
-api.HTTP("POST /posts").CLI("posts create").
-	Doc(core.Doc{Summary: "Creates a post"}).
-	Command(posts.Create)
-api.HTTP("GET /posts/{id}").CLI("posts get").
-	Doc(core.Doc{Summary: "Returns a post"}).
-	Command(posts.Get)
+Generate the migration with `origo make:migration create_posts_table` (`--register` adds it to your migrations list; see [Write a migration](/docs/how-to/origo-command#write-a-migration) for its flags) and define the columns:
+
+```go title="database/migrations/2026_12_15_120122_create_posts_table.go"
+package migrations
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/database/schema"
+)
+
+func CreatePostsTable(ctx context.Context) error {
+	return schema.Create(ctx, "posts", func(t *schema.Blueprint) {
+		t.ID()
+		t.String("title")
+		t.Timestamps()
+	})
+}
 ```
 
-Until you register the commands, [`origo check`](/docs/how-to/check-and-ci) reports each one as `unregistered-command`.
+List the model in `bootstrap/bootstrap.go` so its mapping is [checked at startup](/docs/how-to/database/models#check-models-at-startup):
 
-The [`posts` package](https://github.com/go-origo/origo/blob/main/examples/blogapp/posts/posts.go) of the example also has:
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[db.Config](cfg).Models = []db.Model{model.Of[models.Post]()}
+},
+```
+
+Bind the commands in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	api := app.HTTP("/api").Branch()
+	api.HTTP("POST /posts").CLI("posts create").
+		Doc(core.Doc{Summary: "Creates a post"}).
+		Command(posts.Create)
+	api.HTTP("GET /posts/{id}").CLI("posts get").
+		Doc(core.Doc{Summary: "Returns a post"}).
+		Command(posts.Get)
+}
+```
+
+Until every command function is bound, [`origo check`](/docs/how-to/check-and-ci) reports it as `unregistered-command`.
+
+## Add list, update, and delete
+
+The [blogapp example](https://github.com/go-origo/origo/tree/main/examples/blogapp) contains all of these files for `Post` along with tests. Its [`posts` package](https://github.com/go-origo/origo/blob/main/examples/blogapp/posts/posts.go) also includes:
 
 | Command | Binding | Does |
 | --- | --- | --- |
-| `List` | `GET /posts` | Returns a page ordered by id (`page`, `per_page` up to 100, 20 by default) with `total` and `last_page` |
-| `Update` | `PATCH /posts/{id}` | Changes only the fields the input gives, through `core.Sometimes` and `model.Patch` |
-| `Delete` | `DELETE /posts/{id}` | Deletes the record, or returns `NotFound` |
+| `List` | `GET /posts` | returns a page ordered by `id` (`page`, `per_page` up to 100, default 20) with `total` and `last_page` |
+| `Update` | `PATCH /posts/{id}` | updates only the fields present in the input using `core.Sometimes` and `model.Patch` |
+| `Delete` | `DELETE /posts/{id}` | deletes the record, or returns `NotFound` |
 
 ## Test the commands
 
-In an app from `origo new`, [`tests.New`](/docs/how-to/testing#start-a-generated-app) starts the app with its tables created:
+Add a [factory](/docs/how-to/database/testing#define-factories) in `database/factories/` to build records in tests and seeders:
+
+```go title="database/factories/post.go"
+package factories
+
+import (
+	"github.com/go-origo/origo/database/factory"
+
+	"example.com/blog/models"
+)
+
+var Post = factory.New(func(f *factory.Faker) models.Post {
+	return models.Post{Title: f.Sentence(4)}
+})
+```
+
+In an app created with `origo new`, [`tests.New`](/docs/how-to/testing#start-a-generated-app) starts an isolated app instance with its migrations applied:
 
 ```go title="posts/posts_test.go"
 func TestGet(t *testing.T) {
@@ -138,7 +168,7 @@ func TestGet(t *testing.T) {
 
 ## Describe a model
 
-`origo model:show` describes a model as the runtime maps it: its table, its columns with their Go fields and types, its relationships with the keys they join on, its `WithCount` fields and its hooks. It reads the source with the rules of `database/model`, without building the app or connecting to a database.
+`origo model:show` inspects your source code and prints how `database/model` maps each struct: its table name, columns with Go fields and types, relationships and join keys, `WithCount` fields, and hooks. It runs without building the app or connecting to a database.
 
 ```bash
 origo model:show            # every model
@@ -157,4 +187,4 @@ created_at  CreatedAt  time.Time  created_at
 updated_at  UpdatedAt  time.Time  updated_at
 ```
 
-It finds models in the struct types given to `database/model` or `database/factory`, in structs with `db` or `model` tags, and in a `models` package. The name may be qualified by its package (`models.Post`) when two packages declare it. Package patterns follow the name (default `./...`). A name that matches no model suggests the closest one.
+It discovers models from struct types passed to `database/model` or `database/factory`, structs carrying `db` or `model` tags, and structs declared in a `models` package. Qualify the name with its package (`models.Post`) when two packages declare the same type name. Optional package patterns follow the model name (default `./...`). An unknown name prints the closest match.

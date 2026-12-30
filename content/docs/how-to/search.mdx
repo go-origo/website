@@ -1,52 +1,100 @@
 ---
 title: Search models
-description: Search a table, filter a page of results and keep a Meilisearch index up to date.
+description: Search a table, filter a page of results, and keep a Meilisearch index up to date.
 ---
 
-## Install
+The `database/search` module adds text and prefix search to `database/model` structs using your database table by default or an external engine such as Meilisearch.
+
+Tag searchable fields on a model and run `search.Query` from any command with `ctx`:
+
+```go title="models/post.go"
+package models
+
+import "time"
+
+type Post struct {
+	ID        int64
+	Title     string    `search:"text,weight=3"`
+	Published bool
+	SKU       string    `search:"prefix"`
+	AuthorID  int64     `search:"filterable"`
+	CreatedAt time.Time `search:"sortable"`
+}
+```
+
+```go title="posts/search.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/search"
+
+	"example.com/blog/models"
+)
+
+type SearchInput struct {
+	Q      string `http:"query=q"`
+	Author int64  `http:"query=author"`
+	Page   int    `http:"query=page"`
+}
+
+func Search(ctx context.Context, in SearchInput) (db.Paginator[models.Post], core.NoErrors) {
+	return search.Query[models.Post](in.Q).
+		Where(db.Eq("author_id", in.Author)).
+		Paginate(ctx, db.Page(in.Page, 20))
+}
+```
+
+## Install and wire
 
 ```bash
 go get github.com/go-origo/origo/database/search
 ```
 
-## Select the searchable columns
+List your searchable models in `bootstrap/bootstrap.go`, next to `db.Config.Models`:
 
-The search tags of a model say what a search matches, filters and sorts by:
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[search.Config](cfg).Models = []search.Model{search.Of[models.Post]()}
+},
+```
 
-```go
-type Post struct {
-	ID        int64
-	Title     string `search:"text,weight=3"`
-	Published bool
-	SKU       string `search:"prefix"`
-	AuthorID  int64  `search:"filterable"`
-	CreatedAt time.Time `search:"sortable"`
+Embed `search.Search[App]` in `app/app.go` to expose index management commands (`search:index`, `search:import`) on the CLI channel:
+
+```go title="app/app.go"
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/database/search"
+)
+
+type App struct {
+	core.Core[App]
+	search.Search[App]
 }
 ```
 
+## Select searchable columns
+
 | Tag | Use it to |
 | --- | --- |
-| `text` | Match terms anywhere in a string |
-| `prefix` | Match the beginning of a string |
-| `weight=N` | Rank matches in this field higher on engines with weights |
-| `filterable` | Filter with `Where` |
-| `sortable` | Sort with `OrderBy` |
+| `text` | match terms anywhere in a string |
+| `prefix` | match the beginning of a string |
+| `weight=N` | rank matches in this field higher on engines that support weights |
+| `filterable` | allow filtering with `Where` |
+| `sortable` | allow sorting with `OrderBy` |
 
-The key needs no tag to filter or sort. Bootstrap lists the models, next to `db.Config.Models`, and commands search with their ctx:
+The primary key requires no tag to filter or sort.
 
-```go
-origo.Section[search.Config](cfg).Models = []search.Model{search.Of[models.Post]()}
-```
+## Restrict indexed records
 
-```go
-posts, err := search.Query[models.Post](in.Q).
-	Where(db.Eq("author_id", in.Author)).
-	Paginate(ctx, db.Page(in.Page, 20))
-```
+A model can restrict which records are searchable across every engine by implementing `SearchIndexed`. The method may add filter conditions, never an order or a limit:
 
-A model may limit what a search finds, for every engine, with a method that adds conditions, not an order or a limit:
-
-```go
+```go title="models/post.go"
 func (Post) SearchIndexed(q model.Builder[Post]) model.Builder[Post] {
 	return q.Where(db.Eq("published", true))
 }
@@ -54,30 +102,30 @@ func (Post) SearchIndexed(q model.Builder[Post]) model.Builder[Post] {
 
 ## Engines
 
-Start with the default `database` engine. It scans the table and matches all terms within a single field, ignoring weights. SQLite folds case for ASCII letters only. Use `discard` to skip indexing and return no matches.
+The default `database` engine scans the model's table and matches all terms within a single field, ignoring weights. On SQLite, case folding applies to ASCII letters only. Use the `discard` engine to skip indexing and return no matches.
 
-For typo tolerance and relevance ranking, import the Meilisearch driver in the bootstrap:
+For typo tolerance and relevance ranking, import the Meilisearch driver in `bootstrap/bootstrap.go` and configure `.env`:
 
-```go
+```go title="bootstrap/bootstrap.go"
 import _ "github.com/go-origo/origo/database/search/meilisearch"
 ```
 
-```dotenv
+```dotenv title=".env"
 SEARCH_DRIVER=meilisearch
 SEARCH_URL=https://:KEY@search.example.com
 SEARCH_PREFIX=shop_
 ```
 
-Choose a separate prefix for each app sharing the engine.
+Set a distinct `SEARCH_PREFIX` for each app that shares a search engine.
 
 ## Keeping an index
 
-Single-record model writes and `CreateMany` update the index after commit. A rollback leaves it untouched. Use a shared [cache](/docs/how-to/cache) for the indexing lock when several instances write to the same table. A failed index update logs the key and leaves the database write intact.
+Single-record model writes and `CreateMany` update the index after commit; a rollback leaves the index untouched. Configure a shared [cache](/docs/how-to/cache) for the indexing lock when multiple app instances write to the same table. A failed index update logs the key and leaves the database write intact.
 
-Bulk updates such as `model.Query[T]().Update` skip indexing. Call `Sync` afterwards. Search reloads matching rows from the database, applying your filters again. A stale index can therefore produce a shorter page than the reported total suggests.
+Bulk writes such as `model.Query[T]().Update` skip automatic indexing, so call `search.Sync` afterwards. Queries reload matching rows from the database and apply your filters again, so a stale index can return fewer rows on a page than the reported total suggests.
 
-Embed `search.Search[App]` in the app type to manage the index from the CLI. Run `origo search:index` when tags change and `origo search:import Post` to populate new fields.
+Run `origo search:index` when search tags change, and run `origo search:import Post` to populate newly added fields.
 
-Tests replace the engine with `origo/database/search/searchtest`.
+In tests, replace the search engine with `github.com/go-origo/origo/database/search/searchtest`.
 
-See [the configuration reference](/docs/reference/configuration#search-searchconfig) for `search.Config`.
+See [Configuration → Search](/docs/reference/configuration#search-searchconfig) for all `search.Config` fields.

@@ -1,11 +1,13 @@
 ---
 title: Package an app for Docker
-description: Build a small image that runs an origo app as a non-root user, run its commands in it, migrate, serve and work the queue.
+description: Build a minimal distroless container for an Origo app, validate production config, run migrations, serve HTTP, and run queue workers from one image.
 ---
 
-`origo new --with=http,cli,docker` creates an app with these files. In an existing app, copy them.
+Because an Origo app compiles into a single static Go binary that answers both servers and CLI subcommands (`deploy:check`, `migrate`, `queue:work`, `route:list`), one distroless image runs your API, migrations, and background workers with no shell inside the container.
 
-## Add the files
+`origo new --with=http,cli,docker` creates these files automatically. For an existing app, add them directly.
+
+## Add `Dockerfile` and `.dockerignore`
 
 ```dockerfile title="Dockerfile"
 FROM golang:1.27 AS build
@@ -15,10 +17,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app . \
     && mkdir -p /home/storage
 
-# This image has no shell: it only runs the app and its commands.
+# No shell: the image runs only the app binary and its commands.
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /app /app
-# The app may write its files here. Keep it in a volume.
+# Writable directory for SQLite or local file storage (mount a volume here).
 COPY --from=build --chown=nonroot:nonroot /home/storage /home/nonroot/storage
 ENV APP_ENV=production HTTP_HOST=0.0.0.0 PORT=8080 HTTP_DOCS=false
 EXPOSE 8080
@@ -34,11 +36,11 @@ storage
 
 Add `.env.production` to `.gitignore`.
 
-- An app without HTTP needs only `APP_ENV` in `ENV`, and no `EXPOSE`.
-- `HTTP_DOCS=false` turns off the interactive API docs.
-- A platform that sets `PORT` replaces `8080`.
+- Apps without HTTP need only `APP_ENV=production` and no `EXPOSE`.
+- `HTTP_DOCS=false` disables Swagger UI in production.
+- Platforms that inject `PORT` override `8080` automatically as long as `HTTP_ADDR` is unset.
 
-## Set the production variables
+## Set production variables
 
 ```dotenv title=".env.production"
 APP_URL=https://api.example.com
@@ -46,47 +48,47 @@ DATABASE_URL=postgres://app:secret@db.example.com:5432/shop?sslmode=require
 HASH_KEY=...
 ```
 
-- Write values without quotes: `docker run --env-file` keeps the quotes in the value.
-- Leave `HTTP_ADDR` out. It takes precedence over `HTTP_HOST` and `PORT`, and a loopback address is unreachable from outside the container.
+- Do not quote values: `docker run --env-file` keeps quotes as part of the value.
+- Leave `HTTP_ADDR` unset so `HTTP_HOST=0.0.0.0` and `PORT` take effect (a loopback `HTTP_ADDR` is unreachable outside the container).
 
-## Build and check it
+## Build and verify configuration
 
 ```bash
 docker build -t shop .
 docker run --rm --env-file .env.production shop deploy:check
 ```
 
-[`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) reports what the configuration lacks for production. The image runs every other command of the app the same way, such as `about` or `route:list`.
+[`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) checks the container's production settings without starting modules. Any other built-in command (`about`, `route:list`, `env:check`) runs the same way.
 
 ## Migrate, then serve
 
-Migrations never run on startup. Run them before the new version serves. The `migrate` command needs the CLI channel:
+Migrations never run automatically on server startup. Run `migrate --yes` (requires `cli.New` in `Channels`) before starting the serving container:
 
 ```bash
 docker run --rm --env-file .env.production shop migrate --yes
 docker run -d --name shop --env-file .env.production -p 8080:8080 shop
 ```
 
-With `Health: "/up"` in `web.Config`, or `HTTP_HEALTH=/up`, a load balancer can check `/up`. `docker stop` sends `SIGTERM`, and the app finishes the requests in progress before it exits.
+With `Health: "/up"` in `web.Config` (or `HTTP_HEALTH=/up`), load balancers can probe `/up`. `docker stop` sends `SIGTERM`, and the app drains active requests before exiting.
 
-## Keep local files
+## Persist local files or SQLite
 
-Files written in the container are lost with it. For SQLite or local files, mount a volume on `storage`:
+Files inside the container disappear when it is replaced. Mount a volume on `/home/nonroot/storage` for SQLite or local file storage, and attach the same volume when running `migrate`:
 
 ```bash
 docker run -d --name shop --env-file .env.production -p 8080:8080 \
   -v shop-storage:/home/nonroot/storage shop
 ```
 
-Set `DATABASE_URL=sqlite://storage/shop.db`, and use the same volume for `migrate`.
+Point SQLite at `DATABASE_URL=sqlite://storage/shop.db`.
 
-## Work the queue
+## Run queue workers in a separate container
 
-Run the [queue](/docs/how-to/queue) in a container of its own, from the same image. `QUEUE_QUEUES=default=0` stops the serving container from taking jobs. Name every queue of the app there, as in `default=0,mail=0`:
+Use the same image for web and [queue](/docs/how-to/queue) worker containers. Set `QUEUE_QUEUES=default=0` (listing every queue of the app, e.g. `default=0,mail=0`) on the serving container so only the worker processes jobs:
 
 ```bash
 docker run -d --name shop --env-file .env.production -e QUEUE_QUEUES=default=0 -p 8080:8080 shop
 docker run -d --name shop-worker --env-file .env.production --stop-timeout 40 shop queue:work
 ```
 
-`docker stop` kills a container after 10 seconds. `--stop-timeout 40` leaves running jobs the 30 seconds of `QUEUE_SHUTDOWN_TIMEOUT`.
+`docker stop` waits 10 seconds by default; `--stop-timeout 40` gives in-flight jobs room to finish within `QUEUE_SHUTDOWN_TIMEOUT` (30s).

@@ -1,37 +1,54 @@
 ---
 title: Expose MCP tools & resources
-description: Serve commands as Model Context Protocol (2025-03-26) tools over stdio and Streamable HTTP, with resources and prompts.
+description: Serve commands as Model Context Protocol (2025-03-26) tools over stdio and Streamable HTTP, with tool annotations, resources, and prompts.
 ---
 
-## Register MCP tools
+The `mcp` channel exposes your Origo commands as Model Context Protocol (`2025-03-26`) tools over stdio and Streamable HTTP, generating JSON Schemas from their input and output structs.
 
-List `mcp.New` in `Channels` to expose commands over both stdio (`<app> mcp`) and Streamable HTTP (mounted on `web` when `Path` is set).
+## Smallest example
 
-```go
-origo.Run(origo.Options[core.App]{
-	Channels: []core.Channel{
-		web.New(web.Config{Addr: ":8080"}),
-		mcp.New(mcp.Config{Path: "/mcp", Name: "todos"}),
-	},
-	Register: func(app *core.App) {
-		app.MCP("todo_create").
-			Doc(core.Doc{Summary: "Create a todo"}).
-			Command(createTodo)
-	},
-})
+Bind any command with `.MCP("tool_name")` in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.MCP("note_create").
+		Doc(core.Doc{Summary: "Create a note"}).
+		Command(notes.Create)
+}
 ```
+
+Tools returning a struct advertise `outputSchema` in `tools/list` and return parsed JSON in `structuredContent`.
+
+## Setup
+
+`mcp` ships in the root `origo` module. Add `mcp.New` to `Options.Channels` in `bootstrap/bootstrap.go` (set `Path` to also serve Streamable HTTP on `web`):
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "notes",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080"}),
+			mcp.New(mcp.Config{Path: "/mcp"}),
+		},
+		Register: routes.Register,
+	}
+}
+```
+
+Call the server over stdio or Streamable HTTP:
 
 <Tabs items={['Stdio (<app> mcp)', 'Streamable HTTP']}>
   <Tab value="Stdio (<app> mcp)">
     ```bash
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./todos mcp
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./notes mcp
     ```
   </Tab>
   <Tab value="Streamable HTTP">
-    Start the server (`./todos`), then send JSON-RPC requests to `/mcp`:
+    Start the server (`./notes`), then send JSON-RPC requests to `/mcp`:
 
     ```bash
-    curl -sS http://localhost:8080/mcp \
+    curl -sS http://127.0.0.1:8080/mcp \
       -H 'Content-Type: application/json' \
       -H 'Accept: application/json, text/event-stream' \
       -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -39,85 +56,79 @@ origo.Run(origo.Options[core.App]{
   </Tab>
 </Tabs>
 
-Tools returning an object automatically advertise `outputSchema` in `tools/list` and include parsed JSON in `structuredContent` on every call.
-
 ## Annotate tools
 
-MCP clients read tool annotations to decide, for example, whether to ask the user before a call. With `mcp.MCPOptions[App]` embedded in your `App`, set them on the chain:
+Pass `mcp.Annotations(mcp.ToolAnnotations{...})` as an option to `.MCP(...)` so MCP clients know whether a tool is read-only, destructive, or idempotent (nothing to embed in `app/app.go`):
 
-```go
-type App struct {
-	core.Core[App]
-	mcp.MCPOptions[App]
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.MCP("note_list", mcp.Annotations(mcp.ToolAnnotations{
+		Title:        "List notes",
+		ReadOnlyHint: new(true),
+	})).Command(notes.List)
+
+	app.MCP("note_update", mcp.Annotations(mcp.ToolAnnotations{
+		DestructiveHint: new(false),
+		IdempotentHint:  new(true),
+	})).Command(notes.Update)
 }
-
-app.MCP("todo_list").
-	ToolAnnotations(mcp.ToolAnnotations{Title: "List todos", ReadOnlyHint: new(true)}).
-	Command(listTodos)
-
-app.MCP("todo_update").
-	ToolAnnotations(mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: new(true)}).
-	Command(updateTodo)
 ```
 
-| Field | Spec default when unset |
+| Field | Spec default when nil |
 | --- | --- |
 | `Title` | none |
 | `ReadOnlyHint` | `false` |
-| `DestructiveHint` | `true` (only meaningful when not read-only) |
+| `DestructiveHint` | `true` (applies when not read-only) |
 | `IdempotentHint` | `false` |
 | `OpenWorldHint` | `true` |
 
-The hints are `*bool` because some spec defaults are `true`: a `nil` hint is left out of `tools/list` and the client applies the default, while `new(false)` states it explicitly. An empty `ToolAnnotations{}`, or a tool both read-only and destructive, fails at `Build()`. On a branch, the value applies to every tool in it, and a tool's own value replaces it whole.
+Hints use `*bool` because some spec defaults are `true`: `nil` omits the field so clients apply the default, while `new(false)` states `false` explicitly. Passing an empty `ToolAnnotations{}`, or setting both `ReadOnlyHint` and `DestructiveHint` to `true`, fails `Build()`. Passing `mcp.Annotations(...)` on a `.Branch()` applies it to every tool in that branch unless overridden on a tool.
 
 <Callout type="warn">
-  Annotations are hints for clients, not a security boundary. A tool marked read-only still needs its own authorization.
+  Tool annotations are hints for clients, not a security boundary. Enforce authorization in resolvers or middleware.
 </Callout>
 
-Apps built on `core.App` use `Set(mcp.Annotations, mcp.ToolAnnotations{...})` instead.
+## Read authentication headers
 
-## Add authentication headers
+Tag auth inputs with `mcp:"header=..."` in your resolver or middleware input struct to read HTTP headers on Streamable HTTP:
 
-Tag auth inputs with `mcp:"header=..."` to read HTTP headers on Streamable HTTP. On stdio, header-tagged inputs are not exposed as tool arguments so callers cannot spoof them.
-
-```go
+```go title="identity/auth.go"
 type AuthInput struct {
 	Token string `http:"header=Authorization" mcp:"header=Authorization"`
 }
 ```
 
-Auth middleware and resolvers run before tool argument validation, so unauthenticated requests fail cleanly without leaking input schema details.
+On stdio, header-tagged fields are never exposed as tool arguments so callers cannot spoof them. Auth resolvers run before tool input validation.
 
 ## Serve static resources and prompts
 
-Configure `Resources` and `Prompts` in `mcp.Config` to enable `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`:
+Configure `Resources` and `Prompts` in `mcp.Config` inside `bootstrap/bootstrap.go` to enable `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`:
 
-```go
+```go title="bootstrap/bootstrap.go"
 mcp.New(mcp.Config{
 	Path: "/mcp",
-	Name: "todos",
 	Resources: []mcp.Resource{
 		{
-			URI:      "todo://guide",
+			URI:      "notes://guide",
 			Name:     "Usage guide",
 			MIMEType: "text/plain",
 			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
 				return []mcp.ResourceContent{
-					{URI: "todo://guide", MIMEType: "text/plain", Text: "Use todo_create to add items."},
+					{URI: "notes://guide", MIMEType: "text/plain", Text: "Use note_create to add notes."},
 				}, nil
 			},
 		},
 	},
 	Prompts: []mcp.Prompt{
 		{
-			Name:        "plan_day",
-			Description: "Summarize open todos into a daily plan",
+			Name:        "summarize_notes",
+			Description: "Summarize open notes into a short plan",
 			Get: func(ctx context.Context, args map[string]string) (*mcp.PromptResult, error) {
 				return &mcp.PromptResult{
 					Messages: []mcp.PromptMessage{
 						{
 							Role:    "user",
-							Content: mcp.PromptContent{Type: "text", Text: "List my todos and prioritize the top three."},
+							Content: mcp.PromptContent{Type: "text", Text: "List my notes and highlight the top three."},
 						},
 					},
 				}, nil
@@ -127,17 +138,15 @@ mcp.New(mcp.Config{
 })
 ```
 
-## Standalone HTTP handler & sessions
+## Advanced: standalone handler, sessions, and public endpoints
 
-- Use `mcp.Handler(app)` to mount Streamable HTTP on your own router without `web`.
-- Streamable HTTP manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
-- Set `RequireInitialize: true` to reject tool/resource calls before the client completes the `initialize` handshake.
+- Call `mcp.Handler(app)` after `origo.New` to mount Streamable HTTP on your own router without `web`.
+- Streamable HTTP tracks `Mcp-Session-Id` sessions for `SessionTTL` (default `30m`).
+- Set `RequireInitialize: true` to reject tool and resource calls before the client completes the `initialize` handshake.
 
-Streamable HTTP checks `Host` and `Origin` with the same rules as the [WebSocket channel](/docs/how-to/websocket#configure-a-public-endpoint) and answers `403 host or origin not allowed` on failure:
+Streamable HTTP checks `Host` and `Origin` using the same rules as [WebSocket](/docs/how-to/websocket#configure-a-public-endpoint) and returns `403 host or origin not allowed` on failure:
 
-- The request `Host` must be loopback or match an entry in `mcp.Config.AllowedHosts` exactly, including the port when present, such as `[]string{"api.example.com:8443"}`. This applies to clients that omit `Origin` too.
-- A request without `Origin` is then accepted. A request with one `Origin` is accepted when it is same-origin with the `Host`, when both are loopback, or when the origin is listed in `AllowedOrigins`.
+- `Host` must be loopback or match an entry in `mcp.Config.AllowedHosts` exactly (including port when present, such as `"api.example.com:8443"`), even when `Origin` is absent.
+- Requests without `Origin` pass the origin check. Requests with one `Origin` pass when same-origin with `Host`, when both are loopback, or when listed in `AllowedOrigins`.
 
-Clients that send no `Origin` (most MCP clients) are not stopped by the origin check, so protect a public endpoint with authentication in a resolver or middleware.
-
-See [mcp.Config](/docs/reference/configuration#mcp-mcpconfig) for every option.
+Because most MCP clients send no `Origin` header, always protect public endpoints with a resolver or middleware. See [mcp.Config](/docs/reference/configuration#mcp-mcpconfig) for all options.
