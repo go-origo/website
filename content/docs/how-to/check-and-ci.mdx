@@ -81,13 +81,12 @@ warning deploy-addr: HTTP listens on the loopback address only, unreachable from
 warning deploy-docs: the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API
 warning deploy-csrf: HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin
 warning deploy-hosts: MCP over HTTP accepts loopback Host headers only, so requests through a public name are rejected: set MCP_ALLOWED_HOSTS
-warning deploy-mcp-init: MCP over HTTP answers tools/call before initialize: set MCP_REQUIRE_INITIALIZE=true
 ```
 
 When clean, it prints `ready for production`. Otherwise it reports:
 
 - **Errors** (exit 1): every `env:check` failure (missing/invalid variables and module `Validate` errors).
-- **Warnings** (exit 1 with `--strict`): non-production `APP_ENV`, missing `APP_VERSION`, missing/local/non-HTTPS public URLs, missing health path, credentialed wildcard CORS, variables loaded from `.env`, `CLI_YES`, loopback HTTP listen address, enabled Swagger docs UI, missing `CrossOrigin` protection, disabled timeouts, loopback-only MCP/WebSocket hosts, MCP without `RequireInitialize`, and each [module's `Deploy`](/docs/how-to/modules#report-production-problems) messages.
+- **Warnings** (exit 1 with `--strict`): non-production `APP_ENV`, missing `APP_VERSION`, missing/local/non-HTTPS public URLs, missing health path, credentialed wildcard CORS, variables loaded from `.env`, `CLI_YES`, loopback HTTP listen address, enabled Swagger docs UI, missing `CrossOrigin` protection, disabled timeouts, loopback-only MCP/WebSocket hosts, and each [module's `Deploy`](/docs/how-to/modules#report-production-problems) messages.
 
 `--env-file` loads the file instead of `.env` (so those variables are not flagged as `.env`). `--json` outputs `{"ok", "env", "findings": [{"code", "severity", "message"}]}`. See [Deploy codes](/docs/reference/diagnostic-codes#deploy-codes).
 

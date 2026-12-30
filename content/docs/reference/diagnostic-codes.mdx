@@ -53,5 +53,4 @@ An **error** fails the check (exit status 1). A **warning** fails it only with `
 | `deploy-csrf` | warning | HTTP has no `CrossOrigin` protection | Set `web.Config.CrossOrigin` |
 | `deploy-timeouts` | warning | `HTTP_READ_TIMEOUT`, `HTTP_IDLE_TIMEOUT`, or the WebSocket `IdleTimeout` or `WriteTimeout` is disabled | Set a duration instead of `none` |
 | `deploy-hosts` | warning | MCP over HTTP or WebSocket accepts loopback `Host` headers only, so requests through a public name are rejected | Set `MCP_ALLOWED_HOSTS` or `WS_ALLOWED_HOSTS` |
-| `deploy-mcp-init` | warning | MCP over HTTP answers `tools/call` before `initialize` | Set `MCP_REQUIRE_INITIALIZE=true` |
 | `deploy-module` | warning | A message of a module's `Deploy`, prefixed with the module's name | See the module's documentation |
