@@ -1,28 +1,44 @@
 ---
 title: Add a module to an app
-description: Add a channel, a module or a driver to an existing app with go get, an import in bootstrap and its environment variables.
+description: "Wire any Origo channel, module, or driver into an app in three steps: go get, import in bootstrap, and set .env."
 ---
 
-Every module is added the same way: install it, wire it in `bootstrap`, set its variables. This example adds the cache and stores it in Redis.
+Origo keeps its root module dependency-free by shipping databases, auth, caching, mail, file storage, queues, and drivers as separate Go modules.
 
-## Install it
+Every module wires into an app the same way:
+
+1. `go get` the module (and driver, if needed).
+2. Import it in `bootstrap/bootstrap.go` so its `init` registers it in the app.
+3. Set its variables in `.env` (or tune it in `Configure` with `origo.Section`) and run `origo env:check`.
+
+## Example: add Redis caching
+
+<Steps>
+<Step>
+### Install the module and driver
 
 ```bash
 go get github.com/go-origo/origo/cache github.com/go-origo/origo/cache/redis
 ```
+</Step>
 
-## Import it in bootstrap
+<Step>
+### Import both in `bootstrap/bootstrap.go`
 
-Importing a module registers it in the app. Use a blank import where no other code of the package needs it:
+Use blank imports when `bootstrap/bootstrap.go` does not call symbols from the package directly:
 
 ```go title="bootstrap/bootstrap.go"
+package bootstrap
+
 import (
-	_ "github.com/go-origo/origo/cache"       // CACHE_* configures it
-	_ "github.com/go-origo/origo/cache/redis" // CACHE_DRIVER=redis
+	_ "github.com/go-origo/origo/cache"       // enables CACHE_* settings and cache.Get/Set in commands
+	_ "github.com/go-origo/origo/cache/redis" // registers the "redis" driver for CACHE_DRIVER=redis
 )
 ```
+</Step>
 
-## Set its variables
+<Step>
+### Configure `.env` and verify
 
 ```dotenv title=".env"
 CACHE_DRIVER=redis
@@ -30,18 +46,20 @@ CACHE_URL=redis://localhost:6379/0
 CACHE_PREFIX=shop:
 ```
 
-Add the same names to `.env.example`, without secrets. Then check the result:
+Add the variable names (without secrets) to `.env.example`, then verify without starting the app:
 
 ```bash
 go mod tidy
 origo env:check
 ```
 
-To set a value in Go instead, use [`Configure`](/docs/reference/configuration).
+Commands can now call `cache.Get(ctx, ...)` and `cache.Set(ctx, ...)` using their `ctx`. To configure a module in Go instead of `.env`, use `origo.Section[cache.Config](cfg)` inside `Options.Configure` (see [Channel configuration](/docs/reference/configuration)).
+</Step>
+</Steps>
 
 ## Channels
 
-A channel also goes in `Channels` of `origo.Options`:
+Channels also go into `Options.Channels` in `bootstrap/bootstrap.go`. `grpc` and `queue` also include an extension to embed in `app/app.go`:
 
 ```go title="bootstrap/bootstrap.go"
 Channels: []core.Channel{
@@ -51,50 +69,52 @@ Channels: []core.Channel{
 },
 ```
 
-| Channel | `go get` | Add to `Channels` | Embed in `App` |
+| Channel | `go get` | Add to `Channels` | Embed in `app/app.go` |
 | --- | --- | --- | --- |
-| [HTTP](/docs/how-to/http-openapi) | | `web.New(web.Config{})` | |
-| [CLI](/docs/how-to/cli) | | `cli.New(cli.Config{})` | |
-| [MCP](/docs/how-to/mcp) | | `mcp.New(mcp.Config{})` | |
-| [WebSocket](/docs/how-to/websocket) | | `ws.New(ws.Config{})`, with `web.New` | |
-| [Cron](/docs/how-to/cron) | | `cron.New(cron.Config{})` | |
+| [HTTP](/docs/how-to/http-openapi) | *(root module)* | `web.New(web.Config{})` | |
+| [CLI](/docs/how-to/cli) | *(root module)* | `cli.New(cli.Config{})` | |
+| [MCP](/docs/how-to/mcp) | *(root module)* | `mcp.New(mcp.Config{})` | |
+| [WebSocket](/docs/how-to/websocket) | *(root module)* | `ws.New(ws.Config{})` (with `web.New`) | |
+| [Cron](/docs/how-to/cron) | *(root module)* | `cron.New(cron.Config{})` | |
 | [gRPC](/docs/how-to/grpc) | `origo/grpc` | `grpc.New(grpc.Config{})` | `grpc.Services[App]` |
 | [Queue](/docs/how-to/queue) | `origo/queue` | `queue.New()` | `queue.Queue[App]` |
 
-A channel with an empty `go get` column is already in `github.com/go-origo/origo`. The queue also needs a database and a [migration](/docs/how-to/queue#install).
+The queue also needs a database and a [migration](/docs/how-to/queue#install).
 
-## Modules
+## Common modules
 
-Paths are relative to `github.com/go-origo`. The variables are the ones to start with. Each guide has the rest.
+Paths are relative to `github.com/go-origo/`. The variables listed are the minimum to get started; each guide documents the rest.
 
-| Module | `go get` and import | Variables |
+| Module | `go get` & import | Starter variables |
 | --- | --- | --- |
 | [PostgreSQL](/docs/how-to/database/setup) | `origo/database/postgres` | `DATABASE_URL=postgres://...` |
 | [SQLite](/docs/how-to/database/setup#use-sqlite) | `origo/database/sqlite` | `DATABASE_URL=sqlite://storage/app.db` |
 | [Migrations](/docs/how-to/database/migrations) | `origo/database/migrate` | |
-| [Auth](/docs/how-to/auth) | `origo/auth` | `HASH_KEY` |
-| [Hash and encryption](/docs/how-to/hash) | `origo/hash` | `HASH_KEY` |
+| [Auth](/docs/how-to/auth) | `origo/auth` | `HASH_KEY` (also embed `auth.Auth[App, User]` in `app/app.go`) |
+| [Hash & encryption](/docs/how-to/hash) | `origo/hash` | `HASH_KEY` |
 | [Session](/docs/how-to/session) | `origo/session` | `SESSION_DRIVER=memory` |
 | [Cache](/docs/how-to/cache) | `origo/cache` | `CACHE_DRIVER=memory` |
 | [Mail](/docs/how-to/mail) | `origo/mail` | `MAIL_DRIVER=log`, `MAIL_FROM_ADDRESS` |
 | [Drive](/docs/how-to/drive) | `origo/drive` | `DRIVE_DRIVER=local`, `DRIVE_ROOT=storage/app`, `DRIVE_SIGNING_KEY` |
 
-`openssl rand -base64 32` makes a value for `HASH_KEY` and another for `DRIVE_SIGNING_KEY`.
+Generate keys for `HASH_KEY` or `DRIVE_SIGNING_KEY` with `openssl rand -base64 32`.
 
 ## Drivers
 
-Import a driver next to its module, then select it:
+Import a driver next to its module in `bootstrap/bootstrap.go`, then select it with `*_DRIVER`:
 
 | Driver | Import | Variables |
 | --- | --- | --- |
 | [Cache in Redis](/docs/how-to/cache#share-the-cache-with-redis) | `origo/cache/redis` | `CACHE_DRIVER=redis`, `CACHE_URL`, `CACHE_PREFIX` |
-| [Cache in the database](/docs/how-to/cache#share-the-cache-with-postgresql) | `origo/cache/database` | `CACHE_DRIVER=database`, `CACHE_URL=cache` |
+| [Cache in database](/docs/how-to/cache#share-the-cache-with-postgresql) | `origo/cache/database` | `CACHE_DRIVER=database`, `CACHE_URL=cache` |
 | [Sessions in Redis](/docs/how-to/session#choose-a-store) | `origo/session/redis` | `SESSION_DRIVER=redis`, `SESSION_URL`, `SESSION_PREFIX` |
-| [Sessions in the database](/docs/how-to/session#choose-a-store) | `origo/session/database` | `SESSION_DRIVER=database` |
+| [Sessions in database](/docs/how-to/session#choose-a-store) | `origo/session/database` | `SESSION_DRIVER=database` |
 | [Mail with Resend](/docs/how-to/mail#deliver-through-resend-or-amazon-ses) | `origo/mail/resend` | `MAIL_DRIVER=resend`, `MAIL_URL=resend://re_...` |
 | [Mail with Amazon SES](/docs/how-to/mail#deliver-through-resend-or-amazon-ses) | `origo/mail/ses` | `MAIL_DRIVER=ses`, `MAIL_URL=ses://default?region=eu-west-1` |
 | [Files on S3](/docs/how-to/drive#s3-compatible-object-storage-drives3) | `origo/drive/s3` | `DRIVE_DRIVER=s3`, `DRIVE_URL=s3://my-bucket?region=eu-central-1` |
 
-Each one is a module of its own to `go get`, except `mail/resend`, which comes with `origo/mail`. The two database drivers need a migration that creates their table.
+Each driver is its own Go module except `mail/resend`, which comes with `origo/mail`. The two database drivers also need a migration for their table.
 
-To share events between instances, set a [broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) in `Configure`.
+To broadcast WebSocket events across instances, configure a [broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) in `bootstrap/bootstrap.go`.
+
+Next: [Write a module](/docs/how-to/modules) explains how to package your own service with the same `.env` and `ctx` lifecycle.

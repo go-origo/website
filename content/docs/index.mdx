@@ -1,92 +1,121 @@
 ---
 title: Origo documentation
-description: Write a typed Go command once. Expose it over HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go calls.
+description: What Origo is, how it works, and how commands, channels, modules, and extensions fit together.
 ---
 
-```bash
-go install github.com/go-origo/origo/cmd/origo@main
-origo new --minimal hello && cd hello
-origo dev
+Origo is a Go 1.27 framework for writing commands once and running them over any transport. A command is a typed Go function whose input struct, output struct, validation tags, and declared error types define its contract across HTTP, CLI, MCP, WebSocket, gRPC, Cron, background queues, and direct Go calls.
+
+## A complete app in one file
+
+This program binds one function (`Greet`) to HTTP, CLI, and MCP:
+
+```go title="main.go"
+package main
+
+import (
+	"context"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/mcp"
+	"github.com/go-origo/origo/web"
+)
+
+type GreetInput struct {
+	Name string `json:"name" validate:"required,max=80"`
+}
+
+type GreetOutput struct {
+	Message string `json:"message"`
+}
+
+func Greet(_ context.Context, in GreetInput) (GreetOutput, core.NoErrors) {
+	return GreetOutput{Message: "Hello, " + in.Name + "!"}, nil
+}
+
+func main() {
+	origo.Run(origo.Options[core.App]{
+		Name: "hello",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{Path: "/mcp"}),
+		},
+		Register: func(app *core.App) {
+			app.HTTP("POST /api/hello").
+				CLI("hello").
+				MCP("hello").
+				Doc(core.Doc{Summary: "Greet someone by name"}).
+				Command(Greet)
+		},
+	})
+}
 ```
 
-The `origo` command creates the app, serves it and restarts it on every save, and checks the code. In the app, one function is one command, bound once to every channel:
+That program serves:
 
-```go
-api := a.HTTP("/api").Branch()
-api.HTTP("POST /hello").
-	CLI("hello").
-	MCP("hello").
-	Command(hello.Greet)
+- `POST /api/hello` with JSON decoding, `required,max=80` validation, RFC 9457 errors, `/openapi.json`, and Swagger UI at `/docs`.
+- `hello --name Ada` with flag parsing, positional arguments, `--help`, typo suggestions, and exit codes.
+- The `hello` MCP tool over stdio (`<app> mcp`) and Streamable HTTP (`/mcp`), with JSON Schema generated from `GreetInput`.
+
+`Greet` itself imports only `core`. It has no HTTP, CLI, or MCP code.
+
+## The four pieces of an Origo app
+
+Every Origo app connects four concepts in one direction:
+
+```mermaid
+flowchart LR
+    Boot["bootstrap/bootstrap.go<br/>Channels + Module config"] --> App["app/app.go<br/>Core[App] + Extensions"]
+    App --> Routes["routes/routes.go<br/>Register(app): bind channels, middleware, hooks"]
+    Routes --> Cmd["domain/*.go<br/>Plain Go commands (core + stdlib only)"]
+    Mod["Modules<br/>database, auth, cache, mail, ..."] -. "read via ctx" .-> Cmd
+    Boot -. "starts & stops" .-> Mod
 ```
 
-One function defines your input, output, validation, and errors. Struct tags map inputs to each transport, and `Build()` checks everything at startup.
+| Concept | Role | Where it lives |
+| --- | --- | --- |
+| **Command** | A function `func(ctx, Input) (Output, core.Err[...])` owning one operation's inputs, validation, logic, and declared errors. | Domain packages (e.g. `hello/greet.go`) |
+| **Channel** | A transport (`web`, `cli`, `mcp`, `ws`, `grpc`, `cron`, `queue`) enabled in `Options.Channels` and bound to commands in `Register`. | Enabled in `bootstrap/bootstrap.go`, bound in `routes/routes.go` |
+| **Module** | A service (`database`, `auth`, `cache`, `mail`, `drive`, `ai`, ...) configured from `.env` and `Configure`, started/stopped with the app, and read by commands via `ctx`. | Imported in `bootstrap/bootstrap.go`, called from commands |
+| **Extension** | A struct embedding `core.Ext[S]` that you embed in `app.App` to add chain methods (like `.Public()` or `.QUEUE(...)`), resolvers, and startup checks (`OnBuild`). | Embedded in `app/app.go`, used in `routes/routes.go` |
 
-## Where to start
+## Core design guarantees
+
+- **Startup compilation.** Struct tags, validation rules, route patterns, resolver graphs, and OpenAPI/MCP/proto schemas compile once in `Build()`. Wiring mistakes fail with `file:line` before a port opens, and request handling runs precompiled plans.
+- **Fail-closed defaults.** Unknown JSON keys fail decoding. Server-side `ext:"..."` dependencies cannot be supplied or overwritten by clients. Undeclared errors and panics are logged internally and sent to callers as a generic `500` / `internal` error.
+- **Zero-dependency core.** `github.com/go-origo/origo` (core, HTTP/OpenAPI, CLI, MCP, WebSocket, Cron, testing) depends only on the Go standard library. Database drivers, auth, sessions, cache, queues, mail, storage, billing, and AI are separate Go modules.
+
+## Reading order
+
+Start here and read in order:
 
 <Cards>
-  <Card title="Quickstart" href="/docs/tutorials/quickstart">
-    Create an app with `origo new`, run it with `origo dev`, and call one command over HTTP, CLI and MCP in two minutes.
+  <Card title="1. Quickstart" href="/docs/tutorials/quickstart">
+    Install the `origo` CLI, scaffold an app, call one command over HTTP, CLI, and MCP, and add a second command.
   </Card>
-  <Card title="The origo command" href="/docs/how-to/origo-command">
-    New apps, live reload, checks, shell completion, and your app's own commands, from one tool.
+  <Card title="2. Core tour" href="/docs/tutorials/build-a-service">
+    Add input validation, typed errors, resolvers, middleware, branches, and tests step by step in one file.
   </Card>
-  <Card title="Tutorials" href="/docs/tutorials/build-a-service">
-    Build a complete service with typed errors, authentication, middleware and tests.
+  <Card title="3. Organize an app" href="/docs/how-to/app-structure">
+    Split the app into `main`, `app`, `bootstrap`, `routes`, and domain packages.
   </Card>
-  <Card title="Core" href="/docs/how-to/inputs-and-validation">
-    Goal-oriented recipes with runnable Go code for validation, errors, middleware, testing, and every transport channel.
-  </Card>
-  <Card title="Reference" href="/docs/reference/configuration">
-    Quick lookup tables for channel configs, struct tags, the 50 validation rules, status and exit codes, and benchmarks.
-  </Card>
-  <Card title="Architecture" href="/docs/explanation/architecture">
-    Understand why Origo compiles pipelines at startup and enforces fail-closed defaults across every channel.
+  <Card title="4. How Origo works" href="/docs/explanation/architecture">
+    Startup compilation, the per-call pipeline, and how extensions and modules fit in.
   </Card>
 </Cards>
 
-## Pick a channel
+## Channels and packages
 
-| Channel | Register with | Guide |
-| --- | --- | --- |
-| HTTP + OpenAPI 3.1 | `.HTTP("POST /todos")` | [Serve HTTP & OpenAPI](/docs/how-to/http-openapi) |
-| CLI | `.CLI("todo create")` | [Build a CLI](/docs/how-to/cli) |
-| MCP | `.MCP("todo_create")` | [Expose MCP tools](/docs/how-to/mcp) |
-| WebSocket | `.WS("todo.create")` | [Serve WebSocket calls](/docs/how-to/websocket) |
-| gRPC | `.GRPC("todo.v1.Todos/Create")` | [Serve unary gRPC](/docs/how-to/grpc) |
-| Cron | `.CRON("@every 1h")` | [Schedule recurring jobs](/docs/how-to/cron) |
-| Queue | `.QUEUE("emails.welcome")` | [Run background jobs](/docs/how-to/queue) |
-| Direct Go call | `.Command(fn)` → `.Call(ctx, in)` | [Middleware & dependencies](/docs/how-to/middleware-and-di) |
-
-## Find a package
-
-Use the import path after `github.com/go-origo/origo/` to find the guide for a package.
-
-| Section | Packages |
+| Area | Guides |
 | --- | --- |
-| Core | [`core`](/docs/how-to/inputs-and-validation), [middleware](/docs/how-to/middleware-and-di), [modules](/docs/how-to/modules), [extensions](/docs/explanation/extensions) |
-| Database | [`database`](/docs/how-to/database/setup), [`database/model`](/docs/how-to/database/models), [`database/migrate`](/docs/how-to/database/migrations), [`database/search`](/docs/how-to/search) |
-| Auth & security | [`auth`](/docs/how-to/auth), [`auth/social`](/docs/how-to/social), [`auth/passkeys`](/docs/how-to/passkeys), [`session`](/docs/how-to/session), [`hash`](/docs/how-to/hash) |
-| Messaging | [`mail`](/docs/how-to/mail), [`sms`](/docs/how-to/sms), [`notification`](/docs/how-to/notifications), [`webhook`](/docs/how-to/webhook) |
-| Storage & media | [`cache`](/docs/how-to/cache), [`drive`](/docs/how-to/drive), [`image`](/docs/how-to/image) |
-| AI | [`ai`](/docs/how-to/ai) (`ai/anthropic`, `ai/openai`, `ai/gemini`, `ai/aitest`) |
-| HTTP client | [`httpclient`](/docs/how-to/httpclient) (`httpclient/httpclienttest`) |
-| Billing & features | [`billing`](/docs/how-to/billing), [`billing/stripe`](/docs/how-to/stripe), [`feature`](/docs/how-to/feature) |
-| Observability | [`log`](/docs/how-to/log), [`tracing`](/docs/how-to/tracing), [`sentry`](/docs/how-to/sentry) |
-| Developer tools | [`cmd/origo`](/docs/how-to/origo-command), [`testing`](/docs/how-to/testing), [`database/dbtest`](/docs/how-to/database/testing) |
-
-## Use a database
-
-```go
-posts, err := model.Query[Post]().
-	Where(db.Eq("published", true)).
-	With("user").
-	OrderByDesc("id").
-	Get(ctx)
-```
-
-Raw SQL, a query builder and generic models over plain structs, sharing one PostgreSQL or SQLite pool and transaction per command. Start with [Connect a database](/docs/how-to/database/setup).
-
-<Callout type="info" title="Go 1.27+ · Zero dependencies">
-The core and built-in channels use only the Go standard library. Install optional modules as you need them. Start with [authentication](/docs/how-to/auth), [background jobs](/docs/how-to/queue), [notifications](/docs/how-to/notifications) or [billing](/docs/how-to/billing).
-
-</Callout>
+| **Channels** | [HTTP & OpenAPI](/docs/how-to/http-openapi), [CLI](/docs/how-to/cli), [MCP](/docs/how-to/mcp), [WebSocket](/docs/how-to/websocket), [gRPC](/docs/how-to/grpc), [Cron](/docs/how-to/cron), [Queue](/docs/how-to/queue) |
+| **Database** | [Connect a database](/docs/how-to/database/setup), [Queries](/docs/how-to/database/queries), [Models](/docs/how-to/database/models), [Migrations](/docs/how-to/database/migrations), [Search](/docs/how-to/search) |
+| **Auth & security** | [Auth](/docs/how-to/auth), [Social login](/docs/how-to/social), [Passkeys](/docs/how-to/passkeys), [Sessions](/docs/how-to/session), [Hash & encryption](/docs/how-to/hash) |
+| **Messaging** | [Mail](/docs/how-to/mail), [SMS](/docs/how-to/sms), [Notifications](/docs/how-to/notifications), [Webhooks](/docs/how-to/webhook) |
+| **Storage & media** | [Cache & rate limits](/docs/how-to/cache), [File storage](/docs/how-to/drive), [Images](/docs/how-to/image) |
+| **AI & HTTP client** | [AI providers](/docs/how-to/ai), [HTTP client](/docs/how-to/httpclient) |
+| **Billing & features** | [Billing](/docs/how-to/billing), [Stripe](/docs/how-to/stripe), [Feature flags](/docs/how-to/feature) |
+| **Observability** | [Logging](/docs/how-to/log), [Tracing](/docs/how-to/tracing), [Sentry](/docs/how-to/sentry) |
+| **Tools & reference** | [`origo` CLI](/docs/how-to/origo-command), [Testing](/docs/how-to/testing), [Installation & packages](/docs/reference/installation), [Configuration reference](/docs/reference/configuration) |

@@ -1,11 +1,13 @@
 ---
 title: Execution pipeline & fail-closed design
-description: Understand the exact per-call input lifecycle, why resolvers cannot be spoofed, and how Origo fails closed.
+description: The exact order in which middleware, hooks, resolvers, transforms, and validation run on every call, and why Origo fails closed.
 ---
 
-## Middleware and hooks
+Every invocation (HTTP, CLI, MCP, WebSocket, gRPC, Cron, Queue, or direct Go `cmd.Call(ctx, in)`) runs through the same compiled pipeline.
 
-Origo runs `With` middleware and `Before` hooks in registration order, from the outermost branch to the command. Each step prepares its own input before running, passes its returned context downstream, and stops execution on error so enclosing middleware observes the failure through `next(ctx)`.
+## Middleware, hooks, and command order
+
+`With` middleware and `Before` hooks run in registration order, from the outermost `.Branch()` inward to the command:
 
 ```mermaid
 flowchart LR
@@ -15,18 +17,19 @@ flowchart LR
     B2 --> W2["With(inner)"]
     W2 --> Cmd["Command(fn)"]
     Cmd -->|"Result / error"| W2
-    W2 -->|"Can retry next(ctx)<br/>reusing memoized resolvers"| W1
+    W2 -->|"Can observe, clean up,<br/>or retry next(ctx)"| W1
     W1 --> Res["Channel response"]
 ```
 
-- Consecutive `Before` hooks run in a tight loop without extra closure frames.
-- `With` middleware wraps all downstream steps, letting you run post-processing, cleanup, or retries around `next(ctx)`.
-- Retrying `next(ctx)` reruns downstream steps while reusing successful resolver values memoized for this invocation.
-- A panic in a downstream hook or command is caught, reported, and surfaced as an error to enclosing middleware.
+- Each step prepares its own typed input before running and passes its returned `context.Context` downstream.
+- Returning a declared error stops the chain immediately; enclosing `With` middleware receives that error from `next(ctx)`.
+- Consecutive `Before` hooks run in a flat loop without extra closure frames.
+- Retrying `next(ctx)` in `With` middleware reruns downstream steps while reusing successful resolver values already memoized for this call.
+- A panic in any downstream hook or command is caught, reported, and returned to enclosing middleware as an error.
 
-## Per-call input lifecycle
+## Per-call input preparation (7 steps)
 
-Every command invocation — over HTTP, CLI, MCP, WebSocket, gRPC, Cron, Queue, or direct Go `Call` — prepares inputs in the exact same seven-step sequence:
+Before a middleware, `Before` hook, or command runs, Origo prepares its input struct in seven steps:
 
 ```mermaid
 flowchart TD
@@ -36,24 +39,26 @@ flowchart TD
     S4 --> S5["5. Re-apply ext fields<br/>(transforms cannot tamper with resolved values)"]
     S5 --> S6["6. Run compiled validate tags<br/>(recursively across structs, pointers, slices, arrays)"]
     S6 --> S7["7. Run Validate(ctx)<br/>(if implemented; maps errors to channel field names)"]
-    S7 --> Run["Execute handler"]
+    S7 --> Run["Execute step"]
 ```
 
-Re-applying `ext` fields after both decoding and `InTransform` guarantees that server-resolved values (such as the authenticated user) can never be overwritten by crafted payloads or buggy normalizers.
+Steps 3 and 5 re-apply every `ext:"..."` field after decoding and again after `InTransform`. Neither a client payload nor a transform method can overwrite a server-resolved value such as the authenticated user.
 
-## Why Origo fails closed
+## Fail-closed invariants
 
-Origo treats ambiguity and misconfiguration as startup or client errors rather than silently falling back:
+Origo treats ambiguous input and misconfiguration as startup or client errors rather than falling back silently:
 
 | Invariant | How Origo enforces it |
 | --- | --- |
-| **No silent unknown fields** | Unknown JSON object keys and unknown protobuf fields fail decoding instead of being silently dropped. |
-| **No spoofed dependencies** | Registered resolver types (`ext:"..."`) cannot appear as client-supplied fields anywhere in an input tree, even nested inside another struct. |
-| **No leaked internal errors** | An undeclared error or panic is logged and reported internally, while external callers receive only a generic `500` / `internal` response. Direct Go `.Call(...)` preserves the original error value for in-process callers. |
-| **Startup policy enforcement** | Extensions combine `.Set(key, value)` (inherited down branches) with `app.OnBuild(func(*core.Info) error)` to reject commands that violate invariants — such as forgetting `.Public()` or authentication. |
+| **No silent unknown fields** | Unknown JSON object keys and unknown protobuf fields fail decoding. |
+| **No spoofed dependencies** | Any Go type provided by `Resolver` or `Decorate` (`ext:"..."`) cannot appear as a client-supplied field anywhere in an input tree, including nested structs. |
+| **No leaked internal errors** | Undeclared errors and panics are logged and reported internally, while external callers receive a generic `500` / `internal` error. Direct Go `.Call(...)` returns the original error. |
+| **Startup policy checks** | Extensions pair `.Set(key, value)` (inherited down branches) with `app.OnBuild(func(*core.Info) error)` to reject commands that violate app-wide rules, such as forgetting `.Public()`. |
 
 ## Shared fields and `InTransform`
 
-Middleware and commands can read the same `json` field when both declare the same name, Go type, and channel tags.
+A middleware and a command can read the same client field (for example `json:"tenant_id"`) when both declare the same name, Go type, and channel tags.
 
-If two *different* input structs share a field and either implements `InTransform`, `Build()` rejects the combination so middleware cannot authorize one transformed value while the command executes on another. When both use the *same* input type, keep `InTransform` pure and deterministic — derive values only from the struct fields themselves, and move anything caller-dependent into a `Resolver`.
+If two different input structs share a field and either implements `InTransform`, `Build()` rejects the combination so middleware cannot check one transformed value while the command runs on another. When both use the same input struct type, keep `InTransform` pure and derive values only from the struct's own fields. Move anything caller-dependent into a `Resolver`.
+
+Next: [Bind & validate inputs](/docs/how-to/inputs-and-validation).

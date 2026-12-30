@@ -1,19 +1,33 @@
 ---
 title: Define & return typed errors
-description: Declare domain failures once and let Origo map them to HTTP statuses, RFC 9457 JSON, gRPC codes, and CLI exit codes.
+description: Declare domain failures in command signatures so Origo maps them to HTTP RFC 9457 responses, CLI exit codes, gRPC codes, MCP, and WebSocket.
 ---
+
+Expected domain failures belong in a command's Go return type. You define plain error structs that embed one of Origo's eight categories, and each channel translates them to its own status or exit code.
+
+Any error not declared in the return type (a plain `error`, a bug, or a panic) is logged internally and sent to external callers as a generic `500` / `internal` error.
 
 ## Define domain error types
 
-Embed a category from `core` (`NotFound`, `Conflict`, `Forbidden`, `Invalid`, `Unauthenticated`, `Limited`, `Unavailable`, or `Timeout`) in a plain struct.
+Embed a category from `core` (`Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, or `Timeout`) in a struct in your domain package:
 
-```go
-type TodoNotFound struct {
-	core.NotFound[TodoNotFound]
+```go title="notes/errors.go"
+package notes
+
+import (
+	"fmt"
+
+	"github.com/go-origo/origo/core"
+)
+
+type NoteNotFound struct {
+	core.NotFound[NoteNotFound]
+	ID int `json:"id"`
 }
 
 type NoCredit struct {
 	core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
+	Balance                  int `json:"balance"`
 }
 
 type NameTaken struct {
@@ -26,20 +40,59 @@ func (e NameTaken) Error() string {
 }
 ```
 
-- `code:"..."` sets the stable machine-readable error code (defaults to snake_case of the struct name).
-- `http:"status=..."` overrides the default HTTP status for that category.
-- Exported `json` fields become structured fields in HTTP problem details and WebSocket `data`.
+- `code:"..."` sets the machine-readable code (defaults to `snake_case` of the struct name, such as `note_not_found`).
+- `message:"..."` sets the default message, or implement `Error() string` for dynamic messages.
+- `http:"status=..."` overrides the HTTP status code when only HTTP needs a different status (here `402 Payment Required`), while other channels keep the embedded category (`Forbidden`).
+- Exported `json` fields are serialized in HTTP `application/problem+json` bodies and WebSocket `data` payloads.
+
+## Declare errors in command signatures
+
+List the errors a command can return with `core.NoErrors`, `core.Err[A]`, or `core.Err2[A, B]` through `core.Err8[...]`:
+
+```go title="notes/create.go"
+package notes
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type CreateInput struct {
+	Title string `json:"title" validate:"required,max=80"`
+}
+
+type Note struct {
+	Title string `json:"title"`
+}
+
+func Create(_ context.Context, in CreateInput) (Note, core.Err2[NoCredit, NameTaken]) {
+	if in.Title == "premium" {
+		return Note{}, NoCredit{Balance: 0}
+	}
+	if in.Title == "welcome" {
+		return Note{}, NameTaken{Name: in.Title}
+	}
+	return Note{Title: in.Title}, nil
+}
+```
+
+`core.Err[...]` accepts only types that embed a `core` category or `core.ErrOf`, so uncategorized error types will not compile in a signature. Returning an ordinary `error` (such as a database failure) still works because `core.Result` is an `error`: Origo logs it and replies with `500` / `internal`.
 
 ## Define your own error kind
 
-When none of the 8 categories names the failure, define a kind. It has its own name, HTTP status and exit code, and a **base** category that channels and clients fall back on.
+When none of the eight categories fits and you want a dedicated category name and CLI exit code, define a `core.ErrKind` and embed `core.ErrOf[T]`. Every custom kind names one of the eight built-in categories as its `Base` so channels and clients that do not recognize it can fall back cleanly:
 
-```go
+```go title="billing/errors.go"
+package billing
+
+import "github.com/go-origo/origo/core"
+
 var PaymentRequired = core.ErrKind{
 	Name: "payment_required",
-	Base: core.CategoryForbidden, // required: what an unaware client should do
-	HTTP: 402,                    // optional, else Base's status (403)
-	Exit: 10,                     // optional, else Base's exit code (4)
+	Base: core.CategoryForbidden, // fallback category for unaware clients
+	HTTP: 402,                    // optional; defaults to Base's status (403)
+	Exit: 10,                     // optional (10-125); defaults to Base's exit code (4)
 }
 
 type NoCredit struct {
@@ -48,30 +101,7 @@ type NoCredit struct {
 }
 
 func (NoCredit) Kind() core.ErrKind { return PaymentRequired }
-```
 
-Use it like any other failure:
-
-```go
-func Pay(ctx context.Context, in PayInput) (Receipt, core.Err2[NoCredit, OrderNotFound]) {
-	if balance < in.Amount {
-		return Receipt{}, NoCredit{Balance: balance}
-	}
-	// ...
-}
-```
-
-| Channel | Client sees |
-| --- | --- |
-| HTTP | `402` + `{"title":"Payment Required","status":402,"code":"no_credit","detail":"no credit left","balance":3}` |
-| CLI | exit code `10`, message `no credit left` |
-| WebSocket | `{"error":{"base":"forbidden","category":"payment_required","code":"no_credit",...}}` |
-| gRPC | the base category's code: `PermissionDenied` |
-| MCP, `Call`, `origotest` | category `payment_required`, code `no_credit` |
-
-Several failures can share one kind: each one's `Kind()` returns the same `ErrKind` variable.
-
-```go
 type CardDeclined struct {
 	core.ErrOf[CardDeclined] `message:"card declined"`
 }
@@ -79,9 +109,28 @@ type CardDeclined struct {
 func (CardDeclined) Kind() core.ErrKind { return PaymentRequired }
 ```
 
-An error returned by a channel, such as `app.Exec`, is a `*core.Error`. Read the kind back from it (a direct `Call` returns your `NoCredit` value):
+Use `NoCredit` or `CardDeclined` in any command signature like a built-in error:
 
-```go
+```go title="billing/pay.go"
+func Pay(_ context.Context, in PayInput) (Receipt, core.Err2[NoCredit, CardDeclined]) {
+	if in.Amount > 100 {
+		return Receipt{}, NoCredit{Balance: 100}
+	}
+	return Receipt{Paid: in.Amount}, nil
+}
+```
+
+| Channel | Client output for `NoCredit{Balance: 3}` |
+| --- | --- |
+| HTTP | `402` + `{"title":"Payment Required","status":402,"code":"no_credit","detail":"no credit left","balance":3}` |
+| CLI | exit code `10`, stderr `no credit left` |
+| WebSocket | `{"error":{"base":"forbidden","category":"payment_required","code":"no_credit",...}}` |
+| gRPC | `Base`'s code: `PermissionDenied` |
+| MCP, `Call`, `origotest` | category `payment_required`, code `no_credit` |
+
+When inspecting an error returned by a channel (`app.Exec`), unwrap `*core.Error` (a direct Go `.Call(...)` returns your `NoCredit` value directly):
+
+```go title="billing/pay_test.go"
 if e, ok := errors.AsType[*core.Error](err); ok {
 	fmt.Println(e.Category) // payment_required
 	fmt.Println(e.Base())   // forbidden
@@ -91,132 +140,55 @@ if e, ok := errors.AsType[*core.Error](err); ok {
 }
 ```
 
-`Build()` rejects a kind whose `Name` is not `a-z0-9_` or is a built-in category, whose `Base` is not one of the 8 categories, whose `HTTP` is outside 400–599, whose `Exit` is outside 10–125, or a name defined twice with different settings.
+## Attach response headers to an error
 
-## Declare errors in command signatures
+Tag fields with `http:"header=..."` on an error struct to write HTTP response headers when that failure occurs:
 
-List the error types a command can return with `core.NoErrors`, `core.Err[A]`, or `core.Err2[A, B]` through `core.Err8[...]`.
+```go title="api/errors.go"
+package api
 
-```go
-func (s *Service) Create(ctx context.Context, in CreateTodo) (Todo, core.Err2[NoCredit, NameTaken]) {
-	if s.credits == 0 {
-		return Todo{}, NoCredit{}
-	}
-	if s.exists(in.Title) {
-		return Todo{}, NameTaken{Name: in.Title}
-	}
-	return s.save(ctx, in), nil
-}
-```
+import "github.com/go-origo/origo/core"
 
-Any undeclared error or panic is logged and returned to external callers as a generic `500` / `internal` error so internal details never leak.
-
-## Attach headers to an error response
-
-Tag fields with `http:"header=..."` on an error struct to send headers automatically when that error occurs:
-
-```go
 type RateLimited struct {
 	core.Limited[RateLimited]
 	RetryAfter int `http:"header=Retry-After"`
 }
 ```
 
-For rate limits, the [`cache` module](/docs/how-to/cache#limit-a-command) has this error and the middleware that returns it.
+For rate limiting, the [`cache` module](/docs/how-to/cache#limit-a-command) provides this error and its middleware.
 
 ## Report field-level validation errors
 
-When a check spans several fields, return `core.ValidationErrors` from the input's `Validate(context.Context) error` method. Each `core.FieldError` names a field (by its JSON name) and a message. Field names are mapped to each channel's parameter or flag name.
+When a cross-field check fails inside `Validate(context.Context) error`, return `core.ValidationErrors` so clients receive the same shape as built-in `validate` tags (`400`, `code: "invalid_input"`, and `errors: [...]`). See [Validate across multiple fields](/docs/how-to/inputs-and-validation#validate-across-multiple-fields).
 
-```go
-func (in *WindowInput) Validate(context.Context) error {
-	if in.End <= in.Start {
-		return core.ValidationErrors(core.FieldError{Field: "end", Message: "must be after start"})
-	}
-	return nil
-}
-```
+## Trace a 500 response back to server logs
 
-Clients get the same shape as the built-in validation errors, with category `invalid` and code `invalid_input`:
+Add `middleware.RequestID()` to `web.Config.Middleware` in `bootstrap/bootstrap.go`:
 
-```json
-{
-  "title": "Bad Request",
-  "status": 400,
-  "code": "invalid_input",
-  "detail": "the input is not valid",
-  "errors": [{ "field": "end", "message": "must be after start" }]
-}
-```
-
-See [Inputs & validation](/docs/how-to/inputs-and-validation#validate-across-multiple-fields).
-
-## Find the log entry for a 500 response
-
-Add `RequestID` from `github.com/go-origo/origo/web/middleware` to your HTTP configuration.
-
-```go
+```go title="bootstrap/bootstrap.go"
 web.New(web.Config{
+	Addr: "127.0.0.1:8080",
 	Middleware: []func(http.Handler) http.Handler{
 		middleware.RequestID(),
 	},
 })
 ```
 
-When a command returns an internal error, the client sees `internal error` and an `X-Request-Id` response header. Search your server logs for the same value in `request_id` to find the original error.
+When an undeclared error returns `500` (`internal error`), the response carries an `X-Request-Id` header matching the `request_id` field in server logs.
 
-## What you can and can't customize
+## What you can customize and what `Build()` checks
 
-**Every client-visible error has a category.** It embeds exactly one of the 8 categories (`Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`) or `core.ErrOf` for [your own kind](#define-your-own-error-kind), which always names one of the 8 as its base. `core.Failure` has an unexported method, so only these types satisfy it, and `core.Err[...]` accepts only types that implement `core.Failure` (anything else does not compile).
-
-**Any other error is never shown to clients.** A plain `error` (such as `errors.New("db down")`), an error that the command did not declare, or a panic is logged and sent as `500` / `internal` with the message `internal error`. A direct `.Call(...)` in Go still returns the original value.
-
-You **can** customize, per error type:
-
-| What | How |
+| Customizable per error type | How |
 | --- | --- |
-| Machine-readable code | `code:"..."` on the embedded category (default: snake_case of the type name) |
-| Human-readable message | `message:"..."` on the embedded category, or your own `Error()` method |
-| HTTP status | `http:"status=..."` on the embedded category: one status between 400 and 599 |
-| Category, exit code | a [custom kind](#define-your-own-error-kind) with `core.ErrOf` |
-| Response headers | Fields tagged `http:"header=..."` |
-| Extra body fields | Exported fields tagged `json:"..."` (problem details on HTTP, `data` on WebSocket) |
+| Machine-readable code | `code:"..."` (must match `^[a-z][a-z0-9_]*$`; cannot reuse reserved codes like `internal` or `invalid_input`) |
+| Human-readable message | `message:"..."` or `Error() string` |
+| HTTP status | `http:"status=..."` (`400`-`599`) |
+| Custom category & CLI exit code | `core.ErrKind` + `core.ErrOf` (`Exit` in `10`-`125`) |
+| Response headers | `http:"header=..."` fields |
+| Extra body fields | `json:"..."` fields (cannot reuse RFC 9457 keys `type`, `title`, `status`, `code`, `detail`, `errors`, `instance`) |
 
-You **can't** customize:
+gRPC status codes, built-in exit codes (`1`-`9`), and each channel's wire envelope stay fixed across apps. Breaking any rule above fails `Build()` with a message naming the offending type.
 
-- the gRPC status of a category (a custom kind uses its base's), or the exit codes of the 8 built-in categories (see the [error mapping reference](/docs/reference/error-mapping))
-- the response envelope: RFC 9457 `application/problem+json` on HTTP, the `error` object on WebSocket, a tool result with `isError: true` and the message as text on MCP, the status code and details on gRPC
+See the [error mapping reference](/docs/reference/error-mapping) for the full cross-channel status and exit code table.
 
-### Only the HTTP status differs
-
-If only the status changes, override it on the closest category instead of defining a kind:
-
-```go
-type NoCredit struct {
-	core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
-	Balance int `json:"balance"`
-}
-```
-
-```json
-{"title": "Payment Required", "status": 402, "code": "no_credit", "detail": "no credit left", "balance": 3}
-```
-
-Other channels still use the category: gRPC returns `PermissionDenied` and the CLI uses the `Forbidden` exit code. Use `code` to tell clients exactly what happened, or a [custom kind](#define-your-own-error-kind) for a category and exit code of its own.
-
-### Rules checked at `Build()`
-
-An error type that breaks one of these rules makes `Build()` fail with a message that names the type:
-
-- It must be a struct (not a pointer or an interface) and embed exactly one category or `core.ErrOf`, by value.
-- The code uses only `a-z`, `0-9` and `_`, and starts with a letter: `main.BadCode has the code "Bad-Code": use only a-z, 0-9 and _`.
-- The code is not one of the reserved built-in codes: `internal`, `invalid_input`, `invalid_args`, `invalid_body`, `body_too_large`, `unsupported_body`, `unknown_command`, `aborted`, `bad_request`, `unknown_method`, `shutting_down`, `busy`.
-- `http:"status=..."` is between 400 and 599: `http:"status=302": wrong status "302"`.
-- Body field names do not repeat (`main.Dup has duplicate error body field "x"`), and do not use the RFC 9457 member names `type`, `title`, `status`, `code`, `detail`, `errors` or `instance`.
-- Every exported field has either a `json` tag or a channel tag such as `http:"header=..."`.
-
-## Map errors to CLI exit codes
-
-`origo.Run` does this for you: when the command or a server fails, it prints the error to stderr and exits with `core.ExitCode(err)`, so a typed failure such as `NotFound` gives the same exit code on every run.
-
-See the [error mapping reference](/docs/reference/error-mapping) for the complete status and exit code table across all channels.
+Next: [Middleware, hooks & resolvers](/docs/how-to/middleware-and-di).
