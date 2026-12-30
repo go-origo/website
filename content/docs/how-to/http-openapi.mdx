@@ -1,95 +1,171 @@
 ---
 title: Serve HTTP & OpenAPI
-description: Expose typed routes over net/http with OpenAPI 3.1.0, Swagger UI, custom headers/status codes, and raw handlers.
+description: Bind commands to net/http routes with OpenAPI 3.1.0, Swagger UI, custom headers and status codes, CORS, redirects, and raw handlers.
 ---
 
-## Register HTTP routes
+The `web` channel serves your Origo commands over `net/http`, generates OpenAPI 3.1.0 from their Go structs, and formats failures as RFC 9457 `application/problem+json`.
 
-```go
-type ReadTodo struct {
+## Smallest example
+
+Tag HTTP inputs (`path=`, `query=`, `header=`, `cookie=`) on your command struct and bind the route in `routes/routes.go`:
+
+```go title="notes/read.go"
+package notes
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type ReadInput struct {
 	ID int `http:"path=id" validate:"gte=1"`
 }
 
-type Todo struct {
+type Note struct {
 	ID    int    `json:"id"`
 	Title string `json:"title"`
 }
 
-func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
-	return Todo{ID: in.ID, Title: "Buy milk"}, nil
+func Read(_ context.Context, in ReadInput) (Note, core.NoErrors) {
+	return Note{ID: in.ID, Title: "Example note"}, nil
 }
-
-origo.Run(origo.Options[core.App]{
-	Channels: []core.Channel{web.New(web.Config{Addr: ":8080", Title: "Todos"})},
-	Register: func(app *core.App) {
-		app.HTTP("GET /todos/{id}").Command(Read)
-	},
-})
 ```
 
-Path parameters support standard Go patterns including wildcards (`GET /files/{rest...}`). See [web.Config](/docs/reference/configuration#http-webconfig) for timeouts, body limits, and middleware options.
-
-## Describe operations
-
-`Doc` fills the command's OpenAPI operation. `Summary` and `Description` also show up in CLI help, MCP tool descriptions, and WebSocket `$methods`:
-
-```go
-app.HTTP("GET /todos/{id}").
-	Doc(core.Doc{
-		Summary:     "Read a todo",
-		Description: "Returns one todo by ID.",
-		OperationID: "readTodo",
-		Tags:        []string{"todos"},
-	}).
-	Command(Read)
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.HTTP("GET /notes/{id}").Command(notes.Read)
+}
 ```
 
-OpenAPI client generators use `OperationID` to name functions and `Tags` to group them, for example one file per tag. Empty or repeated tags fail at `Build()`. `Doc` describes a single command: calling it before `.Branch()` fails at `Build()`.
+Path patterns follow Go `net/http` syntax including wildcards (`GET /files/{rest...}`).
+
+## Setup
+
+`web` ships in the root `origo` module. Add `web.New` to `Options.Channels` in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "Notes",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+		},
+		Register: routes.Register,
+	}
+}
+```
+
+OpenAPI 3.1.0 is served at `GET /openapi.json` and Swagger UI at `GET /docs`. See [web.Config](/docs/reference/configuration#http-webconfig) for timeouts, body limits, and HTTP middleware.
+
+## Describe operations for OpenAPI
+
+For a named function such as `notes.Read`, the default OpenAPI tag is `notes` and operation ID is `notes.Read`. Override metadata in `routes/routes.go` (`Summary` and `Description` also appear in CLI help, MCP tools, and WebSocket `$methods`):
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.HTTP("GET /notes/{id}").
+		Doc(core.Doc{
+			Summary:     "Read a note",
+			Description: "Returns one note by ID.",
+			OperationID: "readNote",
+			Tags:        []string{"notes"},
+		}).
+		Command(notes.Read)
+}
+```
+
+Empty or duplicate tags fail at `Build()`, and `Doc` applies to a single command (not `.Branch()`).
 
 ## Customize status codes, headers, and cookies
 
-Tag output struct fields to control HTTP status codes, headers, cookies, or raw payloads (`result:"*"`):
+Tag fields on an output struct to control the HTTP status code, headers, cookies, and response body (`result:"*"`):
 
-```go
-type CreatedTodo struct {
+```go title="notes/create.go"
+type CreatedNote struct {
 	Status   int          `http:"status=201"`
 	Location string       `http:"header=Location"`
 	Cookie   *http.Cookie `http:"header=Set-Cookie"`
-	Body     Todo         `result:"*"`
+	Body     Note         `result:"*"`
 }
 ```
 
-Output header fields are omitted when zero. Use a pointer field (`*int`, `*bool`) when you need to send an explicit `0` or `false`:
+Zero header fields are omitted; use a pointer (`*int`, `*bool`) to send an explicit `0` or `false`:
 
-```go
+```go title="notes/list.go"
 type Page struct {
 	Remaining *int   `http:"header=X-Remaining"` // &zero sends "0"; nil omits header
-	Items     []Todo `result:"*"`
+	Items     []Note `result:"*"`
 }
 ```
 
 To set headers dynamically from middleware or commands (including on error replies), call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)`.
 
-## Enable Swagger UI or a custom docs renderer
+## Redirect after a write
 
-OpenAPI 3.1.0 is served automatically at `GET /openapi.json`. Turn on interactive Swagger UI at `/docs` by setting `Docs`:
+Configure `APP_URL` and `APP_FRONTEND_URL` in `.env` so redirect targets never depend on the request's `Host` header, then return `core.Redirect` using `origo.FrontendURL(ctx, path)` or `origo.URL(ctx, path)`:
 
-```go
+```dotenv title=".env"
+APP_URL=https://api.example.com
+APP_FRONTEND_URL=https://app.example.com
+```
+
+```go title="invoices/open.go"
+func Open(ctx context.Context, in OpenInput) (core.Redirect, core.NoErrors) {
+	link, err := origo.FrontendURL(ctx, "/invoices/"+url.PathEscape(in.ID))
+	return core.Redirect{URL: link, Status: http.StatusSeeOther}, err
+}
+```
+
+HTTP responds with a `Location` header and no body (`302` by default, `303` after a `POST`). Other channels return the URL string.
+
+## CORS and health checks
+
+By default, browsers may call `/api/*` from any origin without credentials. For a frontend sending session cookies, list its origin in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
 web.New(web.Config{
-	Title: "Todos",
-	Docs:  &web.DocsConfig{}, // serves Swagger UI at /docs
+	Addr:   "127.0.0.1:8080",
+	Health: "/up",
+	CORS: web.CORSConfig{
+		Paths:            []string{"api/*"},
+		AllowedOrigins:   []string{"https://app.example.com"},
+		AllowCredentials: true,
+	},
 })
 ```
 
-Customize the path, assets, or render your own docs UI with a custom `DocsRenderer`:
+- CORS answers `OPTIONS` preflights before `web.Config.Middleware`. Set `DisableCORS: true` if a reverse proxy owns CORS headers.
+- `Health: "/up"` (or `HTTP_HEALTH=/up`) answers `GET` and `HEAD` with `200` before CORS, tracing, and middleware, without touching the database or appearing in OpenAPI.
 
-```go
+## Export OpenAPI and customize Swagger UI
+
+Export the OpenAPI document without starting a server via `origo openapi:dump` or `web.Spec(app)`:
+
+```bash
+origo openapi:dump -o openapi.json
+origo openapi:dump --ts web/src/api.d.ts
+```
+
+```go title="tools/export.go"
+app, err := origo.New(bootstrap.Options())
+if err != nil {
+	return err
+}
+defer app.Close(ctx)
+
+specBytes, err := web.Spec(app)
+```
+
+Customize Swagger UI or set `OpenAPIPath: "-"` to hide `/openapi.json` while keeping `web.Spec(app)` working:
+
+```go title="bootstrap/bootstrap.go"
 web.New(web.Config{
-	Title: "Todos",
+	Addr: "127.0.0.1:8080",
 	Docs: &web.DocsConfig{
 		Path: "/swagger",
 		Renderer: web.SwaggerUI(web.SwaggerConfig{
-			Title:     "Todos Console",
+			Title:     "Notes Console",
 			BundleURL: "/assets/swagger-ui-bundle.js",
 			CSSURL:    "/assets/swagger-ui.css",
 		}),
@@ -97,79 +173,61 @@ web.New(web.Config{
 })
 ```
 
-For a named function such as `orders.List`, the default tag is `orders` and the operation ID is `orders.List`. Set either field in `core.Doc` to control how the operation appears in the documentation and generated clients.
-
-```go
-app.HTTP("GET /orders").
-	Doc(core.Doc{Tags: []string{"Sales"}, OperationID: "listOrders"}).
-	Command(orders.List)
-```
-
-To export the OpenAPI JSON programmatically (e.g., for TypeScript codegen or contract tests) without starting a server:
-
-```go
-specBytes, err := web.Spec(app)
-```
-
-From the command line, every app answers the built-in `openapi:dump`, and the [`origo` command](/docs/how-to/origo-command) can turn the document into TypeScript types with `openapi-typescript`, through `bunx`, `pnpm dlx` or `npx`:
-
-```bash
-origo openapi:dump -o openapi.json
-origo openapi:dump --ts web/src/api.d.ts
-```
-
 See [Inspect an app](/docs/how-to/inspect-an-app#export-openapi-and-proto-files).
 
-To disable the public `/openapi.json` route while keeping `web.Spec(app)` working, set `OpenAPIPath: "-"`.
-
 <Callout type="warn">
-  Never call <code>web.Spec(app)</code>, <code>web.Handler(app)</code>, or <code>app.Build()</code> inside an <code>OnBuild</code> or <code>OnOpenAPI</code> hook — use the argument passed to the hook instead.
+  Never call <code>web.Spec(app)</code>, <code>web.Handler(app)</code>, or <code>app.Build()</code> inside an <code>OnBuild</code> or <code>OnOpenAPI</code> hook. Use the argument passed to the hook instead.
 </Callout>
 
-## Override limits and timeouts per command
+## Advanced: per-command limits, hidden routes, raw handlers, and shutdown
 
-Pass options after the HTTP route to change the limits for that command:
+### Override limits and timeouts per command
 
-```go
-app.HTTP("POST /imports", web.MaxBody(50 << 20), web.ReadTimeout(5*time.Minute)).
-	Command(importTodos)
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.HTTP("POST /imports", web.MaxBody(50<<20), web.ReadTimeout(5*time.Minute)).
+		Command(notes.Import)
 
-app.HTTP("GET /todos/export", web.WriteTimeout(30*time.Second)).
-	Command(exportCSV)
+	app.HTTP("GET /notes/export", web.WriteTimeout(30*time.Second)).
+		Command(notes.ExportCSV)
+}
 ```
 
-The timeouts are applied with `http.ResponseController` once the route matches, so header parsing stays under the server's timeouts. If a `Config.Middleware` wraps the `ResponseWriter` without an `Unwrap` method, the controller cannot reach the connection and the server's timeouts stay in force. All options are in the [configuration reference](/docs/reference/configuration#per-command-overrides).
+Per-command timeouts use `http.ResponseController` after routing, so header parsing stays under `ReadHeaderTimeout`. Custom `web.Config.Middleware` wrapping `http.ResponseWriter` must implement `Unwrap()`. See [Per-command overrides](/docs/reference/configuration#per-command-overrides).
 
-## Hide a command from OpenAPI
+### Hide routes from OpenAPI
 
-`Undocumented()` keeps a route working but leaves it out of the OpenAPI document, along with any schema only it uses. On a branch it hides every command in it:
+`web.Undocumented()` omits a route (or whole branch) and its private schemas from `/openapi.json` and generated clients while keeping auth, validation, and middleware active:
 
-```go
-internal := app.HTTP("/internal", web.Undocumented()).Branch()
-internal.HTTP("GET /stats").Command(stats)
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	internal := app.HTTP("/internal", web.Undocumented()).Branch()
+	internal.HTTP("GET /stats").Command(ops.Stats)
+}
 ```
 
-Hidden routes are not part of the public contract, so a generated client never calls them. They still run authentication, validation and middleware like any other command.
+### Mount a raw `http.Handler`
 
-## Mount a raw `http.Handler`
+Close an `.HTTP(...)` chain with `.Handler(h)` for static files, custom streaming, or legacy `http.Handler` code (omitted from OpenAPI; pass `web.MaxBody(n)` if you want `web` to cap `r.Body`):
 
-Close an `.HTTP(...)` chain with `.Handler(h)` for health checks, static files, or streaming endpoints. Attached HTTP middleware still runs, and the route is omitted from OpenAPI.
-
-```go
-health := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-	_, _ = io.WriteString(w, "ok\n")
-})
-
-app.HTTP("GET /healthz").Handler(health)
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	ping := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	app.HTTP("GET /ping").Handler(ping)
+}
 ```
 
-Because `web` does not read the body for raw handlers, `Config.MaxBodyBytes` does not apply to them. Pass `web.MaxBody(n)` to `HTTP` to have `web` wrap `r.Body` with `http.MaxBytesReader`, or cap it yourself.
+### Mount inside an existing router
 
-## Mount inside an existing router
+```go title="main.go"
+app, err := origo.New(bootstrap.Options())
+if err != nil {
+	return err
+}
+defer app.Close(ctx)
 
-Use `web.Handler(app)` to get a standard `http.Handler` without opening a socket:
-
-```go
 h, err := web.Handler(app)
 if err != nil {
 	return err
@@ -177,9 +235,9 @@ if err != nil {
 mux.Handle("/api/", http.StripPrefix("/api", h))
 ```
 
-## Error responses (RFC 9457)
+### Error responses (RFC 9457) and shutdown
 
-Validation failures, typed errors, and unmatched routes (`404` / `405`) automatically return `application/problem+json`:
+Validation failures, declared domain errors, and unmatched routes (`404` / `405`) return `application/problem+json`:
 
 ```json
 {
@@ -191,50 +249,4 @@ Validation failures, typed errors, and unmatched routes (`404` / `405`) automati
 }
 ```
 
-## Graceful shutdown
-
-On `SIGINT` or `SIGTERM`, `app.Run()` stops accepting new connections and waits up to `ShutdownTimeout` (default `10s`) for in-flight HTTP requests and mounted WebSocket connections to finish before cancelling contexts.
-
-## Serve a frontend on another origin
-
-By default browsers can call paths under `/api/` from any origin without credentials. For a frontend that sends session cookies, list its origin explicitly:
-
-```go
-web.New(web.Config{
-	Health: "/up",
-	CORS: web.CORSConfig{
-		Paths: []string{"api/*"},
-		AllowedOrigins: []string{"https://app.example.com"},
-		AllowCredentials: true,
-	},
-}),
-```
-
-CORS answers preflight requests before middleware. Configure session and cross-origin protection separately. Use `DisableCORS: true` when a proxy sets these headers.
-
-```bash
-curl -i http://localhost:8080/up
-curl -i -X OPTIONS http://localhost:8080/api/orders \
-  -H 'Origin: https://app.example.com' \
-  -H 'Access-Control-Request-Method: POST'
-```
-
-GET and HEAD on `/up` return 200 before middleware, tracing and CORS. This checks that the process responds. It skips the database and stays out of OpenAPI. Set `HTTP_HEALTH` to change the path. Leave `Health` empty to omit it.
-
-## Redirect after a write
-
-Set the public addresses once. Build links from the app configuration so a request's Host header cannot change their destination.
-
-```dotenv
-APP_URL=https://api.example.com
-APP_FRONTEND_URL=https://app.example.com
-```
-
-```go
-func OpenInvoice(ctx context.Context, in OpenInput) (core.Redirect, core.NoErrors) {
-	link, err := origo.FrontendURL(ctx, "/invoices/"+url.PathEscape(in.ID))
-	return core.Redirect{URL: link, Status: http.StatusSeeOther}, err
-}
-```
-
-Use `origo.URL(ctx, path)` for an API link. HTTP sends a Location header with no body, 302 by default or 303 to follow a POST with a GET. Other channels return the URL. Both helpers require an invocation context.
+On `SIGINT` or `SIGTERM`, `app.Run()` stops accepting connections and waits up to `ShutdownTimeout` (default `10s`) for in-flight requests and mounted WebSockets before cancelling contexts.

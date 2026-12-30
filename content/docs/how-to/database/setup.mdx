@@ -3,9 +3,49 @@ title: Connect a database
 description: Add the database module to an app, point it at PostgreSQL or SQLite with DATABASE_URL, and query it from any command.
 ---
 
+The `database` module manages PostgreSQL and SQLite connection pools, transactions, and queries through each command's `ctx`.
+
+Every database call takes the command's `ctx`, which selects the app's pool and joins any active [`db.Transaction`](/docs/how-to/database/transactions):
+
+```go title="posts/list.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+)
+
+type Post struct {
+	ID        int64
+	Title     string
+	Published bool
+}
+
+type PostList struct {
+	Items []Post `json:"items"`
+}
+
+func List(ctx context.Context, _ core.NoInput) (PostList, core.NoErrors) {
+	items, err := model.Query[Post]().Where(db.Eq("published", true)).Get(ctx)
+	if err != nil {
+		return PostList{}, err
+	}
+	return PostList{Items: items}, nil
+}
+```
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.HTTP("GET /posts").CLI("posts").MCP("posts_list").Command(posts.List)
+}
+```
+
 ## Install
 
-The query builder, models and schema builder live in the root module. The drivers (PostgreSQL on pgx, SQLite in pure Go) and the migration runner (Goose) are separate modules, so your `go.mod` only gets them when you import them.
+The query builder, models, and schema builder live in the root module. The drivers (PostgreSQL on pgx, SQLite in pure Go) and the migration runner (Goose) live in separate modules, so your `go.mod` only pulls them in when you import them.
 
 ```bash
 go get github.com/go-origo/origo/database/postgres
@@ -14,19 +54,25 @@ go get github.com/go-origo/origo/database/migrate   # optional, for migrations
 
 This page uses PostgreSQL. For a file or in-memory database without a server, see [Use SQLite](#use-sqlite).
 
-## Configure the module
+Importing `github.com/go-origo/origo/database` registers the `database` module in every app. Import the driver in `bootstrap/bootstrap.go` and set `DATABASE_URL` in `.env`:
 
-Importing `github.com/go-origo/origo/database` registers the `database` module in every app. Import the driver and set `DATABASE_URL`:
+```go title="bootstrap/bootstrap.go"
+package bootstrap
 
-```go title="bootstrap/options.go"
 import (
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	_ "github.com/go-origo/origo/database/postgres"
+	"github.com/go-origo/origo/web"
+
+	"example.com/blog/app"
+	"example.com/blog/routes"
 )
 
-func Options() origo.Options[core.App] {
-	return origo.Options[core.App]{
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name:     "blog",
 		Channels: []core.Channel{web.New(web.Config{Addr: ":8080"})},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).MaxConnections = 20
@@ -41,28 +87,156 @@ DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
 DATABASE_MAX_CONNECTIONS=20
 ```
 
-- One pool per app, opened lazily: startup never connects.
-- `origo.Run` closes the pool on exit. With `origo.New`, call `app.Close(ctx)`.
-- An app without `DATABASE_URL` keeps the module dormant: every call returns `db.ErrNotConfigured`.
-- With `Options.EnvPrefix = "BLOG_"`, the variable becomes `BLOG_DATABASE_URL`.
+Each app owns one connection pool, opened lazily so startup never connects to the server. `origo.Run` closes the pool on exit; when using `origo.New`, call `app.Close(ctx)`. An app without `DATABASE_URL` keeps the module dormant and every database call returns `db.ErrNotConfigured`. With `Options.EnvPrefix = "BLOG_"`, the variable name becomes `BLOG_DATABASE_URL`.
 
 All settings are in [Configuration → Database](/docs/reference/configuration#database-dbconfig).
 
+## Choose an API
+
+The three query APIs share the same pool, transaction, and error categories, so you can mix them in the same command.
+
+<Tabs items={['Raw SQL', 'Table builder', 'Model']}>
+  <Tab value="Raw SQL">
+    ```go title="posts/list.go"
+    type Summary struct {
+    	ID    int64
+    	Title string
+    }
+
+    func ListRaw(ctx context.Context) ([]Summary, error) {
+    	var rows []Summary
+    	err := db.Select(ctx, &rows,
+    		"SELECT id, title FROM posts WHERE published = $1 ORDER BY id DESC", true)
+    	return rows, err
+    }
+    ```
+
+    Use raw SQL for existing queries and database-specific syntax the builder does not model.
+  </Tab>
+  <Tab value="Table builder">
+    ```go title="posts/list.go"
+    type Summary struct {
+    	ID    int64
+    	Title string
+    }
+
+    func ListTable(ctx context.Context) ([]Summary, error) {
+    	var rows []Summary
+    	err := db.Table("posts").
+    		Select("id", "title").
+    		Where(db.Eq("published", true)).
+    		OrderByDesc("id").
+    		Get(ctx, &rows)
+    	return rows, err
+    }
+    ```
+
+    Use the table builder for projections, joins, aggregates, and set-based writes. See [Build queries](/docs/how-to/database/queries).
+  </Tab>
+  <Tab value="Model">
+    ```go title="posts/list.go"
+    func ListModels(ctx context.Context) ([]Post, error) {
+    	return model.Query[Post]().
+    		Where(db.Eq("published", true)).
+    		OrderByDesc("id").
+    		Get(ctx)
+    }
+    ```
+
+    Use models for domain records, relationships, and soft deletes. See [Work with models](/docs/how-to/database/models).
+  </Tab>
+</Tabs>
+
+## Turn database errors into typed errors
+
+Database errors match sentinel categories with `errors.Is`. None of them reaches a client directly: declare the failures a command may return as [typed errors](/docs/how-to/typed-errors) and map database errors to them.
+
+```go title="posts/show.go"
+package posts
+
+import (
+	"context"
+	"errors"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+)
+
+type PostNotFound struct {
+	core.NotFound[PostNotFound]
+}
+
+type ShowInput struct {
+	ID int64 `http:"path=id"`
+}
+
+func Show(ctx context.Context, in ShowInput) (Post, core.Err[PostNotFound]) {
+	post, err := model.Find[Post](ctx, in.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		return Post{}, PostNotFound{}
+	}
+	if err != nil {
+		return Post{}, err // undeclared: logged, the client receives a generic 500
+	}
+	return post, nil
+}
+```
+
+| Category | Returned when |
+| --- | --- |
+| `db.ErrNotFound` | `Find`, `First`, `SelectOne`, or `Sole` finds no row (also matches `sql.ErrNoRows`) |
+| `db.ErrMultipleRows` | `Sole` finds more than one row |
+| `db.ErrConflict` | a unique or exclusion constraint fails (SQLSTATE `23505`, `23P01`) |
+| `db.ErrMissingWhere` | a bulk `Update` or `Delete` has no `Where` and no `AllowGlobal()` |
+| `db.ErrUnknownColumn` / `db.ErrUnknownRelation` | a model query names a column or relationship the struct lacks |
+| `db.ErrInvalidIdentifier` | a table or column name is not a plain identifier |
+| `db.ErrNotConfigured` | the app has no `DATABASE_URL` |
+| `db.ErrUnknownConnection` | `db.Connection(ctx, name)` named a connection not in `db.Config.Connections` |
+
+The full list is in [Error categories](/docs/reference/error-mapping#database-errors). Error messages never contain bound values or driver text.
+
+## Health checks
+
+Call `db.Ping(ctx)` from a readiness command to verify database connectivity. Without a deadline on `ctx`, `Ping` waits at most 5 seconds.
+
+```go title="health/ready.go"
+package health
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+)
+
+type NotReady struct {
+	core.Unavailable[NotReady]
+}
+
+func Ready(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[NotReady]) {
+	if err := db.Ping(ctx); err != nil {
+		return core.NoOutput{}, NotReady{}
+	}
+	return core.NoOutput{}, nil
+}
+```
+
 ## Use SQLite
 
-`origo new --with=http,cli,sqlite` creates an app that is already set up this way.
+`origo new --with=http,cli,sqlite` creates an app already configured for SQLite.
 
-The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), with no cgo and no server:
+The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) with no cgo and no server:
 
 ```bash
 go get github.com/go-origo/origo/database/sqlite
 ```
 
-```go title="bootstrap/options.go"
+```go title="bootstrap/bootstrap.go"
 import _ "github.com/go-origo/origo/database/sqlite"
 ```
 
-Import it next to `database/postgres` to accept both: the scheme of `DATABASE_URL` picks the driver.
+You can import `database/sqlite` alongside `database/postgres` to accept both: the scheme of `DATABASE_URL` selects the driver.
 
 | `DATABASE_URL` | Database |
 | --- | --- |
@@ -76,22 +250,22 @@ Import it next to `database/postgres` to accept both: the scheme of `DATABASE_UR
 | `journal_mode` | `wal` (default for files), `delete`, `truncate`, `persist` |
 | `synchronous` | `off`, `normal`, `full`, `extra` |
 
-Foreign keys are on, `LIKE` matches case as on PostgreSQL, and new files are readable by their owner only (`0600`).
+Foreign keys are enabled, `LIKE` matches case as on PostgreSQL, and new files are created with mode `0600`.
 
-The query builder, models, schema builder, migrations and `dbtest` work unchanged, with these differences:
+The query builder, models, schema builder, migrations, and `dbtest` work unchanged on SQLite, with a few behavioral differences:
 
-- **One writer at a time.** A transaction holds the write lock of the whole database until it ends, so `ForUpdate`, `ForShare` and `SkipLocked` are left out of the SQL. A lock not acquired within `busy_timeout` fails with SQLSTATE `40001`, which [`db.Attempts`](/docs/how-to/database/transactions) retries.
-- **Two patterns always fail with `40001`.** A write on `db.Outside(ctx)` inside a transaction waits for that same transaction: use `db.AfterCommit`. In memory, or without WAL, so does a write while a `Cursor` or stream is open: read the rows first, or use a WAL file.
-- **Types.** Raw `numeric` columns round to a float: keep exact decimals as text, or as an integer of the smallest unit. An expression such as `max(created_at)` returns text, not a `time.Time`: select the column itself.
-- **Order.** `NULL` sorts first in ascending order, last on PostgreSQL.
-- **Raw SQL** runs as written, so write it for SQLite. `ToSQL` returns the PostgreSQL form.
-- **PostgreSQL only.** `schema.CreateIndexConcurrently` and the [database cache driver](/docs/how-to/cache) fail with `db.ErrUnsupported`, and the PostgreSQL [event broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) refuses a `sqlite://` URL.
+- SQLite allows one writer at a time. A transaction holds the write lock for the whole database until it ends, so `ForUpdate`, `ForShare`, and `SkipLocked` are omitted from generated SQL. A lock not acquired within `busy_timeout` fails with SQLSTATE `40001`, which [`db.Attempts`](/docs/how-to/database/transactions) retries.
+- Two patterns always fail with `40001`: writing on `db.Outside(ctx)` inside a transaction waits for that same transaction (use `db.AfterCommit` instead), and writing while a `Cursor` or stream is open in memory or without WAL blocks the writer (read the rows first, or use a WAL file).
+- Raw `numeric` columns round to a float, so store exact decimals as text or as an integer of the smallest unit. An expression such as `max(created_at)` returns text rather than `time.Time`, so select the column itself when you need a timestamp.
+- `NULL` sorts first in ascending order on SQLite and last on PostgreSQL.
+- Raw SQL runs as written, so write SQLite-compatible SQL when targeting SQLite. `ToSQL` returns the PostgreSQL form.
+- `schema.CreateIndexConcurrently` and the [database cache driver](/docs/how-to/cache) are PostgreSQL-only and fail with `db.ErrUnsupported`. The PostgreSQL [event broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) refuses a `sqlite://` URL.
 
-For schema changes, see [Migrate on SQLite](/docs/how-to/database/migrations#migrate-on-sqlite).
+For schema changes on SQLite, see [Migrate on SQLite](/docs/how-to/database/migrations#migrate-on-sqlite).
 
 ## Named connections
 
-Configure additional databases besides the default one with `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` (or `db.Config.Connections` in `Configure`):
+Configure extra databases alongside the default one with `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` in `.env`, or with `db.Config.Connections` in `Configure`:
 
 ```dotenv title=".env"
 DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
@@ -101,162 +275,60 @@ DATABASE_ANALYTICS_MAX_CONNECTIONS=5
 DATABASE_REPLICA_URL=postgres://ro:secret@replica:5432/blog?sslmode=disable
 ```
 
-Select a named connection for any `db`, `model`, `Transaction`, `Ping` or `migrate` call by wrapping the context with `db.Connection`:
+Wrap `ctx` with `db.Connection` to route any `db`, `model`, `Transaction`, `Ping`, or `migrate` call to a named connection:
 
-```go
-analyticsCtx := db.Connection(ctx, "analytics")
-count, err := model.Query[PageView]().Count(analyticsCtx)
-```
+```go title="analytics/views.go"
+package analytics
 
-- Names use lower-case letters, digits and `_`, starting with a letter, up to 32 bytes.
-- Each named connection opens its own pool sharing `Drivers` and pool limits unless overridden via `db.Config.ConnectionPools` (`db.PoolConfig`) or `DATABASE_<NAME>_MAX_*` (`MAX_CONNECTIONS`, `MAX_IDLE_CONNECTIONS`, `MAX_LIFETIME`, `MAX_IDLE_TIME`). It is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
-- Naming an unconfigured connection fails with `db.ErrUnknownConnection`.
-- A transaction belongs to one connection: a call on another connection runs on that connection's own pool or transaction instead of joining it.
+import (
+	"context"
 
-## Query from a command
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+)
 
-Every database call takes the command's `ctx`. It selects the app's pool and, inside [`db.Transaction`](/docs/how-to/database/transactions), the transaction.
-
-```go
-type Post struct {
-	ID        int64
-	Title     string
-	Published bool
+type PageView struct {
+	ID   int64
+	Path string
 }
 
-type PostList struct {
-	Items []Post `json:"items"`
-}
-
-func ListPosts(ctx context.Context, _ core.NoInput) (PostList, core.NoErrors) {
-	posts, err := model.Query[Post]().
-		Where(db.Eq("published", true)).
-		OrderByDesc("id").
-		Limit(20).
-		Get(ctx)
-	if err != nil {
-		return PostList{}, err
-	}
-	return PostList{Items: posts}, nil
+func CountViews(ctx context.Context) (int64, error) {
+	analyticsCtx := db.Connection(ctx, "analytics")
+	return model.Query[PageView]().Count(analyticsCtx)
 }
 ```
 
-```go title="routes/routes.go"
-app.HTTP("GET /posts").CLI("posts").MCP("posts_list").Command(ListPosts)
-```
+Connection names use lowercase letters, digits, and `_`, starting with a letter, up to 32 bytes. Each named connection opens its own pool sharing `Drivers` and the default pool limits unless overridden via `db.Config.ConnectionPools` (`db.PoolConfig`) or `DATABASE_<NAME>_MAX_*` (`MAX_CONNECTIONS`, `MAX_IDLE_CONNECTIONS`, `MAX_LIFETIME`, `MAX_IDLE_TIME`). Each connection is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
 
-## Choose an API
-
-The three APIs share the same pool, transaction and error categories. Mix them freely.
-
-<Tabs items={['Raw SQL', 'Table builder', 'Model']}>
-  <Tab value="Raw SQL">
-    ```go
-    var rows []struct{ ID int64; Title string }
-    err := db.Select(ctx, &rows,
-    	"SELECT id, title FROM posts WHERE published = $1 ORDER BY id DESC", true)
-    ```
-
-    For existing SQL and PostgreSQL features the builder does not model.
-  </Tab>
-  <Tab value="Table builder">
-    ```go
-    var rows []struct{ ID int64; Title string }
-    err := db.Table("posts").
-    	Select("id", "title").
-    	Where(db.Eq("published", true)).
-    	OrderByDesc("id").
-    	Get(ctx, &rows)
-    ```
-
-    For projections, joins, aggregates and set-based writes. See [Build queries](/docs/how-to/database/queries).
-  </Tab>
-  <Tab value="Model">
-    ```go
-    posts, err := model.Query[Post]().
-    	Where(db.Eq("published", true)).
-    	OrderByDesc("id").
-    	Get(ctx)
-    ```
-
-    For domain records, relationships and soft deletes. See [Work with models](/docs/how-to/database/models).
-  </Tab>
-</Tabs>
-
-## Turn database errors into typed errors
-
-Database errors match categories with `errors.Is`. None of them reaches a client by itself: declare the failures the command may return, like any other [typed error](/docs/how-to/typed-errors).
-
-```go
-type PostNotFound struct {
-	core.NotFound[PostNotFound]
-}
-
-type ShowPost struct {
-	ID int64 `http:"path=id"`
-}
-
-func ShowPostByID(ctx context.Context, in ShowPost) (Post, core.Err[PostNotFound]) {
-	post, err := model.Find[Post](ctx, in.ID)
-	if errors.Is(err, db.ErrNotFound) {
-		return Post{}, PostNotFound{}
-	}
-	if err != nil {
-		return Post{}, err // undeclared: logged, the client gets a generic 500
-	}
-	return post, nil
-}
-```
-
-| Category | Returned when |
-| --- | --- |
-| `db.ErrNotFound` | `Find`, `First`, `SelectOne`, `Sole` find no row (also matches `sql.ErrNoRows`) |
-| `db.ErrMultipleRows` | `Sole` finds more than one row |
-| `db.ErrConflict` | a unique or exclusion constraint fails (SQLSTATE `23505`, `23P01`) |
-| `db.ErrMissingWhere` | a bulk `Update`/`Delete` has no `Where` and no `AllowGlobal()` |
-| `db.ErrUnknownColumn` / `db.ErrUnknownRelation` | a model query names a column or relationship the struct lacks |
-| `db.ErrInvalidIdentifier` | a table or column name is not a plain identifier |
-| `db.ErrNotConfigured` | the app has no `DATABASE_URL` |
-| `db.ErrUnknownConnection` | `db.Connection(ctx, name)` named a connection not in `db.Config.Connections` |
-
-The full list is in [Error categories](/docs/reference/error-mapping#database-errors). Error messages never contain bound values or driver text.
-
-## Health checks
-
-```go
-type NotReady struct {
-	core.Unavailable[NotReady]
-}
-
-func Ready(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[NotReady]) {
-	if err := db.Ping(ctx); err != nil { // waits at most 5s without a deadline
-		return core.NoOutput{}, NotReady{}
-	}
-	return core.NoOutput{}, nil
-}
-```
+Naming an unconfigured connection fails with `db.ErrUnknownConnection`. A transaction belongs to one connection, so a call on another connection runs on that connection's own pool or transaction instead of joining it.
 
 ## Check the connection settings for production
 
-The database module reports through [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) a PostgreSQL `DATABASE_URL` that may connect without encryption:
+The database module warns in [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production) when a PostgreSQL `DATABASE_URL` may connect without encryption:
 
 ```text
 warning deploy-module: database: DATABASE_URL sets no sslmode, which defaults to prefer: connections may go unencrypted; add sslmode=require, verify-ca or verify-full
 ```
 
-Set `sslmode=require`, `verify-ca` or `verify-full`. A `disable`, `allow` or `prefer` mode is reported the same way. The message never quotes the URL.
+Set `sslmode=require`, `verify-ca`, or `verify-full`. Modes `disable`, `allow`, and `prefer` trigger the same warning. The message never quotes the URL.
 
 ## Find slow or failed statements
 
-Set a listener in `Configure` to inspect queries on every connection. It also receives transaction statements and failed queries.
+Set `QueryListener` in `bootstrap/bootstrap.go` to inspect statements across every connection, including transaction statements and failed queries.
 
-```go
-origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
-	if q.Duration > 200*time.Millisecond || q.ErrorClass != "" {
-		slog.WarnContext(ctx, "query", "connection", q.Connection,
-			"elapsed", q.Duration, "class", q.ErrorClass, "sql", q.SQL)
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
+		if q.Duration > 200*time.Millisecond || q.ErrorClass != "" {
+			slog.WarnContext(ctx, "query",
+				"connection", q.Connection,
+				"elapsed", q.Duration,
+				"class", q.ErrorClass,
+				"sql", q.SQL,
+			)
+		}
 	}
-}
+},
 ```
 
-The [debug log](/docs/how-to/log) already includes SQL, duration and dialect. Parameters remain placeholders. A literal in raw SQL is still visible. See [Search models](/docs/how-to/search) for indexed lookups and [Encrypt a model column](/docs/how-to/hash#encrypt-a-model-column) for stored secrets.
+The [debug log](/docs/how-to/log) also records SQL, duration, and dialect. Bound parameters remain placeholders, though literals written directly inside raw SQL remain visible. See [Search models](/docs/how-to/search) for indexed lookups and [Encrypt a model column](/docs/how-to/hash#encrypt-a-model-column) for stored secrets.

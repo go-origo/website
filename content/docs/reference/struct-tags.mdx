@@ -60,7 +60,7 @@ Tags on [model](/docs/how-to/database/models) structs. They are separate from tr
 
 Relationship options, after a comma: `foreign_key`, `owner_key` (`belongs_to`), `local_key` (`has_one`, `has_many`), `table`, `foreign_pivot_key`, `related_pivot_key` (`belongs_to_many`).
 
-```go
+```go title="models/category.go"
 Children []Category `model:"has_many,foreign_key=parent_id"`
 ```
 
@@ -88,7 +88,7 @@ On a [`core.Sometimes[T]` field](/docs/how-to/inputs-and-validation#update-only-
 
 Use the JSON `string` option for an integer that must cross a JavaScript client without losing precision. The input decoder and generated schema both expect a string.
 
-```go
+```go title="orders/lookup.go"
 type Lookup struct {
 	ID int64 `json:"id,string"`
 }

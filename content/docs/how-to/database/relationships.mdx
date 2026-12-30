@@ -1,13 +1,76 @@
 ---
 title: Load relationships
-description: Declare belongs_to, has_one, has_many and many-to-many relationships, eager-load them without N+1 queries, filter by them, and link records.
+description: Declare belongs_to, has_one, has_many, and many-to-many relationships, eager-load them without N+1 queries, filter by them, and link records.
 ---
+
+Declare relationships between models with `model:"..."` struct tags and explicitly eager-load, count, filter, or link related rows through `model.Query`.
+
+Tag a related field on your model and pass its name to `With`:
+
+```go title="models/post.go"
+package models
+
+type User struct {
+	ID   int64
+	Name string
+}
+
+type Post struct {
+	ID     int64
+	UserID int64
+	Title  string
+	User   *User `model:"belongs_to"` // posts.user_id -> users.id
+}
+```
+
+```go title="posts/list.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/database/model"
+
+	"example.com/blog/models"
+)
+
+func ListWithAuthors(ctx context.Context) ([]models.Post, error) {
+	return model.Query[models.Post]().
+		With("user").
+		OrderByDesc("id").
+		Limit(20).
+		Get(ctx)
+}
+```
+
+Origo never lazy-loads relationships when you read a struct field. Eager loading uses the database pool from [Connect a database](/docs/how-to/database/setup) and runs one query for the parent rows plus one batched query per relationship instead of `1 + N` queries.
 
 ## Declare relationships
 
-Relationships are tagged fields. They load only when you ask, never by reading a field.
+```go title="models/models.go"
+package models
 
-```go
+import "github.com/go-origo/origo/database/model"
+
+type Profile struct {
+	ID     int64
+	UserID int64
+	Bio    string
+}
+
+type Role struct {
+	ID   int64
+	Name string
+}
+
+type Comment struct {
+	ID     int64
+	PostID int64
+	UserID int64
+	Body   string
+	User   *User `model:"belongs_to"`
+}
+
 type User struct {
 	ID         int64
 	Name       string
@@ -21,9 +84,10 @@ type Post struct {
 	ID        int64
 	UserID    int64
 	Title     string
+	Votes     int64
 	Published bool
 	DeletedAt model.DeletedAt
-	User      *User     `model:"belongs_to"` // posts.user_id → users.id
+	User      *User     `model:"belongs_to"` // posts.user_id -> users.id
 	Comments  []Comment `model:"has_many"`
 }
 ```
@@ -33,74 +97,82 @@ type Post struct {
 | `belongs_to` | `*User` | `user_id` on this model |
 | `has_one` | `*Profile` | `user_id` on `Profile` |
 | `has_many` | `[]Post` | `user_id` on `Post` |
-| `belongs_to_many` | `[]Role` | pivot `role_user` (singular names, alphabetical) with `role_id`, `user_id` |
-
-Override a convention with options:
-
-```go
-Children []Category `model:"has_many,foreign_key=parent_id"`
-Account  *Account   `model:"belongs_to,foreign_key=account_code,owner_key=code"`
-Tags     []Tag      `model:"belongs_to_many,table=post_tags,foreign_pivot_key=post_id,related_pivot_key=tag_id"`
-```
-
-Options: `foreign_key`, `owner_key`, `local_key`, `table`, `foreign_pivot_key`, `related_pivot_key`.
+| `belongs_to_many` | `[]Role` | pivot `role_user` (singular names, alphabetical) with `role_id` and `user_id` |
 
 ## Eager-load
 
-```go
-posts, err := model.Query[Post]().
-	With("user", "comments.user").
-	OrderByDesc("id").
-	Limit(20).
-	Get(ctx)
-```
+Pass dot-separated paths to load nested relationships in batches. 20 posts with users, comments, and comment authors execute 4 `SELECT` statements instead of `1 + N`. Relationship paths are validated before any SQL runs:
 
-One query for the posts, then one per relationship and key batch: 20 posts with users, comments and comment authors take 4 SELECTs, never 1 + N. Paths are checked before any SQL runs.
+```go title="posts/list.go"
+func ListWithDetails(ctx context.Context) ([]models.Post, error) {
+	return model.Query[models.Post]().
+		With("user", "comments.user").
+		OrderByDesc("id").
+		Limit(20).
+		Get(ctx)
+}
+```
 
 ### Constrain what loads
 
-`WithQuery` takes a query on the related model. Its `Limit` applies **per parent**:
+`WithQuery` accepts a query on the related model. Its `Limit` applies per parent record:
 
-```go
-published := db.Eq("published", true)
-latest := model.Query[Post]().Where(published).OrderByDesc("id").Limit(3)
+```go title="users/authors.go"
+func ListAuthorsWithRecentPosts(ctx context.Context) ([]models.User, error) {
+	published := db.Eq("published", true)
+	latest := model.Query[models.Post]().Where(published).OrderByDesc("id").Limit(3)
 
-authors, err := model.Query[User]().
-	WhereHas("posts", published).
-	WithQuery("posts", latest.With("comments")).
-	OrderBy("id").
-	Get(ctx)
-// every author has at most their 3 latest published posts, each with its comments
+	// Every author gets at most their 3 latest published posts, each with its comments.
+	return model.Query[models.User]().
+		WhereHas("posts", published).
+		WithQuery("posts", latest.With("comments")).
+		OrderBy("id").
+		Get(ctx)
+}
 ```
 
 ### Count without loading
 
-```go
-users, err := model.Query[User]().WithCount("posts").OrderByDesc("id").Get(ctx)
-// users[i].PostsCount, computed in the same query
+```go title="users/list.go"
+func ListWithPostCounts(ctx context.Context) ([]models.User, error) {
+	// Populates users[i].PostsCount in the same query.
+	return model.Query[models.User]().WithCount("posts").OrderByDesc("id").Get(ctx)
+}
 ```
 
 ### Load later
 
-```go
-post, err := model.Find[Post](ctx, id)
-err = model.Load(ctx, &post, "user", "comments")          // replace what they hold
-err = model.LoadMissing(ctx, &post, "comments.user")      // only what is still nil
-err = model.LoadMany(ctx, posts, "user")                  // a whole slice, batched
+```go title="posts/load.go"
+func LoadRelationships(ctx context.Context, id int64, posts []models.Post) error {
+	post, err := model.Find[models.Post](ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := model.Load(ctx, &post, "user", "comments"); err != nil { // replaces existing values
+		return err
+	}
+	if err := model.LoadMissing(ctx, &post, "comments.user"); err != nil { // loads only what is still nil
+		return err
+	}
+	return model.LoadMany(ctx, posts, "user") // batches across the whole slice
+}
 ```
 
 ## Filter by relationships
 
-```go
-withPosts, err := model.Query[User]().Has("posts").Get(ctx)
-silent, err := model.Query[User]().DoesntHave("posts").Get(ctx)
+```go title="users/filter.go"
+func FilterExamples(ctx context.Context) error {
+	_, err := model.Query[models.User]().Has("posts").Get(ctx)
+	_, err = model.Query[models.User]().DoesntHave("posts").Get(ctx)
 
-popularAuthors, err := model.Query[User]().
-	WhereHas("posts", db.GTE("votes", 100), db.Eq("published", true)).
-	Get(ctx)
+	_, err = model.Query[models.User]().
+		WhereHas("posts", db.GTE("votes", 100), db.Eq("published", true)).
+		Get(ctx)
 
-// nested path
-commenters, err := model.Query[User]().WhereHas("posts.comments").Get(ctx)
+	// Nested relationship path.
+	_, err = model.Query[models.User]().WhereHas("posts.comments").Get(ctx)
+	return err
+}
 ```
 
 ```sql
@@ -110,33 +182,84 @@ WHERE EXISTS (SELECT 1 FROM "posts" WHERE "posts"."user_id" = "users"."id"
   AND ("posts"."published" = $1 AND "posts"."deleted_at" IS NULL))
 ```
 
-Related models with `DeletedAt` keep their soft-delete filter.
+Related models with a `DeletedAt` field keep their soft-delete filter inside `EXISTS` subqueries.
 
 ## Link records
 
-```go
-// belongs_to: set the key in memory, then save
-err := model.Associate(&post, "user", &author)
-err = model.Save(ctx, &post)
+```go title="posts/link.go"
+func LinkExamples(ctx context.Context, post models.Post, author, user models.User, adminID, editorID int64) error {
+	// belongs_to: set the foreign key in memory, then save.
+	if err := model.Associate(&post, "user", &author); err != nil {
+		return err
+	}
+	if err := model.Save(ctx, &post); err != nil {
+		return err
+	}
 
-// has_one / has_many: create a child with the key set
-err = model.CreateRelated(ctx, &post, "comments", &Comment{Body: "Nice!"})
+	// has_one / has_many: create a child with its foreign key set.
+	if err := model.CreateRelated(ctx, &post, "comments", &models.Comment{Body: "Nice!"}); err != nil {
+		return err
+	}
 
-// belongs_to_many: manage pivot rows
-err = model.Attach(ctx, &user, "roles", adminID, editorID) // existing pairs are kept
-err = model.Detach(ctx, &user, "roles", editorID)
-err = model.Sync(ctx, &user, "roles", adminID)             // exactly these, nothing else
-err = model.Sync[User, int64](ctx, &user, "roles")         // remove every link
+	// belongs_to_many: manage pivot rows.
+	if err := model.Attach(ctx, &user, "roles", adminID, editorID); err != nil { // keeps existing pairs
+		return err
+	}
+	if err := model.Detach(ctx, &user, "roles", editorID); err != nil {
+		return err
+	}
+	if err := model.Sync(ctx, &user, "roles", adminID); err != nil { // keeps only these IDs
+		return err
+	}
+	return model.Sync[models.User, int64](ctx, &user, "roles") // removes every link
+}
 ```
 
-The pivot table needs a unique constraint on the pair:
+A many-to-many pivot table requires a unique constraint on the key pair:
 
-```go
-schema.Create(ctx, "role_user", func(t *schema.Blueprint) {
-	t.ForeignID("role_id").Constrained().CascadeOnDelete()
-	t.ForeignID("user_id").Constrained().CascadeOnDelete()
-	t.UniqueIndex("role_id", "user_id")
-})
+```go title="database/migrations/2026_12_13_120500_create_role_user.go"
+func CreateRoleUser(ctx context.Context) error {
+	return schema.Create(ctx, "role_user", func(t *schema.Blueprint) {
+		t.ForeignID("role_id").Constrained().CascadeOnDelete()
+		t.ForeignID("user_id").Constrained().CascadeOnDelete()
+		t.UniqueIndex("role_id", "user_id")
+	})
+}
 ```
 
-Writes never touch relationship fields except through these functions.
+Regular model writes (`Create`, `Save`, `Update`) never touch relationship fields except through these linking functions.
+
+## Override relationship keys
+
+Override any naming convention with tag options (`foreign_key`, `owner_key`, `local_key`, `table`, `foreign_pivot_key`, `related_pivot_key`):
+
+```go title="models/overrides.go"
+package models
+
+type Category struct {
+	ID       int64
+	ParentID int64
+	Children []Category `model:"has_many,foreign_key=parent_id"`
+}
+
+type Account struct {
+	ID   int64
+	Code string
+}
+
+type Invoice struct {
+	ID          int64
+	AccountCode string
+	Account     *Account `model:"belongs_to,foreign_key=account_code,owner_key=code"`
+}
+
+type Tag struct {
+	ID   int64
+	Name string
+}
+
+type Article struct {
+	ID   int64
+	Tags []Tag `model:"belongs_to_many,table=post_tags,foreign_pivot_key=post_id,related_pivot_key=tag_id"`
+}
+```

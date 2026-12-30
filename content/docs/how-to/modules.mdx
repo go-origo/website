@@ -1,9 +1,11 @@
 ---
 title: Write a module
-description: Package a service such as a mail client as an origo module, configured from env vars and Configure, started with the app and read from any command's ctx.
+description: Package a shared service as an Origo module configured from .env and Configure, validated at startup, read via ctx, and stopped on shutdown.
 ---
 
-A module is a package that every app configures and starts on its own. `hash`, `cache`, `mail`, [`drive`](/docs/how-to/drive) and `database` are modules: importing them is all the setup. Write your own for a shared client (search, SMS, payments) that commands reach through `ctx`.
+A module is a package that every Origo app configures, validates, starts, and stops automatically. `database`, `cache`, `mail`, `hash`, and `drive` are modules: importing the package in `bootstrap/bootstrap.go` wires it in, and commands reach it through `ctx`.
+
+Write a module when commands need a shared client (such as an internal API client, search engine, or payment SDK) that reads environment variables and holds connections to close on shutdown.
 
 ```mermaid
 flowchart TD
@@ -19,8 +21,17 @@ flowchart TD
 
 ## Register the module
 
-```go title="mail/mail.go"
-package mail
+Call `origo.Register` once in a package-level variable. Set a unique lowercase `Name` (used as the `NAME_*` environment prefix), default settings, an `Env` reader, `Start`, and `Stop`:
+
+```go title="mailer/mailer.go"
+package mailer
+
+import (
+	"context"
+	"errors"
+
+	"github.com/go-origo/origo"
+)
 
 type Config struct {
 	Host string
@@ -28,19 +39,21 @@ type Config struct {
 	From string
 }
 
-type Client struct{ cfg Config /* connection, ... */ }
+type Client struct{ cfg Config }
+
+func (c *Client) Close() error { return nil }
 
 var module = origo.Register(origo.Module[Config, *Client]{
-	Name:    "mail", // env prefix MAIL_
+	Name:    "mailer", // reads MAILER_* env vars
 	Default: Config{Port: 587},
 	Env: func(c *Config, env *origo.Env) {
-		c.Host = env.String("HOST", c.Host) // MAIL_HOST
-		c.Port = env.Int("PORT", c.Port)    // MAIL_PORT
-		c.From = env.String("FROM", c.From) // MAIL_FROM
+		c.Host = env.String("HOST", c.Host) // MAILER_HOST
+		c.Port = env.Int("PORT", c.Port)    // MAILER_PORT
+		c.From = env.String("FROM", c.From) // MAILER_FROM
 	},
 	Start: func(c Config) (*Client, error) {
 		if c.Host != "" && c.From == "" {
-			return nil, errors.New("MAIL_FROM is required with MAIL_HOST")
+			return nil, errors.New("MAILER_FROM is required with MAILER_HOST")
 		}
 		return &Client{cfg: c}, nil
 	},
@@ -50,216 +63,185 @@ var module = origo.Register(origo.Module[Config, *Client]{
 })
 ```
 
-Call `origo.Register` once, from a package-level variable. A bad `Name`, a repeated one or a nil `Start` panics at program start.
+An invalid `Name`, a duplicate name, or a nil `Start` panics at program start.
 
-## Read it from commands
+## Read the module from commands
 
-```go
+Expose package-level functions that fetch the started client from `ctx` with `module.From(ctx)`:
+
+```go title="mailer/mailer.go"
 func Send(ctx context.Context, to, subject, body string) error {
 	c, err := module.From(ctx)
 	if err != nil {
 		return err
 	}
-	return c.send(to, subject, body)
+	return c.send(ctx, to, subject, body)
 }
 ```
 
-```go
-func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.NoErrors) {
-	// ...
-	return user, mail.Send(ctx, user.Email, "Welcome", "...")
+Commands call `mailer.Send(ctx, ...)` directly without passing clients through constructors:
+
+```go title="users/welcome.go"
+package users
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/mailer"
+)
+
+type WelcomeInput struct {
+	Email string `json:"email" validate:"required,email"`
+}
+
+func Welcome(ctx context.Context, in WelcomeInput) (core.NoOutput, core.NoErrors) {
+	return core.NoOutput{}, mailer.Send(ctx, in.Email, "Welcome", "Hello!")
 }
 ```
 
-`From` needs the `ctx` of a command, of a direct `Call`, or of an HTTP request in middleware and mounted handlers. With an unrelated context it fails:
+`module.From(ctx)` works inside any command, direct `cmd.Call`, HTTP middleware, or mounted handler. Passing an unrelated context such as `context.Background()` fails (`ctx is not from a command of an origo app`), and [`origo check`](/docs/how-to/check-and-ci) flags that statically (silence one call with `//origo:ignore ctx`).
 
-```text
-origo: mail: ctx is not from a command of an origo app
-```
+## Configure the module from an app
 
-[`origo check`](/docs/how-to/check-and-ci) catches the common mistake before it runs: it flags `context.Background()` or `context.TODO()` passed straight to a function of a package that reads a module from `ctx`. Silence one call with `//origo:ignore ctx`.
-
-## Configure it from an app
-
-Each app gets its own copy, built in this order:
+Each app builds its own copy of `Config` in order:
 
 1. `Default`
-2. environment variables (`MAIL_PORT`, or `BLOG_MAIL_PORT` with `EnvPrefix: "BLOG_"`)
-3. `Options.Configure`, through `origo.Section`
+2. Environment variables (`MAILER_PORT`, or `SHOP_MAILER_PORT` when `Options.EnvPrefix` is `"SHOP_"`)
+3. `Options.Configure` in `bootstrap/bootstrap.go`, via `origo.Section[mailer.Config](cfg)`
 
-```go
-origo.Run(origo.Options[core.App]{
-	Configure: func(cfg *origo.Config, _ *origo.Env) {
-		origo.Section[mail.Config](cfg).Port = 2525
-	},
-	Register: routes.Register,
-})
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Channels: []core.Channel{web.New(web.Config{})},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[mailer.Config](cfg).Port = 2525
+		},
+		Register: routes.Register,
+	}
+}
 ```
 
-Then `Start` runs. Any failure stops `New` and `Run` at startup, never at the first send:
+Invalid env values or `Start` errors stop `origo.New` and `origo.Run` at startup rather than on the first call. Unknown `MAILER_*` keys in `.env` also fail startup so typos do not silently fall back to defaults:
 
 ```text
-origo: env MAIL_PORT="abc": invalid integer
-origo: mail: MAIL_FROM is required with MAIL_HOST
+origo: .env MAILER_PROT: the mailer module has no such variable (it reads MAILER_FROM, MAILER_HOST, MAILER_PORT)
 ```
 
-A variable in the `.env` file with the module's prefix that neither `Env` nor `Configure` reads fails the same way, so a typo never falls back to the default without a word:
-
-```text
-origo: .env MAIL_PROT: the mail module has no such variable (it reads MAIL_FROM, MAIL_HOST, MAIL_PORT)
-```
-
-Variables of the process environment are not checked: other programs share them.
+Process environment variables are not checked as unknown because other programs share them.
 
 ## Extensions that need settings
 
-An [extension](/docs/explanation/extensions) that needs settings, such as the user lookup of an auth extension, takes them from a module instead of from a value the app builds. Its `Setup` reads the module with `Registered.Of(app)`, so a missing setting fails the build rather than the first request:
+An [extension](/docs/explanation/extensions) stays a zero value in `app/app.go`. To give it configuration, back it with a module and read that module in `Setup` via `module.Of(app)`:
 
-```go title="auth/auth.go"
+```go title="authguard/guard.go"
 type Config struct {
 	FindUser func(ctx context.Context, token string) (User, error)
 }
 
 var module = origo.Register(origo.Module[Config, Config]{
-	Name:  "auth",
+	Name:  "authguard",
 	Start: func(c Config) (Config, error) { return c, nil },
 })
 
-type Auth[S any] struct{ core.Ext[S] } // zero value, nothing to build
+type Guard[S any] struct{ core.Ext[S] }
 
-func (a *Auth[S]) Setup(app *core.App) error {
+func (g *Guard[S]) Setup(app *core.App) error {
 	cfg, err := module.Of(app)
 	if err != nil {
 		return err
 	}
 	if cfg.FindUser == nil {
-		return errors.New("needs origo.Section[auth.Config](cfg).FindUser in the bootstrap")
+		return errors.New("set origo.Section[authguard.Config](cfg).FindUser in bootstrap")
 	}
-	app.Resolver("auth", findUser(cfg.FindUser))
+	app.Resolver("auth", newResolver(cfg.FindUser))
 	return nil
 }
 ```
 
 ```go title="bootstrap/bootstrap.go"
 Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[auth.Config](cfg).FindUser = config.FindUser
+	origo.Section[authguard.Config](cfg).FindUser = lookupUser
 },
 ```
 
-`Start` does not reject a missing `FindUser`: an app that imports the package only for its `User` type, without embedding `Auth`, needs no lookup.
+`Start` accepts a nil `FindUser` so packages importing `authguard` only for its `User` type do not fail unless `Guard` is embedded in `App`.
 
 ## Check the configuration
 
-`Validate` checks the final configuration without side effects: no connection, file or goroutine. `New` and `Run` call it for every module before the first `Start`, so a wrong setting in one module starts none of them, and [`env:check`](/docs/how-to/inspect-an-app#check-the-environment) and `deploy:check` report its errors without starting anything. Keep in `Start` only what needs the outside world, such as opening a connection:
+Implement `Validate` for pure configuration checks with no side effects (no network calls, files, or goroutines). Origo runs every module's `Validate` before any module's `Start`, and [`env:check`](/docs/how-to/inspect-an-app#check-the-environment) and `deploy:check` run it without starting the app:
 
-```go
-var module = origo.Register(origo.Module[Config, *Client]{
-	Name: "mail",
-	// ... Default, Env, Stop as above
-	Validate: func(c Config) error {
-		if c.Port < 1 || c.Port > 65535 {
-			return errors.New("MAIL_PORT must be between 1 and 65535")
-		}
-		return nil
-	},
-	Start: newClient, // dials the server; Validate already checked the port
-})
+```go title="mailer/mailer.go (inside origo.Module)"
+Validate: func(c Config) error {
+	if c.Port < 1 || c.Port > 65535 {
+		return errors.New("MAILER_PORT must be between 1 and 65535")
+	}
+	return nil
+},
+Start: newClient, // dials the server; Validate already checked Port
 ```
 
-```text
-problems
-  origo: mail: MAIL_PORT must be between 1 and 65535
-```
-
-Like a `Deploy` message, the error must never quote a value. `Validate` may be nil. The database module validates its models, pool limits and the driver its URL selects this way, so `DATABASE_MAX_CONNECTIONS=0` is an `env:check` problem.
+Never quote secret or raw config values in `Validate` errors.
 
 ## Report production problems
 
-`Deploy` reports what the final configuration lacks for production, one message each, for [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production). It runs after `Configure` but without `Start`, so it sees the configuration only. A message must never quote a value, since the report may land in CI logs:
+Implement `Deploy` to flag non-production settings for [`deploy:check`](/docs/how-to/check-and-ci#check-the-configuration-for-production). It sees only the final `Config` (never calls `Start`) and must never quote values so CI logs stay safe:
 
-```go
-var module = origo.Register(origo.Module[Config, *Client]{
-	Name: "mail",
-	// ... Default, Env, Start, Stop as above
-	Deploy: func(c Config) []string {
-		var out []string
-		if c.Host == "" {
-			out = append(out, "MAIL_HOST is not set: no mail is sent")
-		}
-		if c.Port == 25 {
-			out = append(out, "MAIL_PORT 25 sends without TLS: use 587 or 465")
-		}
-		return out
-	},
-})
+```go title="mailer/mailer.go (inside origo.Module)"
+Deploy: func(c Config) []string {
+	var out []string
+	if c.Host == "" {
+		out = append(out, "MAILER_HOST is not set: no mail is sent")
+	}
+	if c.Port == 25 {
+		out = append(out, "MAILER_PORT 25 sends without TLS: use 587 or 465")
+	}
+	return out
+},
 ```
-
-```text
-warning deploy-module: mail: MAIL_HOST is not set: no mail is sent
-```
-
-Each message is a `deploy-module` warning, prefixed with the module's name. `Deploy` may be nil.
 
 ## Describe the module in about
 
-`Describe` summarizes the started state in a few words for [`about`](/docs/how-to/inspect-an-app), such as the server it talks to. It must never include a secret: no password, key or token.
+Implement `Describe` to return a short, secret-free summary shown by [`about`](/docs/how-to/inspect-an-app):
 
-```go
-	Describe: func(c *Client) string { return c.host },
+```go title="mailer/mailer.go (inside origo.Module)"
+Describe: func(c *Client) string { return c.cfg.Host },
 ```
 
 ```text
-Modules      database (postgres, postgres://db:5432/todos), mail (smtp.example.com)
+Modules      database (postgres, postgres://db:5432/todos), mailer (smtp.example.com)
 ```
 
-`about --json` lists each module with its description under `moduleInfo`. The database module describes itself as its driver and the database without credentials or options, or `not configured`. `Describe` may be nil.
+## Optional lifecycle hooks
 
-## Add HTTP middleware
+| Hook | Purpose |
+| --- | --- |
+| `Defaults(c *Config, app origo.AppConfig)` | Fill defaults derived from final app settings (like `app.Name` or `app.URL`) after `Configure`, before `Validate`. |
+| `Setup(app *core.App, state T) error` | Register the module's own commands after extensions initialize and before `routes.Register`. |
+| `Middleware(state T) func(http.Handler) http.Handler` | Wrap every HTTP request inside `web.Config.Middleware` (used by `session`). Skipped when the app has no HTTP channel. |
+| `Mounts(state T) []web.Mount` | Serve HTTP handlers (such as `drive` files). App routes take precedence. |
+| `Logger(state T) *slog.Logger` | Provide the app's single `slog` default logger (installed by `Run`, never `New`; stops last). |
+| `Report(state T) func(context.Context, error)` | Receive unexpected errors after logging (used by `sentry`). |
+| `Uses(c Config) string` | Short label of the selected driver for `deploy:check` info lines (no credentials or URLs). |
 
-Set `Middleware` on `origo.Module[C, T]` when the module needs to wrap every HTTP request. It takes the state returned by `Start` and returns a `func(http.Handler) http.Handler`. It runs inside `web.Config.Middleware`, around routes and mounted handlers. Apps without HTTP skip it.
-
-The [session module](/docs/how-to/session) uses this hook to load a session before the command and save it before the response headers go out.
+Inside `Env`, call `value, ok := env.Global("AWS_REGION")` when a module needs a standard unprefixed provider variable.
 
 ## Shutdown
 
 `Stop` runs once per app, in reverse start order:
 
 - when `origo.Run` returns,
-- from `app.Close(ctx)` after `origo.New`,
-- automatically in `origotest` tests,
-- or when a later module, `Register` or `Build` fails during `New`.
+- when `app.Close(ctx)` runs after `origo.New`,
+- via `t.Cleanup` in `origotest` tests,
+- or if a later module, `Register`, or `Build` fails during `origo.New`.
 
 ## Module or extension?
 
-| Use a module when | Use an [extension](/docs/explanation/extensions) when |
+| Choose a **module** when | Choose an **[extension](/docs/explanation/extensions)** when |
 | --- | --- |
-| commands need a configured service through `ctx` | you add chain methods (`app.Public()`) or resolvers |
-| it reads env vars and starts or stops resources | it checks commands at `Build()` |
-| apps get it just by importing the package | the app opts in by embedding it in `App` |
+| Commands need a configured service via `ctx` | You want chain methods (`app.Public()`) or resolvers |
+| It reads `.env` vars and starts/stops resources | It enforces command rules at `Build()` via `OnBuild` |
+| Importing the package in `bootstrap` is enough | The app opts in by embedding it in `app/app.go` |
 
-## Apply app defaults and bind commands
-
-Use `Defaults` for settings that depend on the final app configuration. It runs after `Configure`, before validation. A module can register its own commands in `Setup` after extensions have initialized and before the app registers routes.
-
-```go
-Defaults: func(c *Config, app origo.AppConfig) {
-	if c.From == "" {
-		c.From = app.Name
-	}
-},
-Setup: func(app *core.App, client *Client) error {
-	if client.cfg.Host != "" {
-		app.CLI("mail:status").Command(client.Status)
-	}
-	return nil
-},
-```
-
-Here `Status` is a command method on your client. For standard provider settings such as AWS credentials, `value, ok := env.Global("AWS_REGION")` reads the unprefixed name from the module's `Env` hook.
-
-| Hook | When to use it |
-| --- | --- |
-| `Mounts` | Serve HTTP handlers such as [storage](/docs/how-to/drive#serve-files-over-http). App routes take precedence. |
-| `Logger` | Supply the one app logger. `Run` installs it as the slog default. `New` leaves the process logger alone. The logger module stops last. |
-| `Report` | Receive unexpected errors after logging, as [Sentry](/docs/how-to/sentry) does. |
-| `Uses` | Return a short description of the selected driver for `deploy:check`. Omit credentials and URLs. |
+When an extension also needs configuration, back it with a module as shown in [Extensions that need settings](#extensions-that-need-settings).

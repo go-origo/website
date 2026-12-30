@@ -1,73 +1,113 @@
 ---
 title: Bind & validate inputs
-description: Map fields from JSON, path, query, headers, cookies, flags, and resolvers, then normalize and validate them.
+description: Map fields from JSON, path, query, headers, cookies, flags, and resolvers, normalize them with InTransform, and validate them across every channel.
 ---
+
+Every command, middleware, and resolver takes its input as a plain Go struct. Struct tags tell Origo where each field comes from and which validation rules apply. `Build()` compiles those tags at startup so every channel decodes and validates the same way.
+
+Input structs live in your domain package (for example `notes/update.go`). Custom types and reusable validation rules are registered in `Register` inside `routes/routes.go`.
 
 ## Bind fields from multiple sources
 
-Every exported field on an input struct declares where its value comes from. Use `json` for shared fields (HTTP body, CLI flags, MCP arguments, WebSocket input) and channel tags for transport-specific sources.
+Every exported field on an input struct must carry a source tag, or `Build()` fails:
 
-```go
-type UpdateTodo struct {
+- `json:"..."` reads shared fields (HTTP JSON body, CLI flags/positionals, MCP arguments, WebSocket input, gRPC fields).
+- Channel tags (`http`, `cli`, `mcp`, `ws`, `grpc`) read transport-specific slots such as path parameters, query strings, headers, or cookies.
+- `ext:"..."` receives server-side values from a [resolver or decorator](/docs/how-to/middleware-and-di#inject-dependencies-with-decorate-and-resolver).
+
+```go title="notes/update.go"
+package notes
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type UpdateInput struct {
 	ID      int    `http:"path=id" cli:"flag=id" validate:"gte=1"`
 	Title   string `json:"title" validate:"required,max=100"`
 	DryRun  bool   `http:"query=dry_run" cli:"flag=dry-run"`
 	TraceID string `http:"header=X-Trace-Id" grpc:"header=x-trace-id"`
 	Session string `http:"cookie=session" ws:"cookie=session"`
-	User    User   `ext:"auth"`
+	Caller  Caller `ext:"caller"`
+}
+
+func Update(_ context.Context, in UpdateInput) (UpdateOutput, core.NoErrors) {
+	// Every field is already decoded, transformed, and validated.
+	return UpdateOutput{ID: in.ID, Title: in.Title}, nil
 }
 ```
 
-See the [struct tags reference](/docs/reference/struct-tags) for every supported tag and rule.
+See the [struct tags reference](/docs/reference/struct-tags) for all supported tags and all 50 built-in validation rules.
 
 ## Update only the fields a client sends
 
-For a PATCH request, leaving out `done` should keep its current value. Sending `{"done": false}` should reopen the todo. Wrap the field in `core.Sometimes[T]` to tell the two cases apart.
+For partial updates (`PATCH`), an omitted field should keep its current value, while an explicit zero value (`{"done": false}`) should overwrite it. Wrap optional fields in `core.Sometimes[T]`:
 
-```go
-type EditTodo struct {
+```go title="notes/patch.go"
+package notes
+
+import "github.com/go-origo/origo/core"
+
+type PatchInput struct {
 	Title core.Sometimes[string]  `json:"title" validate:"required,max=100"`
 	Done  core.Sometimes[bool]    `json:"done"`
-	Note  core.Sometimes[*string] `json:"note"`
+	Tag   core.Sometimes[*string] `json:"tag"`
 }
 
-func (in EditTodo) Apply(todo *Todo) {
-	todo.Title = in.Title.Or(todo.Title)
-	todo.Done = in.Done.Or(todo.Done)
-	if note, ok := in.Note.Get(); ok {
-		todo.Note = note
+func (in PatchInput) Apply(note *Note) {
+	note.Title = in.Title.Or(note.Title)
+	note.Done = in.Done.Or(note.Done)
+	if tag, ok := in.Tag.Get(); ok {
+		note.Tag = tag // nil when client sent {"tag": null}
 	}
 }
 ```
 
-`Or` uses the fallback only when the field is absent. `Get` returns the value and whether the client sent it. With `Sometimes[*string]`, sending `{"note": null}` clears the note because `Get` returns `nil, true`.
-
-An omitted field skips validation. Here, `{}` leaves the todo unchanged, while `{"title": ""}` fails `required`. The generated schema marks `title` as optional.
-
-For a direct `Call` or a test, use `EditTodo{Done: core.Some(false)}` to reopen a todo or `EditTodo{Note: core.Some[*string](nil)}` to clear its note.
+- `Or(fallback)` returns the fallback only when the client omitted the field.
+- `Get()` returns `(value, present)`. With `core.Sometimes[*string]`, `{"tag": null}` returns `(nil, true)` so you can clear a nullable field.
+- Validation rules run only when the field is present: `{}` is valid, while `{"title": ""}` fails `required`. The generated OpenAPI and MCP schemas mark `title` as optional.
+- In Go code or tests, build explicit values with `core.Some(false)` or `core.Some[*string](nil)`.
 
 ## Normalize input before validation
 
-Implement `InTransform(context.Context) error` on a pointer receiver to clean values before validation runs.
+Implement `InTransform(context.Context) error` on a pointer receiver to normalize fields before `validate` tags run:
 
-```go
-type CreateTodo struct {
+```go title="notes/create.go"
+package notes
+
+import (
+	"context"
+	"strings"
+)
+
+type CreateInput struct {
 	Title string `json:"title" validate:"required,max=100"`
 }
 
-func (in *CreateTodo) InTransform(context.Context) error {
+func (in *CreateInput) InTransform(context.Context) error {
 	in.Title = strings.TrimSpace(in.Title)
 	return nil
 }
 ```
 
-With this hook, `"   "` trims to `""` and fails `required`.
+With `InTransform`, `"   "` trims to `""` and fails `required` before the command runs.
 
 ## Validate across multiple fields
 
-Implement `Validate(context.Context) error` when a check spans more than one field. Field names map automatically to each channel's parameter or flag name.
+When a check spans several fields, implement `Validate(context.Context) error` and return `core.ValidationErrors`. Name each field by its `json` tag, and Origo maps it to each channel's parameter or flag name:
 
-```go
+```go title="windows/check.go"
+package windows
+
+import (
+	"context"
+	"time"
+
+	"github.com/go-origo/origo/core"
+)
+
 type WindowInput struct {
 	Start time.Duration `json:"start" validate:"gte=0s"`
 	End   time.Duration `json:"end" validate:"gt=0s"`
@@ -84,42 +124,57 @@ func (in *WindowInput) Validate(context.Context) error {
 }
 ```
 
-## Use `time.Duration` fields
-
-`time.Duration` works natively across every transport — JSON strings like `"500ms"` or `"1m30s"`, CLI flags, validation tags, and `google.protobuf.Duration` on gRPC.
-
-```go
-type RetryInput struct {
-	Delay time.Duration `json:"delay" validate:"gte=100ms,lte=5m"`
-}
-```
+`time.Duration` works on every transport: JSON strings like `"500ms"` or `"1m30s"`, CLI flags, `validate` tags (`gte=100ms,lte=5m`), and `google.protobuf.Duration` on gRPC.
 
 ## Register a custom type and validation rule
 
-Implement `encoding.TextUnmarshaler` (or `json.Unmarshaler`), then register its schema with `app.Type[T]` and reusable rules with `app.Rule[T]`.
+To parse a custom type (such as `Money`) from strings across HTTP, CLI, and MCP:
 
-```go
-type Money struct{ cents int }
+1. Implement `encoding.TextUnmarshaler` (or `json.Unmarshaler`) on the type.
+2. Register its schema with `app.Type[T]` and any reusable validation rule with `app.Rule` inside `Register`.
+
+```go title="billing/money.go"
+package billing
+
+import "errors"
+
+type Money struct{ Cents int }
 
 func (m *Money) UnmarshalText(b []byte) error {
-	// parse "10.50" into m.cents
+	// Parse "10.50" into m.Cents
 	return nil
 }
 
-// During setup:
-app.Type[Money](core.Schema{Type: "string", Example: "10.50"})
-app.Rule("positive", func(m Money, _ string) error {
-	if m.cents <= 0 {
-		return errors.New("must be greater than 0.00")
-	}
-	return nil
-})
-```
-
-Now use `validate:"positive"` on any `Money` field:
-
-```go
 type PayInput struct {
 	Amount Money `json:"amount" validate:"required,positive"`
 }
+
+func PositiveMoney(m Money, _ string) error {
+	if m.Cents <= 0 {
+		return errors.New("must be greater than 0.00")
+	}
+	return nil
+}
 ```
+
+```go title="routes/routes.go"
+package routes
+
+import (
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/app"
+	"example.com/myapp/billing"
+)
+
+func Register(app *app.App) {
+	app.Type[billing.Money](core.Schema{Type: "string", Example: "10.50"})
+	app.Rule("positive", billing.PositiveMoney)
+
+	app.HTTP("POST /api/pay").CLI("pay").Command(billing.Pay)
+}
+```
+
+`app.Type` and `app.Rule` apply app-wide and are checked at `Build()` like built-in rules.
+
+Next: [Define & return typed errors](/docs/how-to/typed-errors).

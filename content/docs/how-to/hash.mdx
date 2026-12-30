@@ -3,25 +3,25 @@ title: Hash passwords & encrypt values
 description: Hash and check passwords with argon2id or bcrypt, upgrade old hashes at login, and encrypt small values with AES-256-GCM and key rotation.
 ---
 
-## Install
+`origo/hash` hashes and verifies passwords with argon2id or bcrypt and encrypts small values with AES-256-GCM.
 
-```bash
-go get github.com/go-origo/origo/hash
-```
+Call `hash.Make` inside a command with the command's `ctx`:
 
-A separate module, so `golang.org/x/crypto` stays out of your `go.mod` unless you use it. Importing the package is all the setup: it registers itself as a module of every app.
-
-## Hash a password
-
-```go
+```go title="users/signup.go"
 import "github.com/go-origo/origo/hash"
 
-type SignUp struct {
+type User struct {
+	ID           int64  `json:"id"`
+	Email        string `json:"email"`
+	PasswordHash string `json:"-"`
+}
+
+type SignUpInput struct {
 	Email    string `json:"email" validate:"required,email"`
 	Password string `json:"password" validate:"required,min=12,max=72"`
 }
 
-func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.Err[EmailTaken]) {
+func SignUp(ctx context.Context, in SignUpInput) (User, core.NoErrors) {
 	hashed, err := hash.Make(ctx, in.Password)
 	if err != nil {
 		return User{}, err
@@ -36,43 +36,129 @@ func (s *Users) SignUp(ctx context.Context, in SignUp) (User, core.Err[EmailTake
 $argon2id$v=19$m=65536,t=3,p=4$rfyl/R1nM63IMlr3KhIJ4Q$UwCezaVDpFSYYzw64UIb+UTOc5jt2ZWIqobuBWa0Sck
 ```
 
-Every call uses a new random salt, so the same password never gives the same hash.
+Every call uses a new random salt, so the same password never produces the same hash.
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/hash
+```
+
+Importing `github.com/go-origo/origo/hash` registers the module automatically. `origo/hash` is a separate Go module so `golang.org/x/crypto` stays out of your `go.mod` unless you use it.
+
+The default password driver is argon2id (with the second recommended setting of RFC 9106) and works with no environment variables. To use `hash.Encrypt`, `hash.Decrypt`, or encrypted model columns, generate a 32-byte key with `openssl rand -base64 32` and set `HASH_KEY` in `.env`:
+
+```dotenv title=".env"
+# example only: generate your own
+HASH_KEY=Q2DQMN0hHDEqAf9F3DakRppedvdfH1FjpVl6JZuXQ6s=
+```
 
 ## Check a password at login
 
-```go
+Verify the password with `hash.Check`, and upgrade hashes created with older drivers or parameters using `hash.NeedsRehash`:
+
+```go title="users/login.go"
+type LoginInput struct {
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required"`
+}
+
 type InvalidCredentials struct {
 	core.Unauthenticated[InvalidCredentials] `message:"invalid email or password"`
 }
 
-func (s *Users) Login(ctx context.Context, in Login) (Session, core.Err[InvalidCredentials]) {
-	user, err := s.byEmail(ctx, in.Email)
+func Login(ctx context.Context, in LoginInput) (core.NoOutput, core.Err[InvalidCredentials]) {
+	storedHash := "$argon2id$..." // loaded from your user store
+	ok, err := hash.Check(ctx, in.Password, storedHash)
 	if err != nil {
-		return Session{}, InvalidCredentials{}
-	}
-	ok, err := hash.Check(ctx, in.Password, user.PasswordHash)
-	if err != nil {
-		return Session{}, err // the stored hash is unreadable
+		return core.NoOutput{}, err // stored hash is unreadable
 	}
 	if !ok {
-		return Session{}, InvalidCredentials{}
+		return core.NoOutput{}, InvalidCredentials{}
 	}
 
 	// upgrade hashes made with an old driver or old parameters
-	if stale, _ := hash.NeedsRehash(ctx, user.PasswordHash); stale {
+	if stale, _ := hash.NeedsRehash(ctx, storedHash); stale {
 		if fresh, err := hash.Make(ctx, in.Password); err == nil {
-			_ = s.setPasswordHash(ctx, user.ID, fresh)
+			_ = fresh // save the upgraded hash
 		}
 	}
-	return s.newSession(ctx, user)
+	return core.NoOutput{}, nil
 }
 ```
 
-`Check` accepts argon2id and bcrypt hashes whatever the configured driver. So you can switch driver, or raise the cost, and stored hashes upgrade at the next login.
+`hash.Check` accepts both argon2id and bcrypt hashes regardless of the configured driver, so you can switch drivers or raise the cost and upgrade stored hashes at the next login.
 
-## Configure
+## Encrypt a value
 
-The defaults are strong: argon2id with the second recommended setting of RFC 9106, or bcrypt cost 12.
+`hash.Encrypt` and `hash.Decrypt` use AES-256-GCM with `HASH_KEY`, a base64-encoded 32-byte key:
+
+```go title="accounts/iban.go"
+type SaveIBANInput struct {
+	IBAN string `json:"iban" validate:"required"`
+}
+
+func SaveIBAN(ctx context.Context, in SaveIBANInput) (core.NoOutput, core.NoErrors) {
+	sealed, err := hash.Encrypt(ctx, []byte(in.IBAN))
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	_ = sealed // store sealed bytes (for example as bytea)
+	return core.NoOutput{}, nil
+}
+
+func readIBAN(ctx context.Context, sealed []byte) (string, error) {
+	plain, err := hash.Decrypt(ctx, sealed)
+	if err != nil {
+		return "", err // hash.ErrDecrypt: wrong key or modified value
+	}
+	return string(plain), nil
+}
+```
+
+The output is authenticated: any change makes `hash.Decrypt` fail with `hash.ErrDecrypt`. Without `HASH_KEY`, both functions return `hash.ErrNoKey`; a malformed key fails at startup.
+
+## Encrypt a model column
+
+Use a text column for a token you need to read back. A pointer maps a missing token to SQL `NULL`:
+
+```go title="models/account.go"
+type Account struct {
+	ID    int64
+	Token *hash.Encrypted[string] `db:"token" json:"-"`
+}
+```
+
+```go title="accounts/token.go"
+func saveToken(ctx context.Context, account models.Account, token string) error {
+	value := hash.NewEncrypted(token)
+	account.Token = &value
+	return model.Save(ctx, &account)
+}
+```
+
+Read `account.Token.Value` after checking for `nil`. Model writes encrypt with `HASH_KEY`, and reads also try `HASH_PREVIOUS_KEYS`. For `db.Table` or `db.Exec`, pass `hash.NewEncrypted(token)` explicitly or the raw string will be stored as supplied. Ciphertext changes on every write, so use only `db.IsNull` or `db.NotNull` to filter that column.
+
+## Speed up tests
+
+Any cost the algorithm supports is accepted, so tests can pass cheap settings through `origo.NewEnv`:
+
+```go title="users/signup_test.go"
+func TestSignUp(t *testing.T) {
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(map[string]string{
+		"HASH_ARGON2_MEMORY":  "64",
+		"HASH_ARGON2_TIME":    "1",
+		"HASH_ARGON2_THREADS": "1",
+	})
+	c := origotest.New(t, opts)
+	_ = c
+}
+```
+
+## Configure drivers and parameters
+
+Tune argon2id or switch to bcrypt (default cost 12) in `.env`:
 
 ```dotenv title=".env"
 HASH_DRIVER=argon2id
@@ -82,96 +168,52 @@ HASH_ARGON2_THREADS=4
 HASH_BCRYPT_COST=12
 ```
 
-Or in code, in `Configure`:
+Or override them in `bootstrap/bootstrap.go`:
 
-```go
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	h := origo.Section[hash.Config](cfg)
-	h.Driver = hash.Bcrypt
-	h.Bcrypt.Cost = 13
-},
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			h := origo.Section[hash.Config](cfg)
+			h.Driver = hash.Bcrypt
+			h.Bcrypt.Cost = 13
+		},
+		Register: routes.Register,
+	}
+}
 ```
 
-Order: defaults, then `HASH_*` variables, then `Configure`. A bad value fails at startup, never at the first call:
+Configuration is applied in order: defaults, then `HASH_*` variables, then `Configure`. A bad value fails at startup, never on the first call:
 
 ```text
 origo: hash: HASH_DRIVER is "md5": use argon2id or bcrypt
 ```
 
-All fields are in [Configuration → Hash](/docs/reference/configuration#hash-hashconfig).
+All fields are listed in [Configuration: Hash](/docs/reference/configuration#hash-hashconfig).
 
 <Callout type="info">
   bcrypt reads at most 72 bytes of a password and fails on longer ones. Cap the input (`max=72`) or use argon2id.
 </Callout>
 
-## Speed up tests
-
-Any value the algorithm supports is accepted, so tests can use cheap settings:
-
-```go
-opts := bootstrap.Options()
-opts.Env = origo.NewEnv(map[string]string{
-	"HASH_ARGON2_MEMORY": "64",
-	"HASH_ARGON2_TIME":   "1",
-	"HASH_ARGON2_THREADS": "1",
-})
-c := origotest.New(t, opts)
-```
-
-## Encrypt a value
-
-`Encrypt` and `Decrypt` use AES-256-GCM with `HASH_KEY`, a base64-encoded 32-byte key:
-
-```bash
-openssl rand -base64 32
-```
-
-```dotenv title=".env"
-# example only: generate your own
-HASH_KEY=Q2DQMN0hHDEqAf9F3DakRppedvdfH1FjpVl6JZuXQ6s=
-```
-
-```go
-func (s *Accounts) SaveIBAN(ctx context.Context, in SaveIBAN) (core.NoOutput, core.NoErrors) {
-	sealed, err := hash.Encrypt(ctx, []byte(in.IBAN))
-	if err != nil {
-		return core.NoOutput{}, err
-	}
-	return core.NoOutput{}, s.store(ctx, in.AccountID, sealed) // store as bytea
-}
-
-func (s *Accounts) IBAN(ctx context.Context, accountID int64) (string, error) {
-	sealed, err := s.load(ctx, accountID)
-	if err != nil {
-		return "", err
-	}
-	plain, err := hash.Decrypt(ctx, sealed)
-	if err != nil {
-		return "", err // hash.ErrDecrypt: wrong key or modified value
-	}
-	return string(plain), nil
-}
-```
-
-The result is authenticated: any change to it makes `Decrypt` fail with `hash.ErrDecrypt`. Without `HASH_KEY`, both return `hash.ErrNoKey`; a malformed key fails at startup.
-
 ## Rotate the encryption key
 
-Put the new key in `HASH_KEY` and move the old one to `HASH_PREVIOUS_KEYS`:
+Put the new key in `HASH_KEY` and move the old keys to `HASH_PREVIOUS_KEYS`:
 
 ```dotenv title=".env"
 HASH_KEY=<new key>
 HASH_PREVIOUS_KEYS=<old key>,<older key>
 ```
 
-`Encrypt` always uses `HASH_KEY`. `Decrypt` tries `HASH_KEY`, then each previous key. Re-encrypt stored values, then drop the old key.
+`hash.Encrypt` always uses `HASH_KEY`. `hash.Decrypt` tries `HASH_KEY`, then each previous key. Re-encrypt stored values, then drop the old key:
 
-```go
-plain, err := hash.Decrypt(ctx, sealed)
-if err != nil {
-	return err
+```go title="accounts/rotate.go"
+func reencrypt(ctx context.Context, sealed []byte) ([]byte, error) {
+	plain, err := hash.Decrypt(ctx, sealed)
+	if err != nil {
+		return nil, err
+	}
+	return hash.Encrypt(ctx, plain) // encrypted under the new key
 }
-fresh, err := hash.Encrypt(ctx, plain) // now under the new key
 ```
 
 ## Reference
@@ -185,20 +227,3 @@ fresh, err := hash.Encrypt(ctx, plain) // now under the new key
 | `hash.Decrypt(ctx, sealed)` | plaintext, `hash.ErrDecrypt` or `hash.ErrNoKey` |
 
 Every function needs the `ctx` of a command (or `Call`). With `context.Background()` it fails.
-
-## Encrypt a model column
-
-Use a text column for a token you need to read back. A pointer maps a missing token to SQL NULL.
-
-```go
-type Account struct {
-	ID int64
-	Token *hash.Encrypted[string] `db:"token" json:"-"`
-}
-
-value := hash.NewEncrypted(token)
-account.Token = &value
-err := model.Save(ctx, &account)
-```
-
-Read `account.Token.Value` after checking for nil. Model writes encrypt with `HASH_KEY` and reads also try `HASH_PREVIOUS_KEYS`. For `db.Table` or `db.Exec`, pass `hash.NewEncrypted(token)` explicitly or the raw string will be stored as supplied. Ciphertext changes on every write. Use only `db.IsNull` or `db.NotNull` to filter that column.

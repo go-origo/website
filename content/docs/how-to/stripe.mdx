@@ -1,25 +1,55 @@
 ---
 title: Connect Stripe
-description: Map plans to Stripe prices, forward test events and handle a declined payment.
+description: Map plans to Stripe prices, forward test events, and handle declined payments.
 ---
 
+`origo/billing/stripe` is the Stripe driver for [`origo/billing`](/docs/how-to/billing), connecting your existing billing commands to Stripe checkout, portals, invoices, and webhooks without changing command code.
+
+Commands keep calling `origo/billing` directly without importing the Stripe package:
+
+```go title="subscriptions/checkout.go"
+package subscriptions
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/billing"
+	"github.com/go-origo/origo/core"
+	"example.com/shop/models"
+)
+
+type SubscribeInput struct {
+	User models.User `ext:"auth"`
+}
+
+type CheckoutOutput struct {
+	URL string `json:"url"`
+}
+
+func Subscribe(ctx context.Context, in SubscribeInput) (CheckoutOutput, core.NoErrors) {
+	checkout, err := billing.For(in.User).NewSubscription("pro").Checkout(ctx)
+	if err != nil {
+		return CheckoutOutput{}, err
+	}
+	return CheckoutOutput{URL: checkout.URL}, nil
+}
+```
+
 ## Install
+
+Start with the [billing tables and webhook route](/docs/how-to/billing), then install the Stripe driver:
 
 ```bash
 go get github.com/go-origo/origo/billing/stripe
 ```
 
-## Import the driver
+Blank-import the driver in `bootstrap/bootstrap.go` and configure `.env`:
 
-Start with the [billing tables and webhook route](/docs/how-to/billing). The driver tests use an emulator. Exercise your checkout in Stripe test mode before going live.
-
-Import the driver in the bootstrap, and the environment selects it. No other code changes:
-
-```go
+```go title="bootstrap/bootstrap.go"
 import _ "github.com/go-origo/origo/billing/stripe"
 ```
 
-```dotenv
+```dotenv title=".env"
 BILLING_DRIVER=stripe
 BILLING_URL=stripe://sk_test_...
 BILLING_WEBHOOK_SECRET=whsec_...
@@ -27,20 +57,20 @@ BILLING_RETURN_URL=https://app.example.com/billing
 BILLING_PRICES=pro=price_1Pro,team=price_1Team
 ```
 
-The URL is a secret key (sk_), or better a restricted one (rk_) that may write customers, checkout sessions, customer portal sessions and subscriptions, and read invoices. The longer stripe://sk_test_...@default is the same.
+`BILLING_URL` takes a secret key (`sk_`), or preferably a restricted key (`rk_`) permitted to write customers, checkout sessions, customer portal sessions, and subscriptions, and to read invoices. The longer form `stripe://sk_test_...@default` is equivalent.
 
-## At Stripe
+## Configure Stripe
 
-Create a product with a price for each name of `BILLING_PRICES`, in the Dashboard or with a call, and put the IDs that start with price_ in `BILLING_PRICES`:
+Create a product with a price for each name in `BILLING_PRICES` in the Stripe Dashboard or via the API, and put the `price_` IDs in `BILLING_PRICES`:
 
 ```bash
 curl https://api.stripe.com/v1/prices -u sk_test_...: -d "product_data[name]=Pro" \
 	-d unit_amount=900 -d currency=eur -d "recurring[interval]=month"
 ```
 
-Save the settings of the customer portal once in the Dashboard: Stripe opens no portal before.
+Save the customer portal settings once in the Stripe Dashboard; Stripe will not open a portal before they are saved.
 
-Add a webhook endpoint with the address of the app's route, such as https://api.example.com/billing/webhook, for the events
+Add a webhook endpoint pointing to your app's webhook route (for example `https://api.example.com/billing/webhook`) subscribed to these events:
 
 ```text
 checkout.session.completed
@@ -54,24 +84,26 @@ invoice.paid
 invoice.payment_failed
 ```
 
-and put its signing secret in `BILLING_WEBHOOK_SECRET`. While you roll the secret, set the old and the new one, separated by a comma. An endpoint may have any API version, and more events: they reach the listeners of `billing.WebhookReceived`.
+Put the endpoint's signing secret in `BILLING_WEBHOOK_SECRET`. While rotating the secret, provide both the old and new secrets separated by a comma. An endpoint may use any API version and additional events; all received events reach listeners of `billing.WebhookReceived`.
 
-All of this exists apart for test mode, with keys that start with sk_test_ or rk_test_. The Stripe CLI sends its events to an app on your machine, and prints the secret to use there:
+## Tax
+
+Stripe computes no tax by default. Use `stripe://sk_test_...@default?tax=automatic` to enable Stripe Tax on every checkout, or `?tax=managed` for Managed Payments (where Stripe is the merchant of record). Both must be enabled in the Stripe Dashboard first.
+
+## Driver behavior
+
+`Param` passes Stripe-specific parameters to a checkout. `Swap` replaces every price on the subscription, and the next invoice settles the difference, matching Laravel Cashier's `swap`. When Stripe requires immediate payment and the card is declined or needs confirmation, `Swap` returns `billing.ErrPaymentDeclined` without modifying the subscription so the customer can update their card in the portal.
+
+`Subscriptions` and `Invoices` return the newest 500 records. `Invoices` omits draft and void invoices, and Stripe creates no invoice for one-time payments.
+
+Failed API calls return `*stripe.APIError`. Requests are retried up to three times when Stripe is busy or returns a server error. An idempotency key prevents repeated calls from duplicating writes, and an immediate cancellation that fails still succeeds if the subscription ended up canceled.
+
+## Test in Stripe test mode
+
+Stripe maintains separate configuration for test mode using keys prefixed with `sk_test_` or `rk_test_`. Use the Stripe CLI to forward test events to your local app and print the local signing secret:
 
 ```bash
 stripe listen --all-snapshot --forward-to localhost:8080/billing/webhook
 ```
 
-Keep separate databases for test and live mode. Each customer ID belongs to one account and mode.
-
-## Tax
-
-Stripe computes no tax by default. stripe://sk_test_...@default?tax=automatic turns on Stripe Tax in every checkout, and ?tax=managed Managed Payments, where Stripe is the merchant of record. Both have to be set up in the Dashboard first.
-
-## What to know
-
-Param passes a checkout what only Stripe has. Swap replaces every price of the subscription, and the next invoice settles the difference, as with swap in Laravel Cashier. When Stripe asks for a payment at once, and the card is declined or needs a confirmation, it returns `billing.ErrPaymentDeclined` and changes nothing: the customer can change the card in the portal.
-
-Subscriptions and Invoices return the newest 500. Invoices leaves out drafts and void invoices, and Stripe makes no invoice for a one-time payment.
-
-Failed calls return a `*stripe.APIError`. A call is sent up to three times when Stripe is busy or broken. An idempotency key keeps a repeated call from doing something twice, and an immediate cancellation that fails is a success if the subscription is canceled all the same.
+Keep separate databases for test and live mode. Each Stripe customer ID belongs to a single account and mode. The driver tests use an emulator; exercise your checkout in Stripe test mode before going live.

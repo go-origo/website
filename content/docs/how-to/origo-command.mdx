@@ -1,16 +1,16 @@
 ---
 title: Use the origo command
-description: Install the origo developer command, create an app with origo new, rebuild it on every change with origo dev, write a migration, and complete commands with Tab.
+description: Install the origo developer CLI, create apps with origo new, reload on save with origo dev, write migrations, generate TypeScript clients, and enable Tab completion.
 ---
 
-`origo` is the developer command of the framework and the usual way to work on an app, as `next` or `nuxi` are for their frameworks: it creates new apps, reloads the app while you edit it, runs your app's own commands from the source tree, and checks it without running it.
+`origo` is the developer CLI for Origo projects. It scaffolds new apps, rebuilds and restarts your app on every save, forwards your app's own commands from the source tree, generates migrations and TypeScript clients, and runs static checks.
 
 ```bash
-origo new --minimal todos
-cd todos
-origo dev               # serve it on every save
-origo route:list        # run one of the app's commands
-origo check             # find mistakes without running it
+origo new --minimal notes
+cd notes
+origo dev               # build, serve, and restart on save
+origo route:list        # run one of the app's built-in commands
+origo check             # find wiring mistakes without running the app
 ```
 
 ## Install it
@@ -20,31 +20,31 @@ go install github.com/go-origo/origo/cmd/origo@main
 origo version
 ```
 
-`origo` builds and runs the code of the module it is pointed at, as `go run` does, so use it on modules you trust.
+`origo` builds and runs code from the target Go module (like `go run`), so use it only on modules you trust.
 
 ## Run your app's commands
 
-Every command that `origo` does not answer itself goes to your app. `origo` builds the main package of the current directory with `go build` and runs the binary with the remaining arguments:
+Any subcommand not built into `origo` is forwarded to your app. `origo` builds the main package in the current directory with `go build` and runs the resulting binary with your arguments:
 
 ```bash
 origo route:list --channel=mcp   # go build && ./app route:list --channel=mcp
-origo migrate:status             # a command of the app itself
-origo --                         # runs the app without arguments, so it serves
+origo migrate:status             # a command registered by your app
+origo --                         # runs the app with no args (starts servers)
 ```
 
-The binary goes to the user cache, one per app directory and package, so the Go build cache makes a rebuild of unchanged code fast. On Unix `origo` replaces itself with the app: the terminal, the signals and the exit status are the app's. Elsewhere the app runs as a child process with the same standard streams and exit status.
+Compiled binaries are cached in your user cache directory per app and package so rebuilds stay fast. On Unix, `origo` replaces itself with the app process (`exec`) so signals, terminal state, and exit status pass straight through.
 
 | Flag (before the command) | Meaning |
 | --- | --- |
-| `-C dir` | Run in `dir`, as `go -C` does |
-| `-p package` | The app's main package (default `.`), for a module whose `main` is in `cmd/server` for example |
-| `--` | End of `origo`'s flags: the next word goes to the app even when it is `help`, `check` or another command of `origo` |
+| `-C dir` | Run inside `dir` (same as `go -C`) |
+| `-p package` | Target main package (default `.`), for example `-p ./cmd/server` |
+| `--` | Stop parsing `origo` flags; forward the next word to the app even if it matches `help` or `check` |
 
-A value of `-C` or `-p` that starts with `-` is refused. See [Inspect an app](/docs/how-to/inspect-an-app) for the commands every app answers, such as `route:list`, `command:call` and `deploy:check`.
+Values for `-C` or `-p` starting with `-` are rejected. See [Inspect an app](/docs/how-to/inspect-an-app) for the built-in commands every app answers.
 
 ## Create an app
 
-Start with a working API. The default app has HTTP and CLI commands, registration and login, sessions, cache, local files and a mailer that logs deliveries. It uses a SQLite file locally. Set `DATABASE_URL` to a PostgreSQL URL when you want a server.
+`origo new` scaffolds an app in an empty or new directory. By default it creates an API with HTTP, CLI, registration and login, sessions, cache, local storage, logging mail, and SQLite (switch `DATABASE_URL` to PostgreSQL whenever you need a server):
 
 ```bash
 origo new --no-install shop
@@ -60,9 +60,9 @@ go mod tidy
 origo dev --migrate
 ```
 
-With a local framework checkout, `origo new --replace /path/to/origo shop` installs the complete app directly. The minimal tutorial has no nested modules.
+With a local framework checkout, `origo new --replace /path/to/origo shop` installs everything immediately. For the minimal HTTP/CLI/MCP app with no extra modules, pass `--minimal`.
 
-In another terminal, create an account. Save the session cookie and reuse it to fetch the signed-in user:
+In another terminal, test health, registration, and session auth:
 
 ```bash
 curl -i http://127.0.0.1:8080/up
@@ -71,31 +71,31 @@ curl -c cookies.txt --json '{"name":"Ada","email":"ada@example.com","password":"
 curl -b cookies.txt http://127.0.0.1:8080/api/me
 ```
 
-Run `origo route:list` to see the other routes. Each time the app restarts, `--migrate` runs pending migrations before serving. Use plain `origo dev` to manage migrations yourself.
+Run `origo route:list` to see every generated route. `--migrate` applies pending migrations on each restart; omit it to run `origo migrate` manually.
 
-| Flag | What changes |
+| Flag | Effect |
 | --- | --- |
-| `--minimal` | Generate just the [hello example](/docs/tutorials/quickstart) on HTTP, CLI and MCP |
-| `--with=http,cli,sqlite` | Replace the preset with the listed features and their dependencies |
+| `--minimal` | Generate the [minimal hello app](/docs/tutorials/quickstart) on HTTP, CLI, and MCP |
+| `--with=http,cli,sqlite` | Replace the default preset with the listed features and their dependencies |
 | `--module example.com/shop` | Set the Go module path instead of using the directory name |
-| `--origo-version v` | Select a framework version that includes the requested modules |
-| `--replace dir` | Use a local origo checkout |
-| `--dry-run` | List the files without writing them |
-| `--no-install` | Skip dependency installation and Git initialization |
+| `--origo-version v` | Pin a specific framework version |
+| `--replace dir` | Point `go.mod` at a local Origo checkout |
+| `--dry-run` | Print the files that would be created without writing them |
+| `--no-install` | Skip `go get` and `git init` |
 
-Use an empty or new directory. The default preset generates keys in `.env`. Keep that file private and commit `.env.example`. The command installs the modules and initializes Git if the directory is outside a repository.
+The default preset generates local keys in `.env` (keep `.env` private and commit `.env.example`).
 
-`--with` accepts these names:
+`--with` accepts:
 
-- Channels and storage: `http`, `cli`, `mcp`, `ws`, `cron`, `grpc`, `db`, `sqlite`.
-- App features: `auth`, `hash`, `cache`, `mail`, `drive`, `session`, `queue`, `docker`.
+- Channels and databases: `http`, `cli`, `mcp`, `ws`, `cron`, `grpc`, `db`, `sqlite`.
+- Modules: `auth`, `hash`, `cache`, `mail`, `drive`, `session`, `queue`, `docker`.
 - Drivers: `mail/resend`, `mail/ses`, `cache/redis`, `cache/database`, `session/redis`, `session/database`, `drive/s3`, `broker/redis`, `broker/postgres`.
 
-To add one later, see [Add a module to an app](/docs/how-to/add-a-module).
+To add a module to an existing app later, see [Add a module to an app](/docs/how-to/add-a-module).
 
 ## Reload on every change
 
-`origo dev` builds the app, runs it, and rebuilds and restarts it whenever a file of its module changes:
+`origo dev` builds, runs, and restarts your app whenever files in the module change:
 
 ```bash
 origo dev
@@ -103,24 +103,21 @@ origo dev --grace=3s --watch-ext=svg,png --exclude=tmp,web/dist
 origo dev -- serve --verbose   # arguments after -- go to the app
 ```
 
-- It watches Go files, `go.mod`, `go.sum`, `.env` files and the files an app usually embeds (`html`, `css`, `js`, `tmpl`, `sql`, `json`, `yaml`, `toml`). New directories are watched as they appear.
-- Hidden directories, directories starting with `_`, `node_modules`, `testdata`, `vendor` and the ones `--exclude` names are skipped.
-- It waits for the changes to settle, then builds. A build that fails leaves the running app as it was.
-- A restart interrupts the app, as Ctrl-C does, so it shuts down gracefully, and kills it after `--grace`. On Windows it kills the app.
-- After each build the [origo analyzer](/docs/how-to/check-and-ci) runs in the background and prints its findings when they change.
-- Ctrl-C or `SIGTERM` stops the app and exits with status 0.
+- Watches `.go`, `go.mod`, `go.sum`, `.env*`, and common embedded assets (`html`, `css`, `js`, `tmpl`, `sql`, `json`, `yaml`, `toml`), including newly created directories.
+- Skips hidden directories, `_`-prefixed directories, `node_modules`, `testdata`, `vendor`, and `--exclude` paths.
+- Leaves the running app alive if a rebuild fails.
+- Sends an interrupt signal for graceful shutdown on restart, killing after `--grace` (on Windows, terminates immediately).
+- Runs [`origo check`](/docs/how-to/check-and-ci) in the background after each build and prints changed findings.
 
 | Flag | Meaning |
 | --- | --- |
-| `--client file.ts` | Refresh the TypeScript client after each build |
-| `--migrate` | Apply pending migrations before each start |
-| `--grace d` | How long a restart waits for the app to stop before killing it (default `10s`) |
-| `--watch-ext=a,b` | Also watch files with these extensions (repeatable) |
-| `--exclude=a,b` | Skip these directories: a name such as `tmp` anywhere, or a path such as `web/dist` from the module root (repeatable) |
-| `--poll` | Scan file sizes and modification times every 300ms instead of waiting for notifications, for file systems that send none, such as some Docker volumes and NFS |
-| `--no-check` | Do not run the analyzer after each build |
-
-Without arguments after `--` the app runs without arguments, so it serves.
+| `--client file.ts` | Regenerate the TypeScript client after each build |
+| `--migrate` | Run pending migrations before each start |
+| `--grace d` | Graceful shutdown wait before killing on restart (default `10s`) |
+| `--watch-ext=a,b` | Watch extra extensions (repeatable) |
+| `--exclude=a,b` | Skip directory names (`tmp`) or module-relative paths (`web/dist`) (repeatable) |
+| `--poll` | Poll mtimes every 300ms for filesystems without watch events (Docker volumes, NFS) |
+| `--no-check` | Skip the background analyzer after builds |
 
 ## Write a migration
 
@@ -138,25 +135,20 @@ Add it to migrations.All in database/migrations:
 	{Name: "2026_12_15_120122_create_posts_table", Run: createPostsTable},
 ```
 
-The file is named after the current UTC time and the snake_case name, the format [`migrate`](/docs/how-to/database/migrations) expects. The time is the Goose version, so when the directory already holds a migration for that second, `make:migration` takes the next free one. It never overwrites a file.
-
-- `create_<table>_table` writes a `schema.Create` for the table.
-- `add_<...>_to_<table>_table` writes a `schema.Table` that changes it.
+Filenames use the current UTC timestamp and snake_case name expected by [`migrate`](/docs/how-to/database/migrations) and never overwrite an existing file. `create_<table>_table` scaffolds `schema.Create`; `add_<...>_to_<table>_table` scaffolds `schema.Table`.
 
 | Flag | Meaning |
 | --- | --- |
-| `--create table`, `--table table` | Name the table to create or change, for any other name |
-| `--dir` | The migrations package, relative to the module root (default `database/migrations`) |
-| `--register` | Add the entry to the `var All` list of the migrations package instead of printing it |
-| `--dry-run` | List the files without writing them, and with `--register` the edit |
+| `--create table`, `--table table` | Explicitly set the target table to create or alter |
+| `--dir` | Migrations directory relative to module root (default `database/migrations`) |
+| `--register` | Insert the entry into `var All` automatically instead of printing it |
+| `--dry-run` | Print planned files and edits without writing |
 
-When `--register` does not find one `All` list written as `origo new` writes it, it fails and writes nothing: run the command without it and paste the printed line.
-
-`make:migration` is the only generator. Write the rest of the app by hand, where your app keeps it: [a command](/docs/tutorials/quickstart#add-a-command), [a model with its commands](/docs/how-to/database/generators), [an event](/docs/how-to/websocket#push-events-with-coreevent-and-subscribe), [middleware](/docs/how-to/middleware-and-di#write-global-or-channel-specific-middleware), [a scheduled job](/docs/how-to/cron#register-scheduled-commands), [a module](/docs/how-to/modules#register-the-module) or [a parity test](/docs/how-to/testing#cross-channel-parity-checks).
+`make:migration` is the only code generator. Write everything else directly in your packages: [a command](/docs/tutorials/quickstart#add-a-command), [a model](/docs/how-to/database/generators), [an event](/docs/how-to/websocket#push-events-with-coreevent-and-subscribe), [middleware](/docs/how-to/middleware-and-di#write-global-or-channel-specific-middleware), [a scheduled job](/docs/how-to/cron#register-scheduled-commands), [a module](/docs/how-to/modules#register-the-module), or [a parity test](/docs/how-to/testing#cross-channel-parity-checks).
 
 ## Complete commands with Tab
 
-`origo completion` prints the script that lets your shell complete `origo`'s commands, their flags and the values of those flags. Load it once from your shell's startup file:
+Load `origo completion` once from your shell profile:
 
 <Tabs items={['zsh', 'bash', 'fish', 'PowerShell']}>
   <Tab value="zsh">
@@ -170,7 +162,7 @@ When `--register` does not find one `All` list written as `origo new` writes it,
     eval "$(origo completion bash)"
     ```
 
-    It works with the bash 3.2 of macOS and needs no `bash-completion` package.
+    Works with macOS bash 3.2 without `bash-completion`.
   </Tab>
   <Tab value="fish">
     ```fish title="~/.config/fish/config.fish"
@@ -184,57 +176,43 @@ When `--register` does not find one `All` list written as `origo new` writes it,
   </Tab>
 </Tabs>
 
-Then <kbd>Tab</kbd> completes:
+<kbd>Tab</kbd> completes subcommands (`origo ma` -> `make:migration`, `manifest:dump`), flags (`origo dev --gr`), `--with=` channel names, `.json` baselines for `origo diff --against`, and directories for `-C` without compiling your app.
 
-| You type | It completes |
-| --- | --- |
-| `origo ma` | `make:migration` and `manifest:dump`, with their descriptions in zsh and fish |
-| `origo dev --gr` | `--grace`, and every other flag of the command |
-| `origo new --with=cli,` | the remaining channels: `--with=cli,mcp`, `--with=cli,ws`, … |
-| `origo diff --against ` | `.json` files |
-| `origo -C ` | directories |
+## Colors, plain output, and help
 
-Each <kbd>Tab</kbd> runs `origo __complete` with the words typed so far. It reads the flags from the commands themselves, so a new flag completes as soon as it exists, and it never builds or runs your app.
-
-## Colors and plain output
-
-On a color terminal, `origo` colors its help, the findings of `origo check`, the changes of `origo diff`, the files it creates and the headers of its tables, with the same colors as your app's own CLI help. They adapt to a dark or light background (`COLORFGBG`).
-
-The output is plain text, unchanged, when it goes to a pipe or a file, with `NO_COLOR` set, with `TERM=dumb`, and with every `--json`. `origo check` keeps its `file:line:col: severity code: message` form either way, so editors and CI read it. On Windows, `origo` turns on escape sequences in the console, and writes no color where it cannot.
-
-## Get help
+On interactive color terminals, `origo` adapts colors to light and dark backgrounds (`COLORFGBG`). Output switches to plain text when piped, when `NO_COLOR` or `TERM=dumb` is set, and on `--json`. `origo check` always keeps `file:line:col: severity code: message` for editors and CI.
 
 ```bash
-origo help             # every command
-origo check -h         # the flags of one command of origo
-origo route:show -h    # the flags of a command every app answers
+origo help             # list every command
+origo check -h         # flags for an origo command
+origo route:show -h    # flags for an app built-in command
 ```
 
 ## Generate a TypeScript client
 
-Give each HTTP command a named function or set `core.Doc.OperationID` for a function literal. Generate the file once and check it in CI:
+Give each HTTP command a named Go function (or set `core.Doc.OperationID` on function literals), generate a single dependency-free TypeScript client, and verify it stays up to date in CI:
 
 ```bash
 origo client:ts -o frontend/api.ts
 origo client:ts -o frontend/api.ts --check
 ```
 
-For `todos.Service.Create`, put path, query, header and body fields in one object. Narrow the result before reading its fields:
+Path, query, header, and body fields go into one input object. Calls never throw; narrow `result.ok` to read data or typed errors:
 
-```ts
-import { createClient } from "./api"
+```ts title="frontend/example.ts"
+import { createClient } from "./api";
 
-const api = createClient({ baseUrl: "http://localhost:8080" })
-const result = await api.todos.create({ title: "Buy milk" })
+const api = createClient({ baseUrl: "http://127.0.0.1:8080" });
+const result = await api.notes.create({ title: "Buy milk" });
 if (result.ok) {
-  console.log(result.data.id)
+  console.log(result.data.id);
 } else if (result.error.code === "invalid_input") {
-  console.log(result.error.errors)
+  console.log(result.error.errors);
 } else {
-  console.error(result.error.code)
+  console.error(result.error.code);
 }
 ```
 
-Calls return a result even for a network failure (`network`). Pass `{ signal }` as a second argument to cancel one. Iterate a stream with `for await`. File downloads return a `Blob`. Raw handlers and `web.Undocumented` commands are skipped. Keep large numeric IDs as strings and tag optional nested fields with `omitzero` or `omitempty`.
+Network failures return `{ ok: false, error: { code: "network", ... } }`. Pass `{ signal }` as a second argument to cancel a request, iterate streams with `for await`, and expect a `Blob` for file downloads. Raw handlers and `web.Undocumented` routes are skipped. Use `json:",string"` for large 64-bit IDs and `omitzero`/`omitempty` on optional nested fields.
 
-Run `origo dev --client frontend/api.ts` to update the file after each build. Use `--force` only to replace a file the generator did not write.
+Run `origo dev --client frontend/api.ts` to keep the client refreshed on every save. Pass `--force` only when overwriting a file not created by `client:ts`.

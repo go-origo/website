@@ -1,7 +1,30 @@
 ---
 title: Send text messages
-description: Send a code now or queue an order update with Telnyx or Twilio.
+description: Send a verification code immediately or queue an order update with Telnyx or Twilio.
 ---
+
+`origo/sms` sends SMS messages immediately or through a background queue using Telnyx, Twilio, or the built-in log driver.
+
+```go title="auth/code.go"
+package auth
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/sms"
+)
+
+type SendCodeInput struct {
+	Phone string `json:"phone" validate:"required"`
+}
+
+func SendCode(ctx context.Context, in SendCodeInput) (core.NoOutput, core.NoErrors) {
+	code := "482910"
+	err := sms.To(in.Phone).Send(ctx, sms.Text("Your code is "+code))
+	return core.NoOutput{}, err
+}
+```
 
 ## Install
 
@@ -9,44 +32,48 @@ description: Send a code now or queue an order update with Telnyx or Twilio.
 go get github.com/go-origo/origo/sms
 ```
 
-## Send a code
+Importing `origo/sms` in `bootstrap/bootstrap.go` registers it as an Origo [module](/docs/how-to/modules): `origo.New` and `origo.Run` load `SMS_*` environment variables and fail startup on invalid values.
 
-Importing the package registers it as an origo module: New and Run configure it from the `SMS_*` environment variables and fail at startup on a bad value. Commands send texts using their invocation ctx:
+```go title="bootstrap/bootstrap.go"
+package bootstrap
 
-```go
-err := sms.To(user.Phone).Send(ctx, sms.Text("Your code is "+code))
+import _ "github.com/go-origo/origo/sms"
 ```
 
-If the caller chooses the number, apply [two rate limits](/docs/how-to/cache) with `cache.Throttle`. Count one by the normalized number from `sms.Normalize` and one by `core.ClientNetwork(ctx)`.
+## Rate-limit caller-supplied numbers
+
+If the caller supplies the phone number, apply [two rate limits](/docs/how-to/cache) with `cache.Throttle` in `routes/routes.go`: one keyed by the normalized number from `sms.Normalize`, and one keyed by `core.ClientNetwork(ctx)`.
 
 ## Queue a shipping update
 
-Implement `Text` and `ShouldQueue` on your message. The [queue channel](/docs/how-to/queue) registers the delivery job automatically.
+Implement `Text` and `ShouldQueue` on a message type. With the [queue channel](/docs/how-to/queue) enabled, `origo/sms` registers its delivery job automatically:
 
-```go
-type OrderShipped struct{ Number string }
-```
+```go title="orders/shipped_sms.go"
+package orders
 
-```go
+type OrderShipped struct {
+	Number string
+}
+
 func (m OrderShipped) Text() string    { return "Order " + m.Number + " has shipped" }
 func (OrderShipped) ShouldQueue() bool { return true }
 ```
 
-```go
-err := sms.To(order.Phone).Send(ctx, OrderShipped{order.Number})
+```go title="orders/ship.go"
+err := sms.To(order.Phone).Send(ctx, OrderShipped{Number: order.Number})
 ```
 
-An app without `origo/queue` sends it right after the database transaction, or at once. `SendNow` skips the queue for one call. The jobs table holds a queued text as plain text, so login codes do without `ShouldQueue`.
+Without `origo/queue`, the message sends right after the active database transaction commits, or immediately outside a transaction. Call `SendNow` to bypass the queue for one call. The jobs table stores queued texts in plain text, so do not implement `ShouldQueue` on login codes.
 
-Send returns once the provider accepts the text. A carrier can still refuse it later, which only the provider's portal shows: in the US, for example, texts from numbers that are not registered for 10DLC.
+`Send` returns once the provider accepts the message. A carrier can still reject it afterwards, which is visible only in the provider's portal (for example, US messages sent from numbers not registered for 10DLC).
 
 ## Drivers
 
-The default driver, "log", needs no account: it logs who a text would go to, with the number masked, at info level, and what it says at debug level, since texts hold login codes. `slog.SetLogLoggerLevel`(`slog.LevelDebug`) in main shows them during development.
+The default driver, `log`, needs no provider account. It logs the masked recipient number at info level and the message body at debug level, keeping login codes out of default logs. Call `slog.SetLogLoggerLevel(slog.LevelDebug)` in `main.go` to view message bodies during local development.
 
-The providers are packages of this module. Import them in the bootstrap once, and the environment switches between them:
+Provider drivers live inside the `origo/sms` module. Import them in `bootstrap/bootstrap.go` once, then switch between them with `.env`:
 
-```go
+```go title="bootstrap/bootstrap.go"
 import (
 	_ "github.com/go-origo/origo/sms/telnyx"
 	_ "github.com/go-origo/origo/sms/twilio"
@@ -55,33 +82,33 @@ import (
 
 Telnyx, with its API key in the URL:
 
-```dotenv
+```dotenv title=".env"
 SMS_DRIVER=telnyx
 SMS_URL=telnyx://KEY@default
 SMS_FROM=+15555550100
 ```
 
-Twilio, with the account and its auth token, or an API key and the account:
+Twilio, using an Account SID and Auth Token, or an API Key and Account SID:
 
-```dotenv
+```dotenv title=".env"
 SMS_DRIVER=twilio
 SMS_URL=twilio://ACCOUNT_SID:AUTH_TOKEN@default
-# Or use an API key instead of the account token:
+# Or use an API key instead of the account auth token:
 # SMS_URL=twilio://API_KEY_SID:SECRET@ACCOUNT_SID
 SMS_FROM=+15555550100
 ```
 
-A second account, for `sms.Use("alerts")`:
+Configure a named sender for `sms.Use("alerts")`:
 
-```dotenv
+```dotenv title=".env"
 SMS_SENDERS=alerts
 SMS_ALERTS_DRIVER=telnyx
 SMS_ALERTS_URL=telnyx://KEY@default
 SMS_ALERTS_FROM=+15555550150
 ```
 
-On a staging server, `SMS_ALWAYS_TO=+15555550123` sends every text to that number.
+On a staging server, set `SMS_ALWAYS_TO=+15555550123` to redirect every outgoing text to that number.
 
-Tests capture texts with `origo/sms/smstest`.
+Capture and assert on outgoing texts in tests with `origo/sms/smstest`.
 
-See [the configuration reference](/docs/reference/configuration#sms-smsconfig) for `sms.Config`.
+See [Configuration → SMS](/docs/reference/configuration#sms-smsconfig) for all `sms.Config` fields.

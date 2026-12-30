@@ -2,6 +2,7 @@
   "title": "Reference",
   "defaultOpen": false,
   "pages": [
+    "installation",
     "configuration",
     "origo-command",
     "struct-tags",

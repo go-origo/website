@@ -3,21 +3,53 @@ title: Trace a request
 description: Follow an HTTP request through commands and SQL queries with OpenTelemetry and OTLP.
 ---
 
+`origo/tracing` is a [module](/docs/how-to/modules) that records OpenTelemetry traces for HTTP requests, commands on every channel, and SQL statements, and exports them to the terminal or an OTLP/HTTP collector.
+
+HTTP requests, commands, and SQL queries are traced automatically once installed. Call `tracing.Start` inside a command to record your own child span:
+
+```go title="orders/place.go"
+package orders
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/tracing"
+)
+
+type PlaceInput struct {
+	OrderID int64 `json:"order_id" validate:"min=1"`
+}
+
+type PlaceOutput struct {
+	OrderID int64 `json:"order_id"`
+}
+
+func Place(ctx context.Context, in PlaceInput) (PlaceOutput, core.NoErrors) {
+	ctx, span := tracing.Start(ctx, "charge card", "order", in.OrderID)
+	defer span.End()
+
+	return PlaceOutput{OrderID: in.OrderID}, nil
+}
+```
+
+SQL statements and nested commands that run with the returned `ctx` become children of `span`.
+
 ## Install
 
 ```bash
 go get github.com/go-origo/origo/tracing
 ```
 
-## Print a trace locally
+Blank-import `origo/tracing` in `bootstrap/bootstrap.go`:
 
-```go
+```go title="bootstrap/bootstrap.go"
 import _ "github.com/go-origo/origo/tracing"
 ```
 
-Nothing is recorded, and nothing costs time, until the environment says where the traces go. On your machine, print them to the terminal:
+Nothing is recorded, and no overhead is incurred, until the environment configures an exporter. For local development, print traces to the terminal in `.env`:
 
-```dotenv
+```dotenv title=".env"
 OTEL_TRACES_EXPORTER=console
 ```
 
@@ -28,70 +60,98 @@ POST /orders 201     18.2ms
     charge card      12.0ms
 ```
 
-A span without its End is shown there as "not ended".
+A span whose `End` was never called is marked `"not ended"`.
 
-In production, send them by OTLP over HTTP to an OpenTelemetry collector or any service that accepts OTLP, such as Grafana, Sentry or Honeycomb:
+See [the configuration reference](/docs/reference/configuration#tracing-tracingconfig) for `tracing.Config`.
 
-```dotenv
+## What is traced
+
+- HTTP spans use the method and route pattern (such as `GET /orders/{id}`), never the raw path. A 5xx response marks the span as failed.
+- Command spans use the Go function name (such as `orders.Place`) across all channels and nested calls. Internal and unavailable errors mark the span as failed; declared errors like `not_found` do not.
+- SQL spans use the operation and table (such as `SELECT orders`). They are recorded only inside another span.
+
+WebSocket calls, queued jobs, and scheduled jobs start new traces. HTTP and gRPC requests can continue an incoming W3C `traceparent`, including its sampling decision. Set `OTEL_IGNORE_INCOMING_TRACES=true` on public services, or `false` when you trust the caller; leaving it unset triggers a `deploy:check` warning.
+
+## Export to OTLP and Jaeger
+
+In production, export traces by OTLP over HTTP to an OpenTelemetry collector or any service that accepts OTLP, such as Grafana, Sentry, or Honeycomb:
+
+```dotenv title=".env"
 OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
 OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer ...
 ```
 
-Jaeger shows the same traces locally, without an account:
+You can also view the same traces locally in Jaeger without an account:
 
 ```bash
 docker run --rm -p 4318:4318 -p 16686:16686 jaegertracing/jaeger
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
 
-## Your own spans
+## Propagate traces to outbound requests
 
-Start adds a span around code of your own. Statements and commands that run with the context it returns are its children:
+To continue the trace across an outbound HTTP request to another service, inject the W3C trace context into the request headers:
 
-```go
-ctx, span := tracing.Start(ctx, "charge card", "order", order.ID)
-defer span.End()
+```go title="payments/charge.go"
+package payments
+
+import (
+	"context"
+	"net/http"
+
+	"go.opentelemetry.io/otel/propagation"
+)
+
+func attachTrace(ctx context.Context, req *http.Request) {
+	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(req.Header))
+}
 ```
-
-To continue the trace in a service you call, send it the trace context:
-
-```go
-propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(req.Header))
-```
-
-## What is traced
-
-- HTTP spans use the method and route pattern, such as `GET /orders/{id}`. A 5xx response marks the span as failed.
-- Command spans use the Go function name, such as `orders.Place`. Internal and unavailable errors mark failures.
-- SQL spans use the operation and table, such as `SELECT orders`. They appear only inside another span.
-
-WebSocket calls, queued jobs and scheduled jobs start new traces. HTTP and gRPC can continue an incoming W3C `traceparent`, including its sampling decision. Set `OTEL_IGNORE_INCOMING_TRACES=true` on public services. Set it to `false` when you trust the caller. Leaving it unset triggers a deployment warning.
 
 ## What leaves the app
 
-Spans never hold bound SQL values, input, headers or paths, and the literals and comments of a statement are left out of its text. A failed span has the class of its error: the `SQLSTATE` of a database error, or the Go type of any other. Only an error made of nothing but `errors.New` and `fmt.Errorf` texts keeps its message. Keep secrets and personal data out of those texts, as out of the attributes you give Start, and wrap an error with %w: %v copies its text, with a URL or a value that it quotes, into yours. The few libraries that build their errors with `fmt.Errorf` are exported in the same way, such as a failed Scan of database/sql.
+Spans never include bound SQL values, command input, headers, or raw paths, and SQL literals and comments are stripped from statement text. A failed span records the class of its error: the `SQLSTATE` of a database error, or the Go type of any other error. Only an error constructed solely from `errors.New` and `fmt.Errorf` keeps its message. Keep secrets and personal data out of those messages and out of attributes passed to `tracing.Start`, and wrap errors with `%w` rather than `%v` (`%v` copies the underlying text, including URLs or values it quotes, into your message). Libraries that build errors with `fmt.Errorf`, such as a failed `Scan` in `database/sql`, are exported the same way.
 
-## Environment
+## Environment and export behavior
 
-The names are OpenTelemetry's own. With `origo.Options.EnvPrefix`, these take the prefix, as every variable of the app does:
+The variable names follow OpenTelemetry conventions. When `origo.Options.EnvPrefix` is set, these variables take that prefix like every other app variable:
 
-- `OTEL_TRACES_EXPORTER`: otlp (the default), console or none.
-- `OTEL_EXPORTER_OTLP_ENDPOINT`: the base URL, to which /v1/traces is added. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is the full URL instead.
-- `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS`: headers of each export, as key=value,key=value with percent-encoding.
-- `OTEL_SERVICE_NAME`: the name the traces are grouped under. `APP_NAME` by default.
-- `OTEL_RESOURCE_ATTRIBUTES`: more attributes of the service, in the same form.
-- `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`: which traces to keep, all by default. parentbased_traceidratio with 0.1 keeps one in ten.
-- `OTEL_SDK_DISABLED`: true records nothing.
+- `OTEL_TRACES_EXPORTER`: `otlp` (default), `console`, or `none`.
+- `OTEL_EXPORTER_OTLP_ENDPOINT`: base URL to which `/v1/traces` is appended. Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` for the full URL instead.
+- `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS`: headers for each export, formatted as `key=value,key=value` with percent-encoding.
+- `OTEL_SERVICE_NAME`: service name grouping the traces (`APP_NAME` by default).
+- `OTEL_RESOURCE_ATTRIBUTES`: additional service attributes in `key=value,key=value` form.
+- `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`: sampling policy (all traces by default; `parentbased_traceidratio` with `0.1` keeps one in ten).
+- `OTEL_SDK_DISABLED`: `true` disables recording.
 
-Two more are origo's:
+Two additional variables are specific to Origo:
 
-- `OTEL_IGNORE_INCOMING_TRACES`: true starts a new trace for each request.
-- `OTEL_SHUTDOWN_TIMEOUT`: how long the app waits for the last spans as it stops.
+- `OTEL_IGNORE_INCOMING_TRACES`: `true` starts a new trace for each request.
+- `OTEL_SHUTDOWN_TIMEOUT`: how long the app waits to flush remaining spans on shutdown.
 
-The other standard variables, such as `OTEL_EXPORTER_OTLP_TIMEOUT` or `OTEL_BSP_MAX_QUEUE_SIZE`, are read by OpenTelemetry itself, without a prefix and only from the process environment: the .env file may hold them, but they do nothing there. OTLP over gRPC (`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) is not supported: use the HTTP port of the collector, usually 4318.
+Other standard OpenTelemetry variables (such as `OTEL_EXPORTER_OTLP_TIMEOUT` or `OTEL_BSP_MAX_QUEUE_SIZE`) are read directly by the OpenTelemetry SDK without a prefix and only from the process environment; placing them in `.env` has no effect. OTLP over gRPC (`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) is not supported; use the collector's HTTP port (usually `4318`).
 
-Traces are exported in the background, so a collector that is slow or down never slows a request. A failed export drops its spans and logs a warning, at most one a minute. A collector that is too slow for the traffic drops spans without a warning, once `OTEL_BSP_MAX_QUEUE_SIZE` of them (2048 by default) wait: raise it, or keep fewer traces with `OTEL_TRACES_SAMPLER`. When the app stops, it waits up to 5 seconds for the last spans, and 1 second after a CLI command.
+Traces are exported in the background so a slow or unreachable collector never slows a request. A failed export drops its spans and logs a warning at most once per minute. If the collector cannot keep up with traffic, spans are dropped silently once `OTEL_BSP_MAX_QUEUE_SIZE` (2048 by default) are queued; raise the queue size or reduce volume with `OTEL_TRACES_SAMPLER`. On shutdown, the app waits up to 5 seconds for pending spans, or 1 second after a CLI command.
 
-Tests check spans with `origo/tracing/tracingtest`.
+## Test spans with `tracingtest`
 
-See [the configuration reference](/docs/reference/configuration#tracing-tracingconfig) for `tracing.Config`.
+`github.com/go-origo/origo/tracing/tracingtest` records every ended span in memory instead of exporting it:
+
+```go title="orders/place_test.go"
+package orders_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo/origotest"
+	"github.com/go-origo/origo/tracing/tracingtest"
+	"example.com/shop/bootstrap"
+)
+
+func TestPlaceRecordsSpan(t *testing.T) {
+	opts, spans := tracingtest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+
+	c.HTTP("POST /orders", origotest.JSON(map[string]any{"order_id": 42})).OK()
+	tracingtest.AssertSpan(t, spans, "charge card", "order", 42)
+}
+```
