@@ -3,31 +3,43 @@ title: Keep browser sessions
 description: Keep data between HTTP requests, rotate the session ID at login, flash a message and share sessions across instances with a database or Redis.
 ---
 
+`origo/session` is an Origo module that keeps per-browser data across HTTP requests and exposes a read-only snapshot on WebSocket connections. Importing `github.com/go-origo/origo/session` registers the module and attaches its HTTP middleware automatically; choose a store in `.env` and `bootstrap/bootstrap.go`, then read and write session values through `ctx` in commands under `<domain>/`.
+
 ## Install
 
 ```bash
 go get github.com/go-origo/origo/session
 ```
 
-Importing `github.com/go-origo/origo/session` registers the [module](/docs/how-to/modules). It adds its own HTTP middleware. The default driver keeps sessions in memory, so a restart ends them.
+The default driver keeps sessions in memory, so a restart ends them.
 
 ## Read and write a value
 
-In the command that saves a preference:
+Call `session.Put` in a command to save data, and `session.ValueOr` to read it back on a later request from the same browser:
 
-```go
-session.Put(ctx, "theme", "dark")
+```go title="preferences/preferences.go"
+type SetThemeInput struct {
+	Theme string `json:"theme" validate:"required,oneof=light dark"`
+}
+
+func SetTheme(ctx context.Context, in SetThemeInput) (core.NoOutput, core.NoErrors) {
+	session.Put(ctx, "theme", in.Theme)
+	return core.NoOutput{}, nil
+}
+
+type ThemeOutput struct {
+	Theme string `json:"theme"`
+}
+
+func GetTheme(ctx context.Context, _ core.NoInput) (ThemeOutput, core.NoErrors) {
+	theme := session.ValueOr(ctx, "theme", "light")
+	return ThemeOutput{Theme: theme}, nil
+}
 ```
 
-On the next request from the same browser:
+Use `session.Value[string](ctx, "theme")` to get the value and a boolean, `session.Pull[string](ctx, "theme")` to read it once and remove it, or `session.Forget(ctx, "theme")` to remove it without reading it.
 
-```go
-theme := session.ValueOr(ctx, "theme", "light")
-```
-
-Use `session.Value[string](ctx, "theme")` for the value and a boolean, `Pull[string]` to read it once and remove it, or `Forget(ctx, "theme")` to remove it without reading it.
-
-A new visitor gets a cookie only when you store something. The middleware loads the session before the command and saves it once, just before sending the headers. A failed load or save returns a `500` problem response. Concurrent requests don't wait for each other. The last write wins.
+A new visitor gets a cookie only when you store something. The middleware loads the session before the command and saves it once, right before sending the headers. A failed load or save returns a `500` problem response. Concurrent requests do not wait for each other; the last write wins.
 
 <Callout type="warn" title="Write before the first item">
   A [stream](/docs/how-to/http-openapi) sends the headers with its first item. Later writes such as <code>Put</code> are dropped and logged. <code>SetUser</code>, <code>Regenerate</code> and <code>Invalidate</code> return <code>session.ErrCommitted</code>.
@@ -35,50 +47,68 @@ A new visitor gets a cookie only when you store something. The middleware loads 
 
 ## Log in and out
 
-Once you've checked the credentials, pass the user's ID as a string:
+After checking credentials, pass the user's ID as a string to `session.SetUser`:
 
-```go
-if err := session.SetUser(ctx, strconv.FormatInt(user.ID, 10)); err != nil {
-	return err
+```go title="users/login.go"
+type LoginInput struct {
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required"`
+}
+
+func Login(ctx context.Context, in LoginInput) (core.NoOutput, core.NoErrors) {
+	// after verifying credentials and loading userID:
+	var userID int64 = 1
+	return core.NoOutput{}, session.SetUser(ctx, strconv.FormatInt(userID, 10))
 }
 ```
 
-`SetUser` changes the session ID and restarts the absolute lifetime. Read the user back with `session.UserID(ctx)` (empty for a guest). To log out, return the error from `session.Invalidate(ctx)`. Use `session.Regenerate(ctx)` to change the ID without changing the user, `session.DestroyOtherSessions(ctx, userID)` after a password change to delete the user's other server-side sessions (on stores implementing `session.UserSessions`, such as `session/database`) and close their WebSocket connections, and `session.DestroyUserSessions(ctx, userID)` to end *all* sessions and WebSocket connections of a user from any app context (such as a password reset, CLI command, or admin action without a request session). For full login flows, remember cookies, request guards, policies, password reset and email verification, see [Authenticate & authorize users](/docs/how-to/auth).
+`SetUser` rotates the session ID and restarts the absolute lifetime. Read the user ID back with `session.UserID(ctx)` (empty for a guest). To log out, return the error from `session.Invalidate(ctx)`. Use `session.Regenerate(ctx)` to change the ID without changing the user, `session.DestroyOtherSessions(ctx, userID)` after a password change to delete the user's other server-side sessions (on stores implementing `session.UserSessions`, such as `session/database`) and close their WebSocket connections, and `session.DestroyUserSessions(ctx, userID)` to end all sessions and WebSocket connections of a user from any app context (such as a password reset, CLI command, or admin action without a request session). For full login flows, remember cookies, request guards, policies, password reset, and email verification, see [Authenticate & authorize users](/docs/how-to/auth).
 
 By default a session expires after two hours of inactivity or 24 hours from creation or login, whichever comes first. The cookie is `Secure` and `HttpOnly`, with `SameSite=Lax`.
 
-An unsafe cross-origin request carrying the session cookie gets a `403` by default. Without the cookie it runs without a session, so `SetUser` returns `session.ErrNoSession`. To trust a frontend on another origin, set `session.Config.CrossOrigin` in `Configure`. If you also set `web.Config.CrossOrigin`, both checks apply.
+An unsafe cross-origin request carrying the session cookie gets a `403` by default. Without the cookie it runs without a session, so `SetUser` returns `session.ErrNoSession`. To trust a frontend on another origin, set `session.Config.CrossOrigin` inside `Configure` in `bootstrap/bootstrap.go`. If you also set `web.Config.CrossOrigin`, both checks apply.
 
 ## Show a message once
 
-```go
-session.Flash(ctx, "notice", "Profile saved")
+Store a one-request message with `session.Flash`:
+
+```go title="profile/profile.go"
+type SaveProfileInput struct {
+	Name string `json:"name" validate:"required"`
+}
+
+func Save(ctx context.Context, in SaveProfileInput) (core.NoOutput, core.NoErrors) {
+	// save profile...
+	session.Flash(ctx, "notice", "Profile saved")
+	return core.NoOutput{}, nil
+}
 ```
 
-Read it with `session.Value[string](ctx, "notice")`. It disappears after the next request that uses the session. For another redirect, call `session.Keep(ctx, "notice")` or `session.Reflash(ctx)` for all flash data.
+Read it with `session.Value[string](ctx, "notice")`. It disappears after the next request that uses the session. To preserve it across another redirect, call `session.Keep(ctx, "notice")`, or `session.Reflash(ctx)` for all flash data.
 
 ## Choose a store
 
-With `memory` or `file`, the cookie holds a random token. For files, set `SESSION_DRIVER=file` and `SESSION_URL` to the directory.
+With `memory` or `file`, the cookie holds a random token. For files, set `SESSION_DRIVER=file` and `SESSION_URL` to the directory in `.env`.
 
-To share sessions across instances, install the driver you need and import it in the bootstrap:
+To share sessions across instances, install the database or Redis driver and blank-import it in `bootstrap/bootstrap.go`:
 
 ```bash
 go get github.com/go-origo/origo/session/database
 go get github.com/go-origo/origo/session/redis
 ```
 
-```go
+```go title="bootstrap/bootstrap.go"
 import (
 	_ "github.com/go-origo/origo/session/database"
 	_ "github.com/go-origo/origo/session/redis"
 )
 ```
 
-- **Database.** Set `SESSION_DRIVER=database` and call `database.CreateTable(ctx)` in a [migration](/docs/how-to/database/migrations). The default table is `sessions`. The driver uses the default PostgreSQL or SQLite connection outside your transaction, so a rollback doesn't undo a login.
-- **Redis.** Set `SESSION_DRIVER=redis` and `SESSION_URL=redis://localhost:6379/0`. Give each app sharing the database its own `SESSION_PREFIX`.
+For the database store, set `SESSION_DRIVER=database` and call `database.CreateTable(ctx)` in a [migration](/docs/how-to/database/migrations). The default table is `sessions`. The driver uses the default PostgreSQL or SQLite connection outside your transaction, so a rollback does not undo a login.
 
-With `SESSION_DRIVER=cookie`, the browser holds the encrypted data. Generate a key with `openssl rand -base64 32` and set `SESSION_KEY`. To rotate it, keep the old key in `SESSION_PREVIOUS_KEYS` until the old sessions expire.
+For Redis, set `SESSION_DRIVER=redis` and `SESSION_URL=redis://localhost:6379/0`. Give each app sharing the Redis database its own `SESSION_PREFIX`.
+
+With `SESSION_DRIVER=cookie`, the browser holds the encrypted data. Generate a key with `openssl rand -base64 32` and set `SESSION_KEY`. To rotate it, keep the old key in `SESSION_PREVIOUS_KEYS` until old sessions expire.
 
 <Callout type="warn" title="Revoking a cookie">
   A copy of an encrypted cookie still works after logout until it expires. Choose a server-side store when logout must revoke the token.
@@ -88,17 +118,26 @@ See [Session configuration](/docs/reference/configuration#session-sessionconfig)
 
 ## Read a session over WebSocket
 
-A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, origo checks expiry and, for server-side stores, whether the session still exists. When the session ends, by a logout, a change of ID or its expiry, the connection [closes with code `1008`](/docs/how-to/websocket#close-connections-when-access-ends). With the `cookie` driver, a connection opened with a copied cookie ends only when the session expires. A failed store read hides the session for that call only. `SetUser`, `Regenerate` and `Invalidate` return `session.ErrReadOnly` on a read-only session.
+A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, Origo checks expiry and, for server-side stores, whether the session still exists. When the session ends (by logout, ID rotation, or expiry), the connection [closes with code `1008`](/docs/how-to/websocket#close-connections-when-access-ends). With the `cookie` driver, a connection opened with a copied cookie ends only when the session expires. A failed store read hides the session for that call only. `SetUser`, `Regenerate`, and `Invalidate` return `session.ErrReadOnly` on a read-only session.
 
 ## Test a session
 
-Use `sessiontest.NewBrowser(c)` from `github.com/go-origo/origo/session/sessiontest` to keep cookies between requests of an [origotest client](/docs/how-to/testing). For a direct `Call`, give it a session in the context:
+Use `sessiontest.NewBrowser(c)` from `github.com/go-origo/origo/session/sessiontest` to keep cookies between requests of an [origotest client](/docs/how-to/testing). For a direct `Call`, pass a session in `ctx`:
 
-```go
-ctx := sessiontest.Start(t, map[string]any{"theme": "dark"})
-_, err := login.Call(ctx, in)
-if err != nil {
-	t.Fatal(err)
+```go title="users/login_test.go"
+func TestLogin(t *testing.T) {
+	var loginCmd *core.Command[LoginInput, core.NoOutput]
+	opts := bootstrap.Options()
+	opts.Register = func(app *app.App) {
+		loginCmd = app.HTTP("POST /login").Command(Login)
+	}
+	origotest.New(t, opts)
+
+	ctx := sessiontest.Start(t, map[string]any{"theme": "dark"})
+	in := LoginInput{Email: "ana@example.com", Password: "secret-password"}
+	if _, err := loginCmd.Call(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	sessiontest.AssertRegenerated(ctx, t)
 }
-sessiontest.AssertRegenerated(ctx, t)
 ```

@@ -1,7 +1,9 @@
 ---
 title: Report errors to Sentry
-description: Send unexpected failures to Sentry, filter events and flush pending reports at shutdown.
+description: Send unexpected failures to Sentry, filter events, and flush pending reports at shutdown.
 ---
+
+`origo/sentry` is a [module](/docs/how-to/modules) that forwards unexpected command errors, panics, failed jobs, and `origo.Report` calls to Sentry or any Sentry-compatible server (such as GlitchTip or Bugsink). Blank-import `origo/sentry` in `bootstrap/bootstrap.go`, set `SENTRY_DSN` in `.env`, optionally customize `sentry.Config` in `Configure`, and call `origo.Report` in commands for errors you handle yourself.
 
 ## Install
 
@@ -11,44 +13,65 @@ go get github.com/go-origo/origo/sentry
 
 ## Connect the app
 
-Importing the package and setting `SENTRY_DSN` is all the setup:
+Blank-import the module in `bootstrap/bootstrap.go` and set `SENTRY_DSN` in `.env`:
 
-```go
+```go title="bootstrap/bootstrap.go"
 import _ "github.com/go-origo/origo/sentry"
 ```
 
-```dotenv
-# .env: empty locally, errors stay in the log
+```dotenv title=".env"
+# Leave empty locally so errors stay in the log.
 SENTRY_DSN=https://key@o1.ingest.sentry.io/2
 ```
 
-It sends what `origo.Config.Errors.Report` gets: undeclared errors and panics of commands on every channel, the error that ends a job, what the app passes to `origo.Report`, and the failures around commands that `origo.Errors` lists. An error that `origo.Config.Errors.Ignore` drops is not sent. Neither are those of scheduled jobs in an app that sets `cron.Config.OnError`, which takes them over: pass them to `origo.Report` there. A job that queue retries is sent when it is given up, and with `QUEUE_REPORT_FIRST_FAILURE=true` at its first failure too.
+The module sends everything passed to `origo.Config.Errors.Report`: undeclared errors and panics from commands on every channel, the error that ends a job, errors passed to `origo.Report`, and surrounding failures listed under `origo.Errors`. Errors dropped by `origo.Config.Errors.Ignore` are not sent. Scheduled job errors in an app that sets `cron.Config.OnError` are not sent automatically because `OnError` takes them over; call `origo.Report` there if you want them reported. A retried queue job is reported when it is given up, and also on its first failure when `QUEUE_REPORT_FIRST_FAILURE=true`.
 
 ## What an event holds
 
-An event has the message of the error, the types of the errors it wraps, the stack of a panic or of the call of `origo.Report`, and the tags command, channel, request_id and, in a queued job, job. The `SDK` adds the host name, the Go version and the modules of the program. It never has the input, the body, headers, cookies, the query, the IP address or the user.
+Each event carries the error message, the types of any wrapped errors, the stack trace of a panic or `origo.Report` call, and the tags `command`, `channel`, `request_id`, and (for queued jobs) `job`. The SDK adds the host name, Go version, and program modules. Events never include command input, request bodies, headers, cookies, query strings, client IP addresses, or user data.
 
-The messages of the wrapped errors stay out, since origo hides them on purpose: the one of a failed statement may quote a value of the user. The message of the error itself is sent as it is, so keep such values out of it, also of what `fmt.Errorf` wraps, or change it in `Config.BeforeSend`, whose hint has the original error.
+Wrapped error messages are excluded because Origo hides them on purpose (for example, a failed SQL statement may quote a user value). The outer error's own message is sent as-is, so keep sensitive values out of it and out of `fmt.Errorf` messages, or scrub it in `sentry.Config.BeforeSend` (where the hint holds the original error).
 
-Events of the same command whose innermost errors have the same type are one issue, and so must be the code of an error that has one, such as an errno or a `SQLSTATE`. The errors of `errors.New` and `fmt.Errorf`, and panics, have no type that tells them apart, so the server groups those by stack and message as it does by default. Set `Event.Fingerprint` in `Config.BeforeSend` to group in another way.
+Events from the same command whose innermost errors share a type (and error code, such as an `errno` or `SQLSTATE`, when present) are grouped into one issue. Errors created with `errors.New` or `fmt.Errorf` and panics have no distinguishing type, so Sentry groups them by stack and message by default. Set `Event.Fingerprint` in `sentry.Config.BeforeSend` to customize grouping.
 
 ## Delivery
 
-Events are sent in the background, so a server that is slow or down neither delays nor fails a request: events are dropped when too many wait. When the app closes, it waits at most 2 seconds for those that are left.
+Events are sent in the background so a slow or unreachable server never delays or fails a request; events are dropped when too many are queued. When the app closes, it waits at most 2 seconds to flush pending events.
 
 See [the configuration reference](/docs/reference/configuration#sentry-sentryconfig) for `sentry.Config`.
 
 ## Report a handled failure
 
-If a command can still serve cached data, report the failed refresh explicitly:
+If a command recovers from an error (for example by serving cached data), report the underlying error explicitly with `origo.Report`:
 
-```go
-fresh, err := refresh(ctx)
-if err != nil {
-	origo.Report(ctx, err)
-	return cached, nil
+```go title="catalog/show.go"
+package catalog
+
+import (
+	"context"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+)
+
+type Catalog struct {
+	Items []string `json:"items"`
 }
-return fresh, nil
+
+func refresh(ctx context.Context) (Catalog, error) {
+	// Fetch updated catalog from upstream.
+	return Catalog{}, nil
+}
+
+func Show(ctx context.Context, _ core.NoInput) (Catalog, core.NoErrors) {
+	cached := Catalog{Items: []string{"starter"}}
+	fresh, err := refresh(ctx)
+	if err != nil {
+		origo.Report(ctx, err)
+		return cached, nil
+	}
+	return fresh, nil
+}
 ```
 
-For a failure you return to origo, let the command pipeline report it. Use `cfg.Errors.Ignore` to exclude an error before logging, or `cfg.Errors.Report` to forward errors to your own service.
+For failures you return from a command, let the command pipeline report them automatically. Use `cfg.Errors.Ignore` in `bootstrap/bootstrap.go` to exclude an error before logging, or `cfg.Errors.Report` to forward errors to your own service.

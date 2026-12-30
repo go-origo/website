@@ -1,7 +1,9 @@
 ---
 title: Roll out a feature
-description: Give a group of users a new checkout, keep their selection and pause the rollout.
+description: Give a group of users a new checkout, keep their selection, and pause the rollout.
 ---
+
+`origo/feature` is a [module](/docs/how-to/modules) that resolves per-user feature flags and experiment variants, caches each answer for the duration of a command call, and supports pausing a rollout for everyone without a deploy. Define flags as package-level variables in a package such as `features/flags.go`, optionally add `feature.CreateTable` to `migrations/migrations.go` and set `FEATURE_STORE` in `.env`, guard routes with `feature.Require` in `routes/routes.go`, and check flags with `ctx` inside commands.
 
 ## Install
 
@@ -11,54 +13,109 @@ go get github.com/go-origo/origo/feature
 
 ## Choose the first users
 
-A flag is a package-level variable: a name, and a function that decides the first answer. Importing the package is all the setup:
+A flag is a package-level variable with a name and a resolver function that decides the first answer. Importing `origo/feature` registers the module automatically:
 
-```go
+```go title="features/flags.go"
+package features
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/feature"
+	"example.com/shop/models"
+)
+
 var NewCheckout = feature.Define("new-checkout",
 	func(ctx context.Context, u *models.User) (bool, error) {
 		return u.Beta || u.ID%10 == 0, nil
 	})
 ```
 
-```go
-on, err := features.NewCheckout.For(user).Active(ctx)
-```
+Check a flag inside a command using `ctx`:
 
-The first question for a user runs the function and stores its answer. Later ones read it, so a user keeps the answer until Activate, Deactivate or Forget changes it:
-
-```go
-err = features.NewCheckout.For(user).Activate(ctx)
-err = features.NewCheckout.ForEveryone().Activate(ctx)
-```
-
-`ForEveryone` changes the stored answers only. When a feature has a bug, Pause switches it off for everyone, also for those who have not asked yet, until Resume.
-
-Answers are read from the store once for each call of a command, which sees the same one until it ends. An answer may also be a value, such as the variant of an experiment: its zero value is inactive.
-
-## Protect a command
-
-Use the same flag in middleware and in the endpoint that tells the frontend which controls to show.
-
-```go
-type caller struct {
+```go title="orders/checkout.go"
+type CheckoutInput struct {
 	User *models.User `ext:"auth"`
 }
 
-func user(_ context.Context, in caller) (*models.User, error) { return in.User, nil }
+type CheckoutOutput struct {
+	Flow string `json:"flow"`
+}
 
-// In routes:
-a.With(feature.Require(features.NewCheckout, user)).
-	HTTP("POST /checkout").Command(orders.Checkout)
+func Checkout(ctx context.Context, in CheckoutInput) (CheckoutOutput, core.NoErrors) {
+	on, err := features.NewCheckout.For(in.User).Active(ctx)
+	if err != nil {
+		return CheckoutOutput{}, err
+	}
+	if on {
+		return CheckoutOutput{Flow: "v2"}, nil
+	}
+	return CheckoutOutput{Flow: "legacy"}, nil
+}
 ```
 
-```go
-flags, err := feature.All(ctx, currentUser, features.NewCheckout)
+The first check for a user runs the resolver and stores its answer. Later checks read the stored value, so a user keeps that answer until `Activate`, `Deactivate`, or `Forget` changes it:
+
+```go title="admin/rollout.go"
+func enableForUser(ctx context.Context, user *models.User) error {
+	return features.NewCheckout.For(user).Activate(ctx)
+}
+
+func enableForStoredUsers(ctx context.Context) error {
+	return features.NewCheckout.ForEveryone().Activate(ctx)
+}
 ```
 
-List only the flags the frontend may see. Call `features.NewCheckout.Pause(ctx)` to turn the feature off for everyone and `Resume(ctx)` to restore the saved choices.
+`ForEveryone` changes stored answers only. When a feature has a bug, `Pause` switches it off for everyone (including users who have not checked it yet) until `Resume` restores the saved choices.
+
+Answers are read from the store once per command invocation, so the command sees a consistent value until it finishes. A flag's answer can also be a non-boolean value, such as an experiment variant: its zero value is treated as inactive.
+
+## Protect a command
+
+Use `feature.Require` in `routes/routes.go` to gate a command, and `feature.All` in a command that tells the frontend which flags are active for the signed-in user:
+
+```go title="routes/routes.go"
+type flagCaller struct {
+	User *models.User `ext:"auth"`
+}
+
+func resolveUser(_ context.Context, in flagCaller) (*models.User, error) {
+	return in.User, nil
+}
+
+func Register(app *app.App) {
+	app.With(feature.Require(features.NewCheckout, resolveUser)).
+		HTTP("POST /checkout").Command(orders.Checkout)
+}
+```
+
+```go title="features/list.go"
+type ListInput struct {
+	User *models.User `ext:"auth"`
+}
+
+func List(ctx context.Context, in ListInput) (map[string]any, core.NoErrors) {
+	return feature.All(ctx, in.User, features.NewCheckout)
+}
+```
+
+Pass only the flags the frontend is allowed to see to `feature.All`. Call `features.NewCheckout.Pause(ctx)` to turn the feature off for everyone and `features.NewCheckout.Resume(ctx)` to restore saved choices.
 
 ## Keep answers across restarts
 
-Add `feature.CreateTable` to the migrations when using the database. Without a database each process has its own in-memory answers and loses them on restart. Check the selected store with `origo about`. Set `FEATURE_STORE` to `database`, `memory` or a name from `Config.Stores`.
+Add `feature.CreateTable` to `migrations/migrations.go` when using a database:
+
+```go title="migrations/migrations.go"
+migrate.Migration{
+	Name: "2026_12_28_100000_create_features_table",
+	Run:  feature.CreateTable,
+}
+```
+
+Without a database, each process keeps answers in memory and loses them on restart. Check the selected store with `origo about`. Set `FEATURE_STORE` in `.env` to `database`, `memory`, or a custom store name from `feature.Config.Stores`:
+
+```dotenv title=".env"
+FEATURE_STORE=database
+```
 
 See [the configuration reference](/docs/reference/configuration#feature-featureconfig) for `feature.Config`.

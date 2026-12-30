@@ -3,6 +3,8 @@ title: Log requests and commands
 description: Add request IDs and tenant IDs to slog records and choose where each level goes.
 ---
 
+`origo/log` is a [module](/docs/how-to/modules) that configures `log/slog` for your app, attaches `command`, `channel`, and `request_id` from `ctx` to every record, and logs HTTP requests and panics. Import `origo/log` in `bootstrap/bootstrap.go`, configure channels and levels with `LOG_*` in `.env`, and log with `slog.*Context` and `log.With` inside commands in `<domain>/*.go`.
+
 ## Install
 
 ```bash
@@ -11,59 +13,81 @@ go get github.com/go-origo/origo/log
 
 ## Keep the request context
 
-Importing the package is the setup. `origo.Run` then makes the logger of the app slog's default, so that what the app, origo and other libraries log through it goes to the same channels. `origo.New` never changes the default:
+Importing `origo/log` in `bootstrap/bootstrap.go` registers the module. `origo.Run` installs the app's logger as `slog`'s default so records from your app, Origo, and third-party libraries go to the same channels. `origo.New` never modifies the global default:
 
-```go
-import "github.com/go-origo/origo/log"
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/log"
 ```
 
-The app keeps using log/slog, with the functions that take a ctx. A line logged without one, such as with `slog.Info`, is not tagged:
+Keep logging with the standard `log/slog` functions that take a `ctx`, and attach extra fields with `log.With`. A record logged without a context (such as `slog.Info`) is not tagged:
 
-```go
-ctx = log.With(ctx, "tenant", tenant.ID)
-slog.InfoContext(ctx, "order placed", "order", order.ID)
-// time=... level=INFO msg="order placed" order=42 tenant=7 command=orders.Place channel=http request_id=...
+```go title="orders/place.go"
+package orders
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/log"
+)
+
+type PlaceInput struct {
+	TenantID int64 `json:"tenant_id" validate:"min=1"`
+}
+
+type PlaceOutput struct {
+	OrderID int64 `json:"order_id"`
+}
+
+func Place(ctx context.Context, in PlaceInput) (PlaceOutput, core.NoErrors) {
+	orderID := int64(42)
+	ctx = log.With(ctx, "tenant", in.TenantID)
+	slog.InfoContext(ctx, "order placed", "order", orderID)
+	// time=... level=INFO msg="order placed" order=42 tenant=7 command=orders.Place channel=http request_id=...
+	return PlaceOutput{OrderID: orderID}, nil
+}
 ```
 
-Call `slog.Default` and `slog.With` where the app logs, never earlier: a logger kept from before Run set the default, in a package variable, Configure or the Start of a module, still belongs to the log package. Its lines, errors too, arrive here with the level info and their attributes as part of the message, and `LOG_LEVEL=warning` drops them.
+Call `slog.Default` and `slog.With` where the app logs, never earlier: a logger captured before `origo.Run` sets the default (in a package variable, `Configure`, or a module's `Start`) still belongs to the standard `log` package. Its lines (including errors) arrive at level `info` with their attributes folded into the message, so `LOG_LEVEL=warning` drops them.
 
 ## Environment
 
-```text
-LOG_CHANNEL=stderr             a comma-separated list: stderr, stdout, daily or a driver
-LOG_LEVEL=info                 debug, info, warning or error, and package=level entries
-LOG_FORMAT=text                text or json
-LOG_<CHANNEL>_LEVEL            the level of one channel, such as LOG_DAILY_LEVEL
-LOG_<CHANNEL>_FORMAT           the format of one channel, such as LOG_STDERR_FORMAT
-LOG_DAILY_PATH=storage/logs    the directory of the daily files
-LOG_DAILY_DAYS=14              the days of files to keep, 0 for all of them
-LOG_INCOMING_REQUEST_ID=true   keep the X-Request-Id that a request arrives with
-```
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `LOG_CHANNEL` | `stderr` | Comma-separated list: `stderr`, `stdout`, `daily`, or a custom driver name. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warning`, or `error`, plus optional `package=level` entries. |
+| `LOG_FORMAT` | `text` | `text` or `json`. |
+| `LOG_<CHANNEL>_LEVEL` | (from `LOG_LEVEL`) | Level for one channel, such as `LOG_DAILY_LEVEL`. |
+| `LOG_<CHANNEL>_FORMAT` | (from `LOG_FORMAT`) | Format for one channel, such as `LOG_STDERR_FORMAT`. |
+| `LOG_DAILY_PATH` | `storage/logs` | Directory for daily log files. |
+| `LOG_DAILY_DAYS` | `14` | Days of daily files to keep (`0` keeps all files). |
+| `LOG_INCOMING_REQUEST_ID` | `true` | Keep the `X-Request-Id` header that a request arrives with. |
 
-An entry of `LOG_LEVEL` names a package by its import path or its last segments, and does not cover the packages below it:
+A package entry in `LOG_LEVEL` matches by full import path or its trailing path segments, and does not cover subpackages:
 
-```dotenv
+```dotenv title=".env"
 LOG_LEVEL=info,github.com/acme/shop/billing=debug,acme/mailer=error
 ```
 
-Such an entry also replaces the level of each channel: with it, `LOG_DAILY_LEVEL=error` still writes the debug lines of billing. A channel that must never get them, such as one that sends alerts, is a Driver whose handler has its own level: one whose Enabled returns false for debug gets no debug line.
+A package entry overrides each channel's level: with the line above, `LOG_DAILY_LEVEL=error` still writes `debug` lines from `billing`. A channel that must never receive them (such as an alerting channel) should be registered as a `Driver` whose handler enforces its own level (returning `false` from `Enabled` for `debug`).
 
-A JSON line has the keys time (in UTC), level (in lower case) and message, and each attribute at the top level next to them. In both formats, an attribute of the line named time, level, msg or message is written as attr.time, attr.level, attr.msg or attr.message, so that it can't hide what the line says.
+A JSON record uses the keys `time` (in UTC), `level` (lowercase), and `message`, with all attributes at the top level next to them. In both `text` and `json` formats, an attribute named `time`, `level`, `msg`, or `message` is written as `attr.time`, `attr.level`, `attr.msg`, or `attr.message` so it cannot shadow core fields.
 
 ## Channels
 
-The stdout channel writes to standard error when the program runs with arguments: a CLI command prints its result on standard output, and `<app> mcp` speaks its protocol there.
+The `stdout` channel writes to standard error whenever the program runs with command-line arguments: CLI commands print their result on standard output, and `<app> mcp` speaks its protocol there.
 
-The daily channel writes one file per day, such as origo-2026-12-28.log, at midnight in the local time zone, and removes only files with such a name.
+The `daily` channel writes one file per day (such as `origo-2026-12-28.log`), rotating at midnight in the local time zone, and deletes only files matching that naming pattern.
 
 ## Requests
 
-Each HTTP request has an ID, which its lines carry as request_id and the response as X-Request-Id. A request that arrives with that header keeps its ID when it is at most 128 printable ASCII characters without spaces, so that one ID follows it from a proxy through every service. Without a proxy that sets the header, a client can choose the ID and use it for many requests: set `LOG_INCOMING_REQUEST_ID=false`, and each request gets a new one.
+Each HTTP request receives an ID, added to log lines as `request_id` and returned on the response as `X-Request-Id`. An incoming `X-Request-Id` header is preserved when it is at most 128 printable ASCII characters with no spaces, allowing a single ID to follow a request from a proxy across services. Without a proxy that sets the header, clients can pick an ID and reuse it across requests; set `LOG_INCOMING_REQUEST_ID=false` to generate a fresh ID on every request.
 
-A line follows each request, with the method, path (never the query), status, duration_ms and bytes. It has the level info when `APP_ENV` is local and debug elsewhere, where a proxy usually logs requests. `LOG_LEVEL=info,web/middleware=debug` turns it on. A panic outside a command, such as in a middleware, is an error line "request panicked" with the ID, value and stack. When nothing was sent yet, the line of its request has the status 500. The panic then goes on to net/http, which closes the connection and logs it without the ID.
+A summary line follows each request with `method`, `path` (never the query string), `status`, `duration_ms`, and `bytes`. It logs at `info` when `APP_ENV=local` and at `debug` elsewhere (where a proxy usually logs requests). Set `LOG_LEVEL=info,web/middleware=debug` to enable it in other environments. A panic outside a command (such as in middleware) logs an error line `"request panicked"` with the request ID, value, and stack; if nothing has been written yet, the request summary line records status `500`, and the panic propagates to `net/http`, which closes the connection and logs it without the ID.
 
-This happens around `web.Config.Middleware`, so the lines and responses of the app's own middleware are covered. Only what `web.Config.CrossOrigin` rejects is not. The app needs neither `RequestID` nor Logger of web/middleware.
+This middleware wraps `web.Config.Middleware`, covering your own middleware's logs and responses. Only requests rejected by `web.Config.CrossOrigin` are outside it. You do not need `RequestID` or `Logger` from `web/middleware`.
 
-Tests capture lines with `origo/log/logtest`.
+Tests capture log records with `origo/log/logtest`.
 
 See [the configuration reference](/docs/reference/configuration#log-logconfig) for `log.Config`.

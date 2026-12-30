@@ -3,12 +3,14 @@ title: Test with a database
 description: Give each test its own PostgreSQL schema with dbtest, build fixtures with deterministic factories, and assert how many queries a command runs.
 ---
 
+The `database/dbtest` package isolates database tests by wrapping `bootstrap.Options()` so each test gets its own PostgreSQL schema or SQLite temp file. Combine it with your migrations from `database/migrations/`, deterministic factories in `database/factories/`, and `origotest` to test commands across HTTP, CLI, MCP, and `Call` while counting SQL statements.
+
 ## Isolate each test
 
-`dbtest.Isolate` wraps your app options. Each test gets a new PostgreSQL schema, dropped when the test ends, so tests can run in parallel against one database.
+`dbtest.Isolate` wraps your `origo.Options` so each test runs against a fresh PostgreSQL schema that is dropped when the test finishes, allowing parallel tests against one disposable database.
 
-```go
-func newTestApp(t *testing.T) (origo.Options[core.App], *dbtest.DB) {
+```go title="tests/db_test.go"
+func newTestApp(t *testing.T) (origo.Options[app.App], *dbtest.DB) {
 	t.Helper()
 	opts := bootstrap.Options()
 	opts.Env = origo.NewEnv(map[string]string{
@@ -19,16 +21,15 @@ func newTestApp(t *testing.T) (origo.Options[core.App], *dbtest.DB) {
 }
 ```
 
-- Call `Isolate` before `origo.New` or `origotest.New`.
-- Every connection of the app uses the test schema (`d.Schema` for `DATABASE_URL`, and `d.Schemas[name]` for each [named connection](/docs/how-to/database/setup#named-connections)), so HTTP, CLI, MCP and `Call` all see the same isolated data and every statement counts in `d.Stats()`. The test is skipped only when both `DATABASE_URL` and `Connections` are empty.
-- Use a disposable database.
-- On [SQLite](/docs/how-to/database/setup#use-sqlite), each test gets a new database file in `t.TempDir()` instead of a schema, so `TEST_DATABASE_URL=sqlite://test.db` needs no server.
+Call `dbtest.Isolate` before passing `opts` to `origo.New` or `origotest.New`. Every connection of the app uses an isolated schema (`d.Schema` for `DATABASE_URL` and `d.Schemas[name]` for each [named connection](/docs/how-to/database/setup#named-connections)), so HTTP, CLI, MCP, and `Call` share the same test data and every statement counts in `d.Stats()`. The test is skipped only when both `DATABASE_URL` and `Connections` are empty. Always point tests at a disposable database.
+
+On [SQLite](/docs/how-to/database/setup#use-sqlite), each test gets a fresh database file inside `t.TempDir()` instead of a schema, so `TEST_DATABASE_URL=sqlite://test.db` runs without a database server.
 
 ## Create the tables
 
-Run your real migrations in `Setup`. Versions are tracked inside the test schema.
+Run your real migrations inside `d.Setup`. Goose tracks applied versions inside the test schema.
 
-```go
+```go title="tests/db_test.go"
 func migrateUp(t *testing.T, d *dbtest.DB) {
 	t.Helper()
 	if err := d.Setup(func(ctx context.Context) error {
@@ -42,153 +43,175 @@ func migrateUp(t *testing.T, d *dbtest.DB) {
 
 ## Define factories
 
-```go
-var Users = factory.New(func(f *factory.Faker) User {
-	return User{Name: f.Name(), Email: f.Unique().Email()}
+```go title="database/factories/factories.go"
+package factories
+
+import (
+	"github.com/go-origo/origo/database/factory"
+
+	"example.com/blog/models"
+)
+
+var Users = factory.New(func(f *factory.Faker) models.User {
+	return models.User{Name: f.Name(), Email: f.Unique().Email()}
 })
 
-var Posts = factory.New(func(f *factory.Faker) Post {
-	return Post{Title: f.Sentence(4), Votes: int64(f.Int(0, 500)), Published: true}
+var Posts = factory.New(func(f *factory.Faker) models.Post {
+	return models.Post{Title: f.Sentence(4), Votes: int64(f.Int(0, 500)), Published: true}
 })
 ```
 
-| Faker | Example |
+| Faker method | Example |
 | --- | --- |
 | `Name`, `FirstName`, `LastName` | `"Kim Abe"` |
 | `Email` | `"noah.diaz913@example.com"` (always `example.com`) |
 | `Word`, `Sentence(n)` | `"cable"`, `"Oak ocean thunder laurel."` |
 | `Int(lo, hi)`, `Float(lo, hi)`, `Bool`, `Digits(n)` | random values in range |
 | `Time(from, to)` | UTC, truncated to microseconds like PostgreSQL |
-| `Unique()` | the next value is never repeated in this test |
+| `Unique()` | guarantees the next value is not repeated in this test |
 
-Values are deterministic: `dbtest` seeds the faker from the test name, so a failing test always gets the same data.
+Generated values are deterministic: `dbtest` seeds the faker from the test name so a failing test always produces the same fixture data.
 
 ## Build fixtures
 
-```go
-err := d.Setup(func(ctx context.Context) error {
-	// 10 users with 3 posts each, in one transaction
-	if _, err := Users.Has("posts", 3, Posts).CreateMany(ctx, 10); err != nil {
-		return err
-	}
+```go title="posts/posts_test.go"
+func seedFixtures(t *testing.T, d *dbtest.DB) {
+	t.Helper()
+	if err := d.Setup(func(ctx context.Context) error {
+		// 10 users with 3 posts each, in one transaction.
+		if _, err := factories.Users.Has("posts", 3, factories.Posts).CreateMany(ctx, 10); err != nil {
+			return err
+		}
 
-	// a post with its own new author
-	if _, err := Posts.For("user", Users).Create(ctx); err != nil {
-		return err
-	}
+		// A post with its own new author.
+		if _, err := factories.Posts.For("user", factories.Users).Create(ctx); err != nil {
+			return err
+		}
 
-	// 5 drafts by an existing user
-	ada, err := Users.State(func(u *User) { u.Name = "Ada" }).Create(ctx)
-	if err != nil {
+		// 5 drafts belonging to an existing user.
+		ada, err := factories.Users.State(func(u *models.User) { u.Name = "Ada" }).Create(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = factories.Posts.Recycle("user", &ada).
+			State(func(p *models.Post) { p.Published = false }).
+			CreateMany(ctx, 5)
 		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	_, err = Posts.Recycle("user", &ada).
-		State(func(p *Post) { p.Published = false }).
-		CreateMany(ctx, 5)
-	return err
-})
+}
 ```
 
 | Method | Does |
 | --- | --- |
-| `State(fn)` | change fields after the definition |
-| `Sequence(fn1, fn2, ...)` | apply `fn1` to the 1st record, `fn2` to the 2nd, cycling |
-| `For("rel", parentFactory)` | create a new parent per record (`belongs_to`) |
-| `Recycle("rel", &parent)` | use an existing parent |
-| `Has("rel", n, childFactory)` | create `n` children per record |
+| `State(fn)` | modifies fields after the base definition |
+| `Sequence(fn1, fn2, ...)` | applies `fn1` to the 1st record, `fn2` to the 2nd, cycling |
+| `For("rel", parentFactory)` | creates a new parent per record (`belongs_to`) |
+| `Recycle("rel", &parent)` | reuses an existing parent |
+| `Has("rel", n, childFactory)` | creates `n` children per record |
 | `AfterMaking(fn)` / `AfterCreating(fn)` | callbacks after building / writing |
-| `Make` / `MakeMany` | build without writing |
-| `Create` / `CreateMany` | write with hooks, in one transaction |
-| `InsertMany(ctx, n)` | one multi-row `INSERT`, no hooks: for large data sets |
+| `Make` / `MakeMany` | builds structs without writing to the database |
+| `Create` / `CreateMany` | writes with hooks inside one transaction |
+| `InsertMany(ctx, n)` | one multi-row `INSERT` with no hooks (for large data sets) |
 
-```go
-// alternate published and draft
-posts := Posts.Sequence(
-	func(p *Post) { p.Published = true },
-	func(p *Post) { p.Published = false },
+```go title="posts/posts_test.go"
+// Alternate between published posts and drafts.
+var alternatingPosts = factories.Posts.Sequence(
+	func(p *models.Post) { p.Published = true },
+	func(p *models.Post) { p.Published = false },
 )
 ```
 
 ## Test a command across channels
 
-```go
+```go title="posts/posts_test.go"
 func TestShowPost(t *testing.T) {
 	opts, d := newTestApp(t)
-	c := origotest.New(t, opts)
+	app := origotest.New(t, opts)
 	migrateUp(t, d)
 
-	var post Post
+	var post models.Post
 	if err := d.Setup(func(ctx context.Context) error {
 		var err error
-		post, err = Posts.For("user", Users).Create(ctx)
+		post, err = factories.Posts.For("user", factories.Users).Create(ctx)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	c.HTTP(fmt.Sprintf("GET /posts/%d", post.ID)).OK().JSON("title", post.Title)
-	c.HTTP("GET /posts/999999").Category(core.CategoryNotFound)
+	app.HTTP(fmt.Sprintf("GET /posts/%d", post.ID)).OK().JSON("title", post.Title)
+	app.HTTP("GET /posts/999999").Category(core.CategoryNotFound)
 }
 ```
 
 ## Count the queries
 
-`Run` records every statement. `Setup` resets the counters, so fixtures don't count.
+`d.Run` records every SQL statement executed inside it. `d.Setup` resets the counters when it finishes so fixture inserts do not affect assertions.
 
-```go
-if err := d.Setup(func(ctx context.Context) error {
-	_, err := Users.Has("posts", 3, Posts).CreateMany(ctx, 10)
-	return err
-}); err != nil {
-	t.Fatal(err)
-}
+```go title="posts/posts_test.go"
+func TestEagerLoadQueryCount(t *testing.T) {
+	opts, d := newTestApp(t)
+	_ = origotest.New(t, opts)
+	migrateUp(t, d)
 
-if err := d.Run(func(ctx context.Context) error {
-	_, err := model.Query[User]().With("posts").Get(ctx)
-	return err
-}); err != nil {
-	t.Fatal(err)
-}
+	if err := d.Setup(func(ctx context.Context) error {
+		_, err := factories.Users.Has("posts", 3, factories.Posts).CreateMany(ctx, 10)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-if got := d.Stats().Selects; got != 2 {
-	t.Fatalf("got %d SELECTs, want 2 (no N+1)", got)
+	if err := d.Run(func(ctx context.Context) error {
+		_, err := model.Query[models.User]().With("posts").Get(ctx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := d.Stats().Selects; got != 2 {
+		t.Fatalf("got %d SELECTs, want 2 (no N+1)", got)
+	}
 }
 ```
 
-Channel calls are recorded too: call `d.Reset()`, make an HTTP request with `c`, then read `d.Stats()`.
+Channel calls are recorded too: call `d.Reset()`, make a request through `origotest`, and inspect `d.Stats()`.
 
 | `Stats` field | Counts |
 | --- | --- |
 | `Selects` | `SELECT`, `WITH` |
 | `Writes` | `INSERT`, `UPDATE`, `DELETE`, `MERGE` |
 | `Transactions` | `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
-| `Other` | DDL and the rest |
-| `Statements` | the SQL of each statement, in order |
+| `Other` | DDL and everything else |
+| `Statements` | the SQL of each statement, in execution order |
 
 ## Use factories in seeders
 
-Factories work anywhere you have an app context, for example a [seeder](/docs/how-to/database/migrations#write-a-seeder) for local demo data:
+Factories work anywhere you have an app context, such as a [seeder](/docs/how-to/database/migrations#write-a-seeder) for local demo data:
 
-```go
+```go title="database/migrations/seed_demo.go"
 func SeedDemo(ctx context.Context) error {
 	ctx = factory.WithFaker(ctx, factory.NewFaker(factory.SeedOf("demo")))
-	_, err := Users.Has("posts", 5, Posts).CreateMany(ctx, 20)
+	_, err := factories.Users.Has("posts", 5, factories.Posts).CreateMany(ctx, 20)
 	return err
 }
 ```
 
 ## Fix the clock
 
-`CreatedAt` and `UpdatedAt` follow the app's clock, so a [frozen clock](/docs/how-to/testing#freeze-and-move-the-clock) (`origotest.WithClock`, or `origo.Config.Clock`) makes them predictable. To fix only the database's clock, set `db.Config.Now`, which wins over the app's. Wrap `Configure` before calling `Isolate`:
+`CreatedAt` and `UpdatedAt` follow the app's clock, so a [frozen clock](/docs/how-to/testing#freeze-and-move-the-clock) (`origotest.WithClock` or `origo.Config.Clock`) makes timestamps deterministic. To override only the database clock, set `db.Config.Now` (which takes precedence over the app clock) by wrapping `Configure` before calling `dbtest.Isolate`:
 
-```go
-opts := bootstrap.Options()
-configure := opts.Configure
-opts.Configure = func(cfg *origo.Config, env *origo.Env) {
-	configure(cfg, env)
-	origo.Section[db.Config](cfg).Now = func() time.Time {
-		return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+```go title="posts/posts_test.go"
+func newFixedClockApp(t *testing.T) (origo.Options[app.App], *dbtest.DB) {
+	t.Helper()
+	opts := bootstrap.Options()
+	configure := opts.Configure
+	opts.Configure = func(cfg *origo.Config, env *origo.Env) {
+		configure(cfg, env)
+		origo.Section[db.Config](cfg).Now = func() time.Time {
+			return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		}
 	}
+	return dbtest.Isolate(t, opts)
 }
-opts, d := dbtest.Isolate(t, opts)
 ```

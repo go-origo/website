@@ -1,17 +1,19 @@
 ---
 title: Send notifications
-description: Send an invoice receipt by mail, Slack and inbox, then retry each delivery independently.
+description: Send one notification across mail, Slack, database inbox, WebSocket broadcast, webhook, or custom channels with independent per-channel retries.
 ---
+
+`origo/notification` is an Origo [module](/docs/how-to/modules) that delivers one typed notification across multiple channels (mail, database inbox, WebSocket broadcast, Slack, webhooks, and custom channels). Configure active channels in `bootstrap/bootstrap.go` and `NOTIFICATION_*` variables in `.env`, define notification types in `notifications/*.go`, bind WebSocket subscriptions or delivery listeners in `routes/routes.go`, and send from commands with `notification.Send(ctx, ...)`.
 
 ## Install
 
 ```bash
-go get github.com/go-origo/origo/notification@main
+go get github.com/go-origo/origo/notification
 ```
 
 ## Write one message per channel
 
-Put the receipt in your app's `notifications` package. Import the framework package as `notification` (singular). Set `MAIL_FROM_ADDRESS` for the [mail channel](/docs/how-to/mail), then [register the extra channels](#channels) before sending.
+Place notification types in your app's `notifications` package and import the framework package as `notification` (singular). Set `MAIL_FROM_ADDRESS` for the [mail channel](/docs/how-to/mail), then [register extra channels](#channels) in `bootstrap/bootstrap.go` before sending.
 
 ```mermaid
 flowchart LR
@@ -32,9 +34,23 @@ flowchart LR
     end
 ```
 
-`Messages` runs once per recipient. Return an empty `notification.Messages{}` and a nil error to skip a user who opted out. Each channel accepts one message per recipient.
+`Messages` runs once per recipient. Return an empty `notification.Messages{}` and a `nil` error to skip a user who opted out. Each channel accepts one message per recipient:
 
-```go
+```go title="notifications/invoice_paid.go"
+package notifications
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/go-origo/origo/mail"
+	"github.com/go-origo/origo/notification"
+	"github.com/go-origo/origo/notification/inbox"
+	"github.com/go-origo/origo/notification/slack"
+
+	"example.com/myapp/models"
+)
+
 type InvoicePaid struct{ Invoice models.Invoice }
 
 func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
@@ -49,16 +65,17 @@ func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notificat
 }
 ```
 
-```go
-// any command
+Send the notification from any command using its invocation `ctx`:
+
+```go title="billing/pay.go"
 err := notification.Send(ctx, notifications.InvoicePaid{Invoice: inv}, &in.User)
 ```
 
 ## Send to several users
 
-Pass a slice of `*models.User` with `...`. For a large audience, split the slice into batches. Origo builds and validates every message in a batch before delivering the first one.
+Pass a slice of `*models.User` with `...`. For a large audience, split the slice into batches. Origo builds and validates every message in a batch before delivering the first one:
 
-```go
+```go title="billing/pay.go"
 receipt := notifications.InvoicePaid{Invoice: inv}
 err := notification.SendNow(ctx, receipt, admins...)
 if failure, ok := errors.AsType[*notification.SendError](err); ok {
@@ -68,42 +85,52 @@ if failure, ok := errors.AsType[*notification.SendError](err); ok {
 return err
 ```
 
-A build or validation error leaves `Sent` empty. Once delivery starts, a failed channel does not stop the others. Repeating the entire call can duplicate a successful receipt. Use queued delivery for independent retries.
+A build or validation error leaves `Sent` empty. Once delivery starts, a failure on one channel does not stop the others. Repeating the entire call can duplicate an already-delivered receipt: use queued delivery for independent retries.
 
 ## Notify an address without a user
 
-For an incident alert, the recipient can be a mailbox and a shared Slack channel. Accept `notification.Recipient` in the method so the same alert can go to a different team on each call.
+For alerts sent to a shared mailbox or Slack channel rather than a user record, accept `notification.Recipient` in `Messages` so the same notification can target different teams:
 
-```go
+```go title="notifications/incident.go"
+package notifications
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/mail"
+	"github.com/go-origo/origo/notification"
+	"github.com/go-origo/origo/notification/slack"
+)
+
 type Incident struct{ Summary string }
 
 func (n Incident) Messages(_ context.Context, _ notification.Recipient) (notification.Messages, error) {
 	return notification.Messages{
-		Mail: mail.Message{Subject: "Incident", Text: n.Summary},
+		Mail:     mail.Message{Subject: "Incident", Text: n.Summary},
 		Channels: []any{slack.Message{Text: n.Summary}},
 	}, nil
 }
 ```
 
-```go
+```go title="ops/alert.go"
 ops := notification.Route("mail", "ops@example.com").
 	Route("slack", notification.DefaultRoute)
-err := notification.Send(ctx, Incident{Summary: "Imports paused"}, ops)
+err := notification.Send(ctx, notifications.Incident{Summary: "Imports paused"}, ops)
 ```
 
-`DefaultRoute` reads `NOTIFICATION_SLACK_URL` or, for the webhook channel, `NOTIFICATION_WEBHOOK_URL`. It keeps the configured URL out of the queued payload. A user's own webhook URL is stored with the job.
+`DefaultRoute` reads `NOTIFICATION_SLACK_URL` (or `NOTIFICATION_WEBHOOK_URL` for the webhook channel) at delivery time, keeping the configured URL out of queued job payloads. A user's own webhook URL is stored with the job.
 
 ## Queue per-channel jobs
 
-Add this method to retry each channel independently with [queue workers](/docs/how-to/queue). Keep the same call to `notification.Send`.
+Implement `ShouldQueue` on the notification to retry each channel independently with [queue workers](/docs/how-to/queue). Leave the `notification.Send` call unchanged:
 
-```go
+```go title="notifications/invoice_paid.go"
 func (InvoicePaid) ShouldQueue() bool { return true }
 ```
 
-With `queue.New()` in `origo.Config.Channels`, the module registers `notification.deliver` automatically. The notification's `ShouldQueue` controls all channels, including mail. Use `SendNow` to skip the queue for one call.
+With `queue.New()` in `origo.Config.Channels`, `origo/notification` registers `notification.deliver` automatically. The notification's `ShouldQueue` controls all channels, including mail. Use `SendNow` to skip the queue for a single call:
 
-```go
+```go title="billing/pay.go"
 err := db.Transaction(ctx, func(ctx context.Context) error {
 	if err := markPaid(ctx, inv); err != nil {
 		return err
@@ -112,48 +139,58 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 })
 ```
 
-The jobs are dispatched together, one per recipient and channel. To reserve workers, set `NOTIFICATION_QUEUE=receipts` and include `receipts` in `QUEUE_QUEUES`, for example `default=5,receipts=2`.
+Jobs are dispatched together, one per recipient and channel. To dedicate workers, set `NOTIFICATION_QUEUE=receipts` and include `receipts` in `QUEUE_QUEUES` (for example, `default=5,receipts=2`).
 
 | What happens | What the worker does |
 | --- | --- |
-| A temporary failure, including HTTP 408, 409, 425 or 5xx | Try up to three times, waiting 10 seconds and then one minute |
+| A temporary failure, including HTTP 408, 409, 425, or 5xx | Retry up to three times, waiting 10 seconds and then one minute |
 | HTTP 429 with a positive `Retry-After` | Wait without spending an attempt |
 | A permanent rejection, including other 3xx or 4xx responses | Stop immediately |
 
-Inspect abandoned jobs with `origo queue:failed`. A lost response can result in a second Slack message or email. The inbox keeps one row and preserves its read status. Webhooks and Resend reuse the delivery ID for deduplication.
+Inspect abandoned jobs with `origo queue:failed`. A lost response can result in a second Slack message or email. The database inbox keeps one row and preserves its read status. Webhooks and Resend reuse the delivery ID for deduplication.
 
 <Callout type="warn" title="Keep secrets out of queued messages">
-  Jobs store the address, headers and content as plain text. Send login codes and password reset links immediately.
+  Jobs store recipient addresses, headers, and message content as plain text. Send login codes and password reset links immediately instead of queuing them.
 </Callout>
 
 ## Channels
 
-Importing the package registers it as an origo module, configured by the `NOTIFICATION_*` environment variables. Mail goes through `origo/mail` and needs nothing more. The other channels are packages with a Channel, which bootstrap adds, and a Message:
+Importing `origo/notification` registers it as an Origo module configured via `NOTIFICATION_*` environment variables. Mail delivers through `origo/mail` automatically. Register additional channel packages in `bootstrap/bootstrap.go`:
 
-```go
-origo.Section[notification.Config](cfg).Channels = []notification.Channel{
-	inbox.Channel, slack.Channel,
-}
+```go title="bootstrap/bootstrap.go"
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/notification"
+	"github.com/go-origo/origo/notification/inbox"
+	"github.com/go-origo/origo/notification/slack"
+)
+
+// Inside Options.Configure:
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[notification.Config](cfg).Channels = []notification.Channel{
+		inbox.Channel, slack.Channel,
+	}
+},
 ```
 
-Import `inbox` and `slack` from `github.com/go-origo/origo/notification/inbox` and `github.com/go-origo/origo/notification/slack`. Add `inbox.CreateTable` to the [migrations](/docs/how-to/database/migrations). For WebSockets and outgoing HTTP messages, register `broadcast.Channel` and `webhook.Channel` from the corresponding subpackages. Use `notification.NewChannel` for a custom channel.
+Add `inbox.CreateTable` to your [migrations](/docs/how-to/database/migrations). For WebSockets and outgoing HTTP notifications, register `broadcast.Channel` and `webhook.Channel` from `github.com/go-origo/origo/notification/broadcast` and `github.com/go-origo/origo/notification/webhook`. Use `notification.NewChannel` for custom channels.
 
 ## Users
 
-A user is any type with the methods of the channels that reach it. The inbox and broadcast channels share `NotificationKey`:
+A user can be any type implementing the routing methods for the channels that reach it. The inbox and broadcast channels share `NotificationKey`:
 
-```go
+```go title="models/user.go"
 func (u User) MailAddress() mail.Address { return mail.Addr(u.Email) }
 func (u User) NotificationKey() string   { return notification.Key("user", u.ID) }
 func (u User) SlackRoute() string        { return u.SlackWebhookURL }
 func (u User) WebhookRoute() string      { return u.WebhookURL }
 ```
 
-A missing address skips just that channel. An empty Slack route does not fall back to the shared team webhook.
+An empty address skips just that channel. An empty Slack route does not fall back to the shared team webhook (`NOTIFICATION_SLACK_URL`).
 
 ## Store and read inbox items
 
-Create the table on the default PostgreSQL or SQLite connection:
+Create the inbox table on the default PostgreSQL or SQLite connection:
 
 ```go title="database/migrations/migrations.go"
 migrate.Migration{
@@ -162,52 +199,56 @@ migrate.Migration{
 },
 ```
 
-Scope the inbox to the signed-in user. For a page of unread items, pass the cursor from the previous page, or an empty string on the first request.
+Scope queries to the signed-in user. Pass the cursor from the previous page (or `""` on the first request) to paginate unread items:
 
-```go
+```go title="inbox/list.go"
 page, err := inbox.For(&in.User).Unread().List(ctx, db.Cursor(in.Cursor, 20))
 ```
 
-Use the same inbox for the badge and the action that opens an item:
+Use the same scoped handle for unread counts and marking items read:
 
-```go
-box := inbox.For(user)
+```go title="inbox/read.go"
+box := inbox.For(&in.User)
 unread, err := box.UnreadCount(ctx)
 // In the command that opens one item:
 err = box.MarkAsRead(ctx, in.ID)
 ```
 
-`MarkAsRead`, `Find` and `Delete` return `inbox.NotFound` for an ID outside that user's inbox. Call `box.MarkAllAsRead(ctx)` for a “Mark all as read” button. To delete items older than 90 days **for every user**, including unread ones, schedule `inbox.Prune(ctx, 90*24*time.Hour)` in a [daily job](/docs/how-to/cron).
+`MarkAsRead`, `Find`, and `Delete` return `inbox.NotFound` for an ID outside that user's inbox. Call `box.MarkAllAsRead(ctx)` to mark all items read. To delete items older than 90 days **for every user** (including unread ones), schedule `inbox.Prune(ctx, 90*24*time.Hour)` in a [daily cron job](/docs/how-to/cron).
 
 ## Update a connected browser
 
-Register `broadcast.Channel` and add a message to the same `Channels` slice as the inbox item:
+Register `broadcast.Channel` in `bootstrap/bootstrap.go` and include a `broadcast.Message` alongside the inbox item in `Messages`:
 
-```go
+```go title="notifications/invoice_paid.go"
 broadcast.Message{Type: "invoice.paid", Data: map[string]any{"invoice_id": n.Invoice.ID}},
 ```
 
-Derive the [WebSocket subscription](/docs/how-to/websocket) from the authenticated user. The browser receives the same ID as the inbox record. After a disconnect, reload the inbox to recover missed updates.
+Bind the [WebSocket subscription](/docs/how-to/websocket) in `routes/routes.go` from the authenticated user. The browser receives the same ID as the inbox row. After a disconnect, reload the inbox to catch missed updates:
 
-```go
-a.WS("notifications").Subscribe(broadcast.Event, func(_ context.Context, in struct {
+```go title="routes/routes.go"
+type wsUser struct {
 	User models.User `ext:"auth"`
-}) (string, core.NoErrors) {
-	return in.User.NotificationKey(), nil
-})
+}
+
+func Register(app *app.App) {
+	app.WS("notifications").Subscribe(broadcast.Event, func(_ context.Context, in wsUser) (string, core.NoErrors) {
+		return in.User.NotificationKey(), nil
+	})
+}
 ```
 
 ## Transactions
 
-Without `ShouldQueue`, mail and webhooks can leave during a transaction, even if it later rolls back. The inbox joins the transaction and broadcasts wait for commit.
+Without `ShouldQueue`, mail and webhooks can fire during an open transaction even if it later rolls back. The database inbox joins the transaction, and broadcasts wait until commit.
 
-With `ShouldQueue`, nothing leaves before commit. If the app has no queue channel, it sends once after commit and reports failures to `db.Config.AfterCommitError`. Outside a transaction that fallback sends immediately.
+With `ShouldQueue`, nothing leaves before commit. If the app has no queue channel, Origo delivers once after commit and sends errors to `db.Config.AfterCommitError`. Outside a transaction, that fallback sends immediately.
 
 ## Add a Slack button
 
-Replace the plain Slack message in `Messages` with a card. Escape customer-supplied text before including it in Slack formatting and use a public frontend link.
+Replace the plain Slack message in `Messages` with a formatted card. Escape user-supplied text with `slack.Escape` and build links with `origo.FrontendURL`:
 
-```go
+```go title="notifications/invoice_paid.go"
 link, err := origo.FrontendURL(ctx, fmt.Sprintf("/invoices/%d", n.Invoice.ID))
 if err != nil {
 	return notification.Messages{}, err
@@ -218,23 +259,23 @@ card := slack.Message{Text: text}.
 	Button("View invoice", link)
 ```
 
-Put `card` in `Channels`. Validation allows up to 50 blocks, 150 characters in a header, 75 in a button label and 3,000 in other text or a button URL.
+Add `card` to `Messages.Channels`. Validation allows up to 50 blocks, 150 characters in a header, 75 in a button label, and 3,000 in other text or a button URL.
 
 ## Webhooks
 
-Use `notification/webhook` for a single recipient's URL. For customer-managed subscriptions, signing secrets and delivery history, see [Send signed webhooks](/docs/how-to/webhook).
+Use `notification/webhook` for a single recipient's URL. For customer-managed subscriptions, signing secrets, and delivery history, see [Send signed webhooks](/docs/how-to/webhook).
 
-```go
+```go title="notifications/invoice_paid.go"
 webhook.Message{Payload: map[string]any{"invoice_id": n.Invoice.ID}},
 ```
 
-The webhook and Slack channels require public HTTPS destinations. They ignore proxies and redirects. For local tests, `AllowPrivate` permits HTTP and private addresses. Webhook retries reuse the same `Idempotency-Key`.
+Both `notification/webhook` and `notification/slack` require public HTTPS destinations and ignore proxies and redirects. For local tests, `AllowPrivate` permits HTTP and private addresses. Webhook retries reuse the same `Idempotency-Key`.
 
 ### Sign the exact request body
 
-If your receiver expects an HMAC, marshal the payload once. A `jsontext.Value` from `encoding/json/jsontext` preserves those bytes through queued delivery. Use the same bytes to compute the signature.
+If a receiver verifies an HMAC over the raw body, marshal the payload once. A `jsontext.Value` from `encoding/json/jsontext` preserves the exact bytes across queued delivery so the signature matches what is sent:
 
-```go
+```go title="notifications/invoice_paid.go"
 func signedReceipt(id int64, secret []byte) (webhook.Message, error) {
 	body, err := json.Marshal(map[string]int64{"invoice_id": id})
 	if err != nil {
@@ -249,13 +290,24 @@ func signedReceipt(id int64, secret []byte) (webhook.Message, error) {
 }
 ```
 
-Keep the signing key in server configuration. Add only the returned message to `Channels`.
+Keep the signing key in server configuration and include only the returned `webhook.Message` in `Messages.Channels`.
 
 ## Add a custom channel
 
-To deliver through [SMS](/docs/how-to/sms), give the channel a stable name, a function that finds the phone number and a function that sends one text. The zero address skips that recipient.
+To deliver through [SMS](/docs/how-to/sms), give the channel a stable name, a route extractor, and a send function. Returning the zero address skips that recipient:
 
 ```go title="channels/sms.go"
+package channels
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/notification"
+	"github.com/go-origo/origo/sms"
+
+	"example.com/myapp/models"
+)
+
 var SMS = notification.NewChannel("sms",
 	func(u *models.User) string { return u.Phone },
 	func(ctx context.Context, to string, text sms.Text) error {
@@ -263,36 +315,48 @@ var SMS = notification.NewChannel("sms",
 	})
 ```
 
-```go title="bootstrap/options.go"
-cfgNotifications := origo.Section[notification.Config](cfg)
-cfgNotifications.Channels = append(cfgNotifications.Channels, channels.SMS)
+Register the custom channel in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	n := origo.Section[notification.Config](cfg)
+	n.Channels = append(n.Channels, channels.SMS)
+},
 ```
 
-Return `sms.Text("Your invoice is paid")` in `Messages.Channels`. The message type selects the channel. Queued addresses and messages must round-trip through JSON. Keep the name stable while jobs are pending.
+Return `sms.Text("Your invoice is paid")` in `Messages.Channels`; the message type selects the channel. Queued addresses and messages must round-trip through JSON. Keep the channel name stable while jobs are pending.
 
 ## Listen for delivery failures
 
-```go
-a.ON(notification.Sent).Command(ops.RecordDelivery)
-a.ON(notification.Failed).Command(ops.Alert)
+Bind commands to `notification.Sent` and `notification.Failed` in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.ON(notification.Sent).Command(ops.RecordDelivery)
+	app.ON(notification.Failed).Command(ops.Alert)
+}
 ```
 
-Use `notification.Delivery` and `notification.Failure` as the respective command inputs. A failed queued attempt emits its own event, so an alert can arrive before a later retry succeeds.
+Use `notification.Delivery` and `notification.Failure` as the respective command input types. Each failed queued attempt emits `notification.Failed`, so an alert can arrive before a later retry succeeds.
 
 ## Test a queued receipt
 
-Use `github.com/go-origo/origo/notification/notificationtest` to record deliveries without workers or a database for the inbox. Messages still go through validation, so set a mail sender. In this example the customer has an email address, an inbox key and a Slack route.
+Use `github.com/go-origo/origo/notification/notificationtest` to record deliveries without queue workers or a database table for the inbox. Messages still run through validation, so configure a mail sender address. In this example, `customer` has an email address, an inbox key, and a Slack route:
 
-```go
-opts, fake := notificationtest.Isolate(bootstrap.Options())
-c := origotest.New(t, opts)
-c.HTTP("POST /invoices/42/pay").OK()
-notificationtest.AssertQueuedTo(t, fake, customer, func(n notifications.InvoicePaid) bool {
-	return n.Invoice.ID == 42
-})
-notificationtest.AssertQueuedCount(t, fake, 3)
+```go title="billing/pay_test.go"
+func TestPayQueuesReceipt(t *testing.T) {
+	opts, fake := notificationtest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+
+	c.HTTP("POST /invoices/42/pay").OK()
+
+	notificationtest.AssertQueuedTo(t, fake, customer, func(n notifications.InvoicePaid) bool {
+		return n.Invoice.ID == 42
+	})
+	notificationtest.AssertQueuedCount(t, fake, 3)
+}
 ```
 
-The count is per recipient and channel. For immediate delivery, use `AssertSentTo` and `notificationtest.AssertSentOn[notifications.InvoicePaid](t, fake, "mail")`. Use `AssertNothingSent` to check that an opted-out customer received no immediate or queued messages. See [testing](/docs/how-to/testing) for adding credentials and inputs.
+The count is per recipient and channel. For immediate delivery, use `AssertSentTo` and `notificationtest.AssertSentOn[notifications.InvoicePaid](t, fake, "mail")`. Use `AssertNothingSent` to verify that an opted-out user received neither immediate nor queued messages. See [Testing](/docs/how-to/testing) for passing credentials and inputs.
 
-See [the configuration reference](/docs/reference/configuration#notification-notificationconfig) for `notification.Config`.
+See [Configuration → Notification](/docs/reference/configuration#notification-notificationconfig) for all `notification.Config` fields.

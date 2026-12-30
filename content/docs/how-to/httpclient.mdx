@@ -3,7 +3,7 @@ title: HTTP client
 description: Call external APIs with named clients, typed JSON, safe URL templates, streaming multipart uploads, retries, hooks, redirect safety, and offline testing with httpclienttest.
 ---
 
-`origo/httpclient` is Origo's outbound HTTP client built on `net/http`. Importing it registers the `httpclient` [module](/docs/how-to/modules): it manages a shared HTTP/2 connection pool (`MaxIdleConnsPerHost: 64`), configures defaults from `HTTPCLIENT_*` environment variables, validates named clients at startup, and closes idle connections cleanly on shutdown.
+`origo/httpclient` is Origo's outbound HTTP [module](/docs/how-to/modules) built on `net/http`. It manages a shared HTTP/2 connection pool (`MaxIdleConnsPerHost: 64`), validates named clients at startup, and closes idle connections on shutdown. Configure default timeouts in `.env`, register named clients in `bootstrap/bootstrap.go` inside `Configure`, and call `httpclient.Get` or `httpclient.Use` from commands in `<domain>/*.go` with `ctx`.
 
 ## Install and configure defaults
 
@@ -50,63 +50,117 @@ flowchart LR
 
 ## Make requests and decode typed JSON
 
-Every option method returns a **new immutable `*httpclient.Client`**, leaving the receiver untouched and safe to share across goroutines.
+Every option method returns a new immutable `*httpclient.Client`, leaving the receiver untouched and safe to share across goroutines:
 
-```go
-// Plain GET — returns *Response for any status code (even 404 or 500)
-res, err := httpclient.Get(ctx, "https://api.github.com/users/octocat")
-if err != nil {
-	return err // *httpclient.ConnectionError
+```go title="integrations/calls.go"
+package integrations
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/httpclient"
+)
+
+type Repo struct {
+	Stars int `json:"stargazers_count"`
 }
-if res.Successful() {
-	body := res.Text()
-	_ = body
+
+type Order struct {
+	ID string `json:"id"`
 }
 
-// Typed JSON GET — automatically requires 2xx and decodes into Repo
-repo, err := httpclient.Token(token).
-	AcceptJSON().
-	GetJSON[Repo](ctx, "https://api.github.com/repos/acme/shop")
+type OrderReceipt struct {
+	Reference string `json:"reference"`
+}
 
-// POST with JSON body, custom headers, and 2xx enforcement
-created, err := httpclient.JSON(order).
-	Header("Idempotency-Key", order.ID).
-	PostJSON[OrderReceipt](ctx, "https://erp.example.com/orders")
+func fetchOctocat(ctx context.Context) (string, error) {
+	// Plain GET returns *Response for any status code (even 404 or 500).
+	res, err := httpclient.Get(ctx, "https://api.github.com/users/octocat")
+	if err != nil {
+		return "", err // *httpclient.ConnectionError
+	}
+	if !res.Successful() {
+		return "", nil
+	}
+	return res.Text(), nil
+}
+
+func fetchRepo(ctx context.Context, token string) (Repo, error) {
+	// Typed JSON GET requires 2xx and decodes into Repo.
+	return httpclient.Token(token).
+		AcceptJSON().
+		GetJSON[Repo](ctx, "https://api.github.com/repos/acme/shop")
+}
+
+func submitOrder(ctx context.Context, order Order) (OrderReceipt, error) {
+	return httpclient.JSON(order).
+		Header("Idempotency-Key", order.ID).
+		PostJSON[OrderReceipt](ctx, "https://erp.example.com/orders")
+}
 ```
 
 Available HTTP helpers (both package-level and on `*Client`):
 
-- **Raw `*Response`**: `Get`, `Head`, `Post`, `Put`, `Patch`, `Delete`, `Send(ctx, method, url)`.
-- **Typed JSON (`EnsureSuccessful` implied)**: `GetJSON[T]`, `PostJSON[T]`, `PutJSON[T]`, `PatchJSON[T]`, `DeleteJSON[T]`.
-- **Auth & headers**: `Header(k, v)`, `Headers(map)`, `Accept(ct)`, `AcceptJSON()`, `Token(bearer)`, `BasicAuth(user, pass)`, `UserAgent(ua)`.
+- Raw `*Response`: `Get`, `Head`, `Post`, `Put`, `Patch`, `Delete`, `Send(ctx, method, url)`.
+- Typed JSON (`EnsureSuccessful` implied): `GetJSON[T]`, `PostJSON[T]`, `PutJSON[T]`, `PatchJSON[T]`, `DeleteJSON[T]`.
+- Auth and headers: `Header(k, v)`, `Headers(map)`, `Accept(ct)`, `AcceptJSON()`, `Token(bearer)`, `BasicAuth(user, pass)`, `UserAgent(ua)`.
 
 `JSON(v)` encodes with `encoding/json/v2`, formatting `time.Duration` values as strings (such as `"1m30s"`) consistently with the rest of Origo. `Token("")` fails closed rather than sending an empty `Bearer ` header.
 
 ## Configure named clients in bootstrap
 
-Define each external API once in `Configure` under `httpclient.Config.Clients`. Origo validates every named client's base URL, headers, and timeouts at startup before the app opens a port:
+Define each external API once in `bootstrap/bootstrap.go` inside `Configure` under `httpclient.Config.Clients`. Origo validates every named client's base URL, headers, and timeouts at startup before the app opens a port:
 
 ```go title="bootstrap/bootstrap.go"
-Configure: func(cfg *origo.Config, env *origo.Env) {
-	origo.Section[httpclient.Config](cfg).Clients = map[string]*httpclient.Client{
-		"github": httpclient.BaseURL("https://api.github.com").
-			Accept("application/vnd.github+json").
-			Header("X-GitHub-Api-Version", "2022-11-28").
-			Token(env.Require("GITHUB_TOKEN")).
-			Timeout(10 * time.Second).
-			TotalTimeout(30 * time.Second).
-			Retry(3, 200*time.Millisecond, 500*time.Millisecond).
-			RetryWhen(func(err error, _ int) bool {
-				status, ok := errors.AsType[*httpclient.StatusError](err)
-				return !ok || !status.Permanent()
-			}),
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Configure: func(cfg *origo.Config, env *origo.Env) {
+			origo.Section[httpclient.Config](cfg).Clients = map[string]*httpclient.Client{
+				"github": httpclient.BaseURL("https://api.github.com").
+					Accept("application/vnd.github+json").
+					Header("X-GitHub-Api-Version", "2022-11-28").
+					Token(env.Require("GITHUB_TOKEN")).
+					Timeout(10 * time.Second).
+					TotalTimeout(30 * time.Second).
+					Retry(3, 200*time.Millisecond, 500*time.Millisecond).
+					RetryWhen(func(err error, _ int) bool {
+						status, ok := errors.AsType[*httpclient.StatusError](err)
+						return !ok || !status.Permanent()
+					}),
+			}
+		},
+		Register: routes.Register,
 	}
-},
+}
 ```
 
 Select a client by name with `httpclient.Use("github")` and layer per-request options on top without mutating the shared definition:
 
 ```go title="repos/show.go"
+package repos
+
+import (
+	"context"
+	"errors"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/httpclient"
+)
+
+type ShowInput struct {
+	Owner string `path:"owner" validate:"required"`
+	Name  string `path:"name" validate:"required"`
+}
+
+type Repo struct {
+	Stars int `json:"stars"`
+}
+
+type RepoNotFound struct {
+	Owner string `json:"owner"`
+	Name  string `json:"name"`
+}
+
 func Show(ctx context.Context, in ShowInput) (Repo, core.Err[RepoNotFound]) {
 	repo, err := httpclient.Use("github").
 		URLParameters(map[string]string{"owner": in.Owner, "name": in.Name}).
@@ -123,117 +177,152 @@ Passing a name not registered in `Config.Clients` fails the request with `httpcl
 
 ## Safe URL templates and query parameters
 
-When a request path contains user-supplied identifiers, **never** concatenate strings with `fmt.Sprintf`. Use `URLParameters`:
+When a request path contains user-supplied identifiers, never concatenate strings with `fmt.Sprintf`. Use `URLParameters`:
 
-```go
-user, err := httpclient.Use("github").
-	URLParameters(map[string]string{"login": in.Login}).
-	GetJSON[GitHubUser](ctx, "/users/{login}")
+```go title="repos/user.go"
+type UserInput struct {
+	Login string `path:"login" validate:"required"`
+}
+
+type GitHubUser struct {
+	Login string `json:"login"`
+}
+
+func FetchUser(ctx context.Context, in UserInput) (GitHubUser, core.NoErrors) {
+	return httpclient.Use("github").
+		URLParameters(map[string]string{"login": in.Login}).
+		GetJSON[GitHubUser](ctx, "/users/{login}")
+}
 ```
 
 - `{name}` percent-encodes a single path segment and rejects `""`, `"."`, and `".."`, preventing path-traversal attacks (`../admin`).
 - `{+name}` expands a value verbatim (for example a dynamic base URL or multi-segment path).
 - Any placeholder left unfilled fails the request before anything hits the network.
-- `Query(url.Values{...})` and `QueryParam(key, value)` append cleanly after any query parameters already present in `BaseURL` or the path.
+- `Query(url.Values{...})` and `QueryParam(key, value)` append after any query parameters already present in `BaseURL` or the path.
 
 <Callout type="warn" title="Absolute URLs bypass BaseURL">
-  If you pass a URL starting with <code>http://</code> or <code>https://</code> to a named client, it overrides <code>BaseURL</code> while still attaching that client's headers (including its <code>Authorization</code> token). Never pass a user-controlled URL or path to a client that holds credentials — put user values inside <code>{"{name}"}</code> placeholders instead.
+  If you pass a URL starting with <code>http://</code> or <code>https://</code> to a named client, it overrides <code>BaseURL</code> while still attaching that client's headers (including its <code>Authorization</code> token). Never pass a user-controlled URL or path to a client that holds credentials: put user values inside <code>{"{name}"}</code> placeholders instead.
 </Callout>
 
 ## Send forms, raw bodies, and multipart files
 
 Use `Form`, `Body`, and `Attach` for non-JSON payloads:
 
-```go
-// application/x-www-form-urlencoded
-res, err := httpclient.Form(url.Values{
-	"grant_type": {"client_credentials"},
-	"scope":      {"read:orders"},
-}).BasicAuth(clientID, clientSecret).
-	EnsureSuccessful().
-	Post(ctx, "https://auth.example.com/oauth/token")
+```go title="integrations/upload.go"
+package integrations
 
-// Raw bytes (zero-copy)
-res, err = httpclient.Body(payloadBytes, "application/xml").
-	Post(ctx, "https://legacy.example.com/import")
+import (
+	"context"
+	"net/url"
 
-// Multipart upload combining form fields, in-memory data, and streamed files
-res, err = httpclient.Form(url.Values{"folder": {"invoices"}}).
-	Attach("pdf", httpclient.AttachFile("/tmp/invoice-42.pdf").As("invoice.pdf")).
-	Attach("meta", httpclient.AttachData(metaBytes, "meta.json").WithMime("application/json")).
-	EnsureSuccessful().
-	Post(ctx, "https://files.example.com/upload")
+	"github.com/go-origo/origo/httpclient"
+)
+
+func requestToken(ctx context.Context, clientID, clientSecret string) (*httpclient.Response, error) {
+	// application/x-www-form-urlencoded
+	return httpclient.Form(url.Values{
+		"grant_type": {"client_credentials"},
+		"scope":      {"read:orders"},
+	}).BasicAuth(clientID, clientSecret).
+		EnsureSuccessful().
+		Post(ctx, "https://auth.example.com/oauth/token")
+}
+
+func importXML(ctx context.Context, payloadBytes []byte) (*httpclient.Response, error) {
+	// Raw bytes (zero-copy)
+	return httpclient.Body(payloadBytes, "application/xml").
+		Post(ctx, "https://legacy.example.com/import")
+}
+
+func uploadInvoice(ctx context.Context, metaBytes []byte) (*httpclient.Response, error) {
+	// Multipart upload combining form fields, in-memory data, and streamed files
+	return httpclient.Form(url.Values{"folder": {"invoices"}}).
+		Attach("pdf", httpclient.AttachFile("/tmp/invoice-42.pdf").As("invoice.pdf")).
+		Attach("meta", httpclient.AttachData(metaBytes, "meta.json").WithMime("application/json")).
+		EnsureSuccessful().
+		Post(ctx, "https://files.example.com/upload")
+}
 ```
 
-- `AttachFile(path)` streams directly from disk over an `io.Pipe` — the file is never buffered in RAM, and is re-opened cleanly if the request is retried or receives a 307/308 redirect.
-- `Attach` guesses the MIME type from the filename extension (falling back to `application/octet-stream`), which you can override with `.WithMime(...)` and `.As(...)`.
-- `Attach` pairs with `Form` for extra fields; combining `Attach` with `JSON` or `Body` returns an error.
+`AttachFile(path)` streams directly from disk over an `io.Pipe`, so the file is never buffered in RAM and is re-opened if the request is retried or receives a 307/308 redirect. `Attach` guesses the MIME type from the filename extension (falling back to `application/octet-stream`), which you can override with `.WithMime(...)` and `.As(...)`. `Attach` pairs with `Form` for extra fields; combining `Attach` with `JSON` or `Body` returns an error.
 
 ## Read responses and stream large bodies
 
-Normal requests (`Get`, `Post`, `Send`, ...) read the entire response body into memory up to `httpclient.MaxBodyBytes` (**32 MiB** decompressed). Larger responses return `httpclient.ErrBodyTooLarge`.
+Normal requests (`Get`, `Post`, `Send`, and the other helpers) read the entire response body into memory up to `httpclient.MaxBodyBytes` (32 MiB decompressed). Larger responses return `httpclient.ErrBodyTooLarge`.
 
 Inspect `*httpclient.Response` directly when you do not use `*JSON[T]`:
 
-```go
-res, err := httpclient.Use("billing").Get(ctx, "/invoices/{id}")
-if err != nil {
-	return err
+```go title="billing/invoice.go"
+type Invoice struct {
+	ID string `json:"id"`
 }
-switch {
-case res.Successful(): // 2xx
-	inv, err := res.JSON[Invoice]()
-	// ...
-case res.ClientError(): // 4xx (res.Status, res.Header, res.Body, res.URL)
-	// ...
-case res.ServerError(): // 5xx
-	return res.EnsureSuccessful() // returns *httpclient.StatusError
+
+func fetchInvoice(ctx context.Context, id string) (Invoice, error) {
+	res, err := httpclient.Use("billing").
+		URLParameters(map[string]string{"id": id}).
+		Get(ctx, "/invoices/{id}")
+	if err != nil {
+		return Invoice{}, err
+	}
+	switch {
+	case res.Successful(): // 2xx
+		return res.JSON[Invoice]()
+	case res.ClientError(): // 4xx (res.Status, res.Header, res.Body, res.URL)
+		return Invoice{}, nil
+	default: // 5xx (res.ServerError())
+		return Invoice{}, res.EnsureSuccessful() // returns *httpclient.StatusError
+	}
 }
 ```
 
 For large downloads or Server-Sent Events, use `Stream`, which returns the raw `*http.Response` as soon as headers arrive:
 
-```go
-hres, err := httpclient.Use("exports").
-	Timeout(2 * time.Minute).
-	EnsureSuccessful().
-	Stream(ctx, http.MethodGet, "/reports/annual.csv")
-if err != nil {
+```go title="exports/download.go"
+func downloadReport(ctx context.Context, dst io.Writer) error {
+	hres, err := httpclient.Use("exports").
+		Timeout(2 * time.Minute).
+		EnsureSuccessful().
+		Stream(ctx, http.MethodGet, "/reports/annual.csv")
+	if err != nil {
+		return err
+	}
+	defer hres.Body.Close()
+
+	_, err = io.Copy(dst, hres.Body)
 	return err
 }
-defer hres.Body.Close()
-
-_, err = io.Copy(dst, hres.Body)
 ```
 
-With `Stream`, retries still run until headers arrive. Once streaming begins, `Timeout` acts as a **per-read inactivity watchdog**: it resets after every successful `Read`, and fails with a timed-out `*httpclient.ConnectionError` if the server stalls. Set `Timeout(0)` if your consumer pauses for long stretches between reads.
+With `Stream`, retries still run until headers arrive. Once streaming begins, `Timeout` acts as a per-read inactivity watchdog: it resets after every successful `Read` and fails with a timed-out `*httpclient.ConnectionError` if the server stalls. Set `Timeout(0)` if your consumer pauses for long stretches between reads.
 
 ## Timeouts and retries
 
-`httpclient` gives you three orthogonal timeout controls:
+`httpclient` provides three independent timeout controls:
 
 | Method | Scope |
 | --- | --- |
 | `ConnectTimeout(d)` | TCP dial timeout per attempt (default `10s`) |
-| `Timeout(d)` | Single attempt duration — or per-read watchdog for `Stream` (default `30s`) |
-| `TotalTimeout(d)` | Hard budget across **all** retry attempts and waits combined (default `0`, unlimited) |
+| `Timeout(d)` | Single attempt duration, or per-read watchdog for `Stream` (default `30s`) |
+| `TotalTimeout(d)` | Hard budget across all retry attempts and waits combined (default `0`, unlimited) |
 
-Requests are **never retried by default**. Opt in with `Retry(times, waits...)`, where `times` is the total number of attempts and `waits` lists the delay before each retry (repeating the last value):
+Requests are never retried by default. Opt in with `Retry(times, waits...)`, where `times` is the total number of attempts and `waits` lists the delay before each retry (repeating the last value):
 
-```go
-// Up to 4 attempts total, waiting 100ms, 250ms, then 500ms
-client := httpclient.BaseURL("https://api.example.com").
-	Timeout(5 * time.Second).
-	TotalTimeout(15 * time.Second).
-	Retry(4, 100*time.Millisecond, 250*time.Millisecond, 500*time.Millisecond).
-	RetryWhen(func(err error, attempt int) bool {
-		if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
-			// Skip retries on permanent 4xx (400, 401, 403, 404, 422);
-			// still retry 408, 409, 429, and 5xx.
-			return !status.Permanent()
-		}
-		return true // retry ConnectionError
-	})
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	// Up to 4 attempts total, waiting 100ms, 250ms, then 500ms.
+	origo.Section[httpclient.Config](cfg).Clients["partner"] = httpclient.BaseURL("https://api.example.com").
+		Timeout(5 * time.Second).
+		TotalTimeout(15 * time.Second).
+		Retry(4, 100*time.Millisecond, 250*time.Millisecond, 500*time.Millisecond).
+		RetryWhen(func(err error, attempt int) bool {
+			if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+				// Skip retries on permanent 4xx (400, 401, 403, 404, 422);
+				// still retry 408, 409, 429, and 5xx.
+				return !status.Permanent()
+			}
+			return true // retry ConnectionError
+		})
+},
 ```
 
 - `Retry` automatically enables `EnsureSuccessful()` and replays the request body from the beginning on every attempt.
@@ -244,28 +333,32 @@ client := httpclient.BaseURL("https://api.example.com").
 
 Use `BeforeSending` to sign every attempt (for example HMAC signatures) or add per-attempt headers, and `AfterResponse` to record metrics or inspect rate-limit headers across every response (including retried attempts):
 
-```go
-signed := httpclient.BaseURL("https://partner.example.com").
-	BeforeSending(func(req *http.Request) error {
-		rc, err := req.GetBody() // always non-nil
-		if err != nil {
-			return err
-		}
-		body, err := io.ReadAll(rc)
-		_ = rc.Close()
-		if err != nil {
-			return err
-		}
-		mac := hmac.New(sha256.New, signingKey)
-		mac.Write(body)
-		req.Header.Set("X-Signature", hex.EncodeToString(mac.Sum(nil)))
-		return nil
-	}).
-	AfterResponse(func(res *httpclient.Response) {
-		if rem := res.Header.Get("X-RateLimit-Remaining"); rem != "" {
-			slog.Debug("partner rate limit", "remaining", rem, "status", res.Status)
-		}
-	})
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, env *origo.Env) {
+	signingKey := []byte(env.Require("PARTNER_SIGNING_KEY"))
+
+	origo.Section[httpclient.Config](cfg).Clients["partner"] = httpclient.BaseURL("https://partner.example.com").
+		BeforeSending(func(req *http.Request) error {
+			rc, err := req.GetBody() // always non-nil
+			if err != nil {
+				return err
+			}
+			body, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
+			mac := hmac.New(sha256.New, signingKey)
+			mac.Write(body)
+			req.Header.Set("X-Signature", hex.EncodeToString(mac.Sum(nil)))
+			return nil
+		}).
+		AfterResponse(func(res *httpclient.Response) {
+			if rem := res.Header.Get("X-RateLimit-Remaining"); rem != "" {
+				slog.Debug("partner rate limit", "remaining", rem, "status", res.Status)
+			}
+		})
+},
 ```
 
 Returning an error from `BeforeSending` aborts the request immediately without retrying. Redirect hops do not re-run `BeforeSending`.
@@ -280,45 +373,69 @@ Three typed errors cover every failure mode:
 | `*httpclient.StatusError` | Non-2xx with `EnsureSuccessful`, `Retry`, or `*JSON[T]` | `429` / `503` → HTTP `503`; all other statuses → HTTP `500` | `.Permanent()` is `true` for 4xx except `408`, `409`, `429` (used by `origo/queue`) |
 | `*httpclient.DecodeError` | `Response.JSON[T]()` fails | HTTP `500` | Reports byte offset and Go type without quoting sensitive body text |
 
-Upstream `404` or `401` errors deliberately map to `500` instead of leaking as your own API's `404` or `401`. Convert them into a declared domain error where meaningful:
+Upstream `404` or `401` errors map to `500` instead of leaking as your own API's `404` or `401`. Convert them into a declared domain error where meaningful:
 
-```go
-if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
-	switch status.Response.Status {
-	case http.StatusNotFound:
-		return Repo{}, RepoNotFound{Name: in.Name}
-	case http.StatusConflict:
-		return Repo{}, RepoAlreadyExists{Name: in.Name}
+```go title="repos/show.go"
+type RepoAlreadyExists struct {
+	Name string `json:"name"`
+}
+
+func mapStatusError(err error, owner, name string) error {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		switch status.Response.Status {
+		case http.StatusNotFound:
+			return RepoNotFound{Owner: owner, Name: name}
+		case http.StatusConflict:
+			return RepoAlreadyExists{Name: name}
+		}
 	}
+	return err
 }
 ```
 
-- **Safe logging**: Every attempt emits a `DEBUG` log (`method`, `url`, `status`/`error`, `duration_ms`), and requests ending as unavailable emit a `WARN` log. Query strings, credentials, and request/response bodies are **never** logged or included in error strings.
-- **Secret URL paths**: If an API puts a token in the URL path (such as Slack or Discord incoming webhooks), chain `.RedactURL()` so errors and logs keep only `scheme://host`.
+Every attempt emits a `DEBUG` log (`method`, `url`, `status`/`error`, `duration_ms`), and requests ending as unavailable emit a `WARN` log. Query strings, credentials, and request or response bodies are never logged or included in error strings. If an API puts a token in the URL path (such as Slack or Discord incoming webhooks), chain `.RedactURL()` so errors and logs keep only `scheme://host`.
 
 ## Redirects, custom transports, and SSRF safety
 
-- **Cross-origin redirect protection**: When a redirect changes scheme, host, or port, `httpclient` strips `Authorization`, `Cookie`, `Referer`, `X-Api-Key`, and all custom headers — keeping only content headers (`Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Encoding`, `Content-Language`, `Content-Type`, `Range`, `User-Agent`).
-- **Disabling redirects**: A `307` or `308` redirect still forwards the request body to the new host. If the body holds a secret, disable redirects with `CheckRedirect`:
+When a redirect changes scheme, host, or port, `httpclient` strips `Authorization`, `Cookie`, `Referer`, `X-Api-Key`, and all custom headers, keeping only content headers (`Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Encoding`, `Content-Language`, `Content-Type`, `Range`, `User-Agent`).
 
-  ```go
-  noRedirects := httpclient.BaseURL("https://vault.example.com").
-      CheckRedirect(func(_ *http.Request, _ []*http.Request) error {
-          return http.ErrUseLastResponse
-      })
-  ```
+A `307` or `308` redirect still forwards the request body to the new host. If the body holds a secret, disable redirects with `CheckRedirect`:
 
-- **Custom `Transport`**: Pass a custom `*http.Transport` (for corporate proxies, mutual TLS client certificates, or SSRF-safe dialers) via `.Transport(rt)` on a **named client in `Configure`** so connections are reused rather than created per request.
-- **User-supplied URLs**: `httpclient` follows any URL it is given, including private IPs (`http://localhost:6379`) and cloud metadata endpoints (`169.254.169.254`). If your app fetches URLs supplied by users, install a custom `Transport` whose `DialContext` blocks private/loopback/link-local addresses at dial time (not just on URL parse). For customer webhooks, use [`origo/webhook`](/docs/how-to/webhook) which enforces this automatically.
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[httpclient.Config](cfg).Clients["vault"] = httpclient.BaseURL("https://vault.example.com").
+		CheckRedirect(func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		})
+},
+```
+
+Pass a custom `*http.Transport` (for corporate proxies, mutual TLS client certificates, or SSRF-safe dialers) via `.Transport(rt)` on a named client in `Configure` so connections are reused rather than created per request.
+
+`httpclient` follows any URL it is given, including private IPs (`http://localhost:6379`) and cloud metadata endpoints (`169.254.169.254`). If your app fetches URLs supplied by users, install a custom `Transport` whose `DialContext` blocks private, loopback, and link-local addresses at dial time (not just on URL parse). For customer webhooks, use [`origo/webhook`](/docs/how-to/webhook), which enforces this automatically.
 
 ## Test API calls offline with `httpclienttest`
 
-`github.com/go-origo/origo/httpclient/httpclienttest` intercepts every client (including named clients and custom transports) in memory, safely in parallel tests:
+`github.com/go-origo/origo/httpclient/httpclienttest` intercepts every client (including named clients and custom transports) in memory and is safe for parallel tests:
 
 ```go title="repos/show_test.go"
+package repos_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo/httpclient/httpclienttest"
+	"github.com/go-origo/origo/origotest"
+	"example.com/shop/bootstrap"
+	"example.com/shop/repos"
+)
+
 func TestShowRepo(t *testing.T) {
+	const testToken = "ghp_test"
+	t.Setenv("GITHUB_TOKEN", testToken)
+
 	opts, web := httpclienttest.Isolate(bootstrap.Options())
-	web.Respond("GET api.github.com/repos/*", httpclienttest.JSON(200, Repo{Stars: 42}))
+	web.Respond("GET api.github.com/repos/*", httpclienttest.JSON(200, repos.Repo{Stars: 42}))
 
 	c := origotest.New(t, opts)
 	c.HTTP("GET /repos/acme/shop").OK().JSON("stars", 42)
@@ -333,7 +450,7 @@ func TestShowRepo(t *testing.T) {
 
 ### Simulate retries, failures, and dynamic responses
 
-Retries run with **zero sleep** under `httpclienttest` (while still deducting simulated wait times from `TotalTimeout`), so retry tests finish in milliseconds:
+Retries run with zero sleep under `httpclienttest` (while still deducting simulated wait times from `TotalTimeout`), so retry tests finish in milliseconds:
 
 ```go title="repos/retry_test.go"
 func TestShowRetriesTransientFailures(t *testing.T) {
@@ -341,7 +458,7 @@ func TestShowRetriesTransientFailures(t *testing.T) {
 	web.Respond("GET api.github.com/repos/*", httpclienttest.NewSequence(
 		httpclienttest.FailedConnection(),
 		httpclienttest.Status(503).WithHeader("Retry-After", "1"),
-		httpclienttest.JSON(200, Repo{Stars: 9}),
+		httpclienttest.JSON(200, repos.Repo{Stars: 9}),
 	).WhenEmpty(httpclienttest.Status(500)))
 
 	c := origotest.New(t, opts)
@@ -351,10 +468,10 @@ func TestShowRetriesTransientFailures(t *testing.T) {
 }
 ```
 
-### Pattern matching & assertion helpers
+### Pattern matching and assertion helpers
 
-- **Patterns**: Optional uppercase method + URL suffix with `*` wildcards. First matching `Respond` wins. Matching ignores a trailing `/` and checks both raw and percent-decoded URLs. An unmatched request fails immediately with `httpclient.ErrNotFaked` (never retried, never hits the network).
-- **Escape hatch**: `web.AllowStrayRequests("127.0.0.1:*")` lets matching requests reach a local `httptest.Server` while blocking everything else.
-- **Answers**: `Status(code)`, `JSON(code, v)`, `.WithHeader(k, v)`, `.WithBody(b)`, `FailedConnection()`, `NewSequence(...).WhenEmpty(...)`, and `httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer { ... })`.
-- **Inspecting recorded requests**: `req.HasHeader(k, v)`, `req.HasFile(field, name)`, `req.JSON[T]()`, `req.Data()` (works for JSON objects, URL-encoded forms, and multipart fields), and `req.Files`.
-- **Assertions**: `AssertSent`, `AssertNotSent`, `AssertSentCount`, `AssertNothingSent`.
+- Patterns take an optional uppercase method plus a URL suffix with `*` wildcards. The first matching `Respond` wins. Matching ignores a trailing `/` and checks both raw and percent-decoded URLs. An unmatched request fails immediately with `httpclient.ErrNotFaked` (never retried and never hits the network).
+- `web.AllowStrayRequests("127.0.0.1:*")` lets matching requests reach a local `httptest.Server` while blocking everything else.
+- Answers: `Status(code)`, `JSON(code, v)`, `.WithHeader(k, v)`, `.WithBody(b)`, `FailedConnection()`, `NewSequence(...).WhenEmpty(...)`, and `httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer { ... })`.
+- Request inspection: `req.HasHeader(k, v)`, `req.HasFile(field, name)`, `req.JSON[T]()`, `req.Data()` (works for JSON objects, URL-encoded forms, and multipart fields), and `req.Files`.
+- Assertions: `AssertSent`, `AssertNotSent`, `AssertSentCount`, `AssertNothingSent`.

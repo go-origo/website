@@ -1,57 +1,81 @@
 ---
 title: Build queries
-description: Filter, join, aggregate, paginate and write rows with the immutable table builder, raw fragments and raw SQL.
+description: Filter, join, aggregate, paginate, and write rows with the immutable table builder, raw fragments, and raw SQL.
 ---
 
-These examples use `db` for `github.com/go-origo/origo/database` and a `posts` table with `id`, `user_id`, `title`, `votes`, `published`, `created_at` and `deleted_at`.
+The `github.com/go-origo/origo/database` package (imported as `db`) provides an immutable table query builder, pagination helpers, row iterators, and raw SQL functions. Commands in `<domain>/*.go` execute these queries with their request `ctx`, using the pool configured in `bootstrap/bootstrap.go` and joining any active transaction automatically.
+
+The examples below query a `posts` table with columns `id`, `user_id`, `title`, `votes`, `published`, `created_at`, and `deleted_at`.
 
 ## Select rows
 
-```go
+```go title="posts/list.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+)
+
 type Summary struct {
 	ID    int64
 	Title string
 }
 
-var rows []Summary
-err := db.Table("posts").
-	Select("id", "title").
-	Where(db.Eq("published", true), db.GT("votes", 100)).
-	OrderByDesc("votes").OrderBy("id").
-	Limit(20).Offset(40).
-	Get(ctx, &rows)
+func ListPopular(ctx context.Context, _ core.NoInput) ([]Summary, core.NoErrors) {
+	var rows []Summary
+	err := db.Table("posts").
+		Select("id", "title").
+		Where(db.Eq("published", true), db.GT("votes", 100)).
+		OrderByDesc("votes").OrderBy("id").
+		Limit(20).Offset(40).
+		Get(ctx, &rows)
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
 ```
 
-Struct fields map to the snake_case of their name (`UserID` → `user_id`) or to their `db:"..."` tag. Every result column needs a field.
+Struct fields map to the snake_case of their name (`UserID` becomes `user_id`) or to their `db:"..."` tag. Every selected column needs a matching field on the destination struct.
 
 | Terminal | Returns |
 | --- | --- |
-| `Get(ctx, &slice)` | every row (non-nil empty slice when none) |
+| `Get(ctx, &slice)` | every row (a non-nil empty slice when none) |
 | `First(ctx, &row)` | the first row, or `db.ErrNotFound` |
-| `Sole(ctx, &row)` | the only row, `db.ErrNotFound` or `db.ErrMultipleRows` |
-| `Count(ctx)` | `int64`, ignoring order, limit and projection |
+| `Sole(ctx, &row)` | the only row, `db.ErrNotFound`, or `db.ErrMultipleRows` |
+| `Count(ctx)` | `int64`, ignoring order, limit, and projection |
 | `Exists(ctx)` | `bool` |
 | `db.Pluck[V](ctx, q, "col")` | `[]V` with one column |
-| `db.Sum[V](ctx, q, "col")` | `*V`, `nil` when there are no rows |
+| `db.Sum[V](ctx, q, "col")` | `*V`, or `nil` when there are no rows |
 
-```go
-titles, err := db.Pluck[string](ctx, db.Table("posts").Where(db.Eq("published", true)), "title")
-total, err := db.Sum[int64](ctx, db.Table("posts"), "votes")
+```go title="posts/stats.go"
+func TitlesAndVotes(ctx context.Context) ([]string, *int64, error) {
+	titles, err := db.Pluck[string](ctx, db.Table("posts").Where(db.Eq("published", true)), "title")
+	if err != nil {
+		return nil, nil, err
+	}
+	total, err := db.Sum[int64](ctx, db.Table("posts"), "votes")
+	return titles, total, err
+}
 ```
 
 ## Reuse a base query
 
-Every method returns a new `Builder`. A base query can be shared and extended, even from several goroutines.
+Every builder method returns a new `Builder`. You can share a base query across functions or goroutines and extend it safely.
 
-```go
-published := db.Table("posts").Where(db.Eq("published", true), db.IsNull("deleted_at"))
-
-popular := published.Where(db.GTE("votes", 100)) // published is unchanged
-recent := published.OrderByDesc("created_at").Limit(10)
+```go title="posts/queries.go"
+var (
+	published = db.Table("posts").Where(db.Eq("published", true), db.IsNull("deleted_at"))
+	popular   = published.Where(db.GTE("votes", 100)) // published is unchanged
+	recent    = published.OrderByDesc("created_at").Limit(10)
+)
 ```
 
 <Callout type="warn">
-  A discarded result changes nothing: `q.Where(...)` on its own line is a no-op. [`origo check`](/docs/how-to/check-and-ci) reports it.
+  Discarding a builder return value changes nothing: `q.Where(...)` on its own line is a no-op. [`origo check`](/docs/how-to/check-and-ci) reports it.
 </Callout>
 
 ## Predicates
@@ -59,42 +83,46 @@ recent := published.OrderByDesc("created_at").Limit(10)
 | Constructor | SQL |
 | --- | --- |
 | `db.Eq("a", v)`, `db.Ne`, `db.GT`, `db.GTE`, `db.LT`, `db.LTE` | `a = $1`, `<>`, `>`, `>=`, `<`, `<=` |
-| `db.In("a", 1, 2)`, `db.NotIn` | `a IN ($1, $2)` (empty list is an error) |
+| `db.In("a", 1, 2)`, `db.NotIn` | `a IN ($1, $2)` (an empty list is an error) |
 | `db.Between("a", lo, hi)`, `db.NotBetween` | `a BETWEEN $1 AND $2` |
 | `db.IsNull("a")`, `db.NotNull` | `a IS NULL` |
 | `db.Like("a", "x%")` | `a LIKE $1 ESCAPE '\'` |
 | `db.StartsWith`, `db.EndsWith`, `db.Contains` | `LIKE` with the text escaped (`%` and `_` are literal) |
 | `db.And(...)`, `db.Or(...)`, `db.Not(p)` | grouping in parentheses |
-| `db.Eq("updated_at", db.Col("created_at"))` | column to column |
+| `db.Eq("updated_at", db.Col("created_at"))` | column-to-column comparison |
 | `db.InQuery`, `db.NotInQuery`, `db.ExistsQuery`, `db.NotExistsQuery` | subqueries |
 | `db.Cond(db.Raw(...))` | a raw boolean fragment |
 
-`Where` joins its arguments, and repeated calls, with `AND`. `db.Eq` rejects `nil`: use `db.IsNull`.
+`Where` joins its arguments and repeated calls with `AND`. `db.Eq` rejects `nil`: use `db.IsNull` instead.
 
-### Nested AND, OR and NOT
+### Nested AND, OR, and NOT
 
-Published posts that **either** have 100+ votes **or** were written in the last day by a followed author, never sponsored:
+This query selects published posts that either have at least 100 votes or were written in the last day by a followed author, excluding sponsored posts:
 
-```go
-since := time.Now().UTC().Add(-24 * time.Hour)
+```go title="posts/feed.go"
+func Feed(ctx context.Context, followedIDs []int64) ([]Summary, error) {
+	since := time.Now().UTC().Add(-24 * time.Hour)
+	var feed []Summary
 
-err := db.Table("posts").
-	Select("id", "title").
-	Where(
-		db.Eq("published", true),
-		db.IsNull("deleted_at"),
-		db.Not(db.StartsWith("title", "[Sponsored]")),
-		db.Or(
-			db.GTE("votes", 100),
-			db.And(
-				db.In("user_id", followedIDs...),
-				db.GTE("created_at", since),
+	err := db.Table("posts").
+		Select("id", "title").
+		Where(
+			db.Eq("published", true),
+			db.IsNull("deleted_at"),
+			db.Not(db.StartsWith("title", "[Sponsored]")),
+			db.Or(
+				db.GTE("votes", 100),
+				db.And(
+					db.In("user_id", followedIDs...),
+					db.GTE("created_at", since),
+				),
 			),
-		),
-	).
-	OrderByDesc("votes").OrderByDesc("id").
-	Limit(20).
-	Get(ctx, &feed)
+		).
+		OrderByDesc("votes").OrderByDesc("id").
+		Limit(20).
+		Get(ctx, &feed)
+	return feed, err
+}
 ```
 
 ```sql
@@ -107,186 +135,241 @@ ORDER BY "votes" DESC, "id" DESC
 LIMIT $7
 ```
 
-Every value, the limit included, is a bound parameter. Keep the visibility rules outside `db.Or`, so no branch can admit a draft.
+Every value, including the limit, is sent as a bound parameter. Keep visibility conditions outside `db.Or` so no branch can admit a draft.
 
 ## Joins and aggregates
 
-```go
+```go title="posts/authors.go"
 type AuthorStats struct {
 	AuthorID int64
 	Name     string
 	Posts    int64
 }
 
-var stats []AuthorStats
-err := db.Table("users").
-	SelectAs("users.id", "author_id").
-	Select("users.name").
-	SelectCount("posts.id", "posts").
-	LeftJoin("posts", "posts.user_id", "users.id").
-	GroupBy("users.id", "users.name").
-	Having(db.GT("posts", 1)).
-	OrderByDesc("posts").OrderBy("users.id").
-	Get(ctx, &stats)
+func TopAuthors(ctx context.Context) ([]AuthorStats, error) {
+	var stats []AuthorStats
+	err := db.Table("users").
+		SelectAs("users.id", "author_id").
+		Select("users.name").
+		SelectCount("posts.id", "posts").
+		LeftJoin("posts", "posts.user_id", "users.id").
+		GroupBy("users.id", "users.name").
+		Having(db.GT("posts", 1)).
+		OrderByDesc("posts").OrderBy("users.id").
+		Get(ctx, &stats)
+	return stats, err
+}
 ```
 
-- `Join`, `LeftJoin`, `RightJoin` take `table, left, right`; `CrossJoin` takes a table.
-- With a join, qualify every column (`users.name`). Aliases from `SelectAs`, `SelectCount` and `SelectSum` are the exception in `OrderBy` and `Having`.
-- `SelectCount` and `SelectSum` need an alias. `Distinct()` removes duplicate rows.
+`Join`, `LeftJoin`, and `RightJoin` take `(table, left, right)`, while `CrossJoin` takes a single table name. When joining tables, qualify every column (`users.name`); aliases from `SelectAs`, `SelectCount`, and `SelectSum` are the exception in `OrderBy` and `Having`. `SelectCount` and `SelectSum` require an alias, and `Distinct()` removes duplicate rows.
 
 ## Subqueries and unions
 
-```go
-// users who wrote a post with 20+ votes
-authors := db.Table("posts").Select("user_id").Where(db.GTE("votes", 20))
-names, err := db.Pluck[string](ctx,
-	db.Table("users").Where(db.InQuery("id", authors)).OrderBy("name"), "name")
+```go title="posts/queries.go"
+type Author struct {
+	ID   int64
+	Name string
+}
 
-// users with at least one comment: correlate with db.Col
-commented := db.Table("comments").Where(db.Eq("comments.user_id", db.Col("users.id")))
-err = db.Table("users").Where(db.ExistsQuery(commented)).Get(ctx, &users)
+func ActiveAuthorNames(ctx context.Context) ([]string, error) {
+	// Users who wrote a post with 20+ votes.
+	authors := db.Table("posts").Select("user_id").Where(db.GTE("votes", 20))
+	return db.Pluck[string](ctx,
+		db.Table("users").Where(db.InQuery("id", authors)).OrderBy("name"), "name")
+}
 
-// titles from two tables, without duplicates
-var titles []string
-err = db.Table("posts").Select("title").
-	Union(db.Table("drafts").Select("title")).
-	OrderBy("title").
-	Get(ctx, &titles)
+func CommentingAuthors(ctx context.Context) ([]Author, error) {
+	// Users with at least one comment: correlate with db.Col.
+	commented := db.Table("comments").Where(db.Eq("comments.user_id", db.Col("users.id")))
+	var users []Author
+	err := db.Table("users").Select("id", "name").Where(db.ExistsQuery(commented)).Get(ctx, &users)
+	return users, err
+}
+
+func AllTitles(ctx context.Context) ([]string, error) {
+	// Titles from two tables without duplicates.
+	var titles []string
+	err := db.Table("posts").Select("title").
+		Union(db.Table("drafts").Select("title")).
+		OrderBy("title").
+		Get(ctx, &titles)
+	return titles, err
+}
 ```
 
-`InQuery` needs a subquery with exactly one column. Both sides of a `Union` (or `UnionAll`) select the same columns; order and limit apply to the union.
+`InQuery` requires a subquery that selects exactly one column. Both sides of a `Union` (or `UnionAll`) must select the same columns, and any order or limit applies to the combined union.
 
 ## Paginate
 
 <Tabs items={['Pages with total', 'Next page only', 'Cursor']}>
   <Tab value="Pages with total">
-    ```go
-    page, err := db.Paginate[Summary](ctx, q.OrderByDesc("id"), db.Page(2, 20))
-    // page.Data, page.CurrentPage, page.PerPage, page.Total, page.LastPage
+    ```go title="posts/list.go"
+    func ListPage(ctx context.Context, pageNum int) (db.Paginator[Summary], error) {
+    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+    	// page.Data, page.CurrentPage, page.PerPage, page.Total, page.LastPage
+    	return db.Paginate[Summary](ctx, q.OrderByDesc("id"), db.Page(pageNum, 20))
+    }
     ```
 
-    Runs a `COUNT` plus the page query.
+    Runs a `COUNT` query alongside the page query.
   </Tab>
   <Tab value="Next page only">
-    ```go
-    page, err := db.SimplePaginate[Summary](ctx, q.OrderByDesc("id"), db.Page(2, 20))
-    // page.Data, page.HasMore
+    ```go title="posts/list.go"
+    func ListSimplePage(ctx context.Context, pageNum int) (db.SimplePaginator[Summary], error) {
+    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+    	// page.Data, page.HasMore
+    	return db.SimplePaginate[Summary](ctx, q.OrderByDesc("id"), db.Page(pageNum, 20))
+    }
     ```
 
-    Reads one extra row instead of counting.
+    Reads one extra row instead of running a `COUNT`.
   </Tab>
   <Tab value="Cursor">
-    ```go
-    page, err := db.CursorPaginate[Summary](ctx, q.OrderByDesc("id"), db.Cursor(in.Cursor, 20))
-    // page.Data, page.NextCursor, page.HasMore
+    ```go title="posts/list.go"
+    type CursorInput struct {
+    	Cursor string `http:"query=cursor"`
+    }
+
+    func ListCursor(ctx context.Context, in CursorInput) (db.CursorPaginator[Summary], error) {
+    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+    	// page.Data, page.NextCursor, page.HasMore
+    	return db.CursorPaginate[Summary](ctx, q.OrderByDesc("id"), db.Cursor(in.Cursor, 20))
+    }
     ```
 
-    Start with an empty token and send back `page.NextCursor`. Order on non-null columns that end with a unique key.
+    Start with an empty cursor token and send back `page.NextCursor`. Order on non-null columns ending with a unique key.
   </Tab>
 </Tabs>
 
-The paginator structs have JSON tags (`data`, `per_page`, `next_cursor`, ...), so a command can return them directly. Page size is capped at `db.MaxPageSize` (1000) or `Config.MaxPageSize`.
+The paginator structs carry JSON tags (`data`, `per_page`, `next_cursor`, and so on), so commands can return them directly. Page size is capped at `db.MaxPageSize` (1000) or `db.Config.MaxPageSize`.
 
 <Callout type="info">
-  Cursor tokens are readable by clients and carry only order values. Filters, including authorization, apply again on every page.
+  Cursor tokens are readable by clients and carry only order values. Filters, including authorization checks, apply again on every page.
 </Callout>
 
 ## Iterate over large results
 
-```go
-q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+```go title="posts/reindex.go"
+func Reindex(ctx context.Context, index func(Summary)) error {
+	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
 
-for row, err := range db.LazyByID[Summary](ctx, q, "id", 500) { // 500 rows per query, seeks on id
-	if err != nil {
-		return err
+	// Reads 500 rows per query, seeking on id.
+	for row, err := range db.LazyByID[Summary](ctx, q, "id", 500) {
+		if err != nil {
+			return err
+		}
+		index(row)
 	}
-	index(row)
+	return nil
 }
 ```
 
 | Iterator | How it reads |
 | --- | --- |
-| `db.LazyByID[R](ctx, q, "id", n)` | `n` rows per query, `WHERE id > last`. Safe while rows change. `q` must not set an order |
-| `db.Chunk[R](ctx, q, n)` | slices of `n` with `LIMIT`/`OFFSET`. `q` needs an order |
-| `db.CursorRows[R](ctx, q)` | one query, one row at a time, holds a connection until the loop ends |
+| `db.LazyByID[R](ctx, q, "id", n)` | `n` rows per query with `WHERE id > last`; safe while rows change; `q` must not set an order |
+| `db.Chunk[R](ctx, q, n)` | slices of `n` rows using `LIMIT`/`OFFSET`; `q` must set an order |
+| `db.CursorRows[R](ctx, q)` | one query, one row at a time; holds a connection until the loop ends |
 
 ## Write rows
 
-```go
-err := db.Table("tags").Insert(ctx, db.Values{"name": "go", "slug": "go"})
+```go title="posts/writes.go"
+func CreateTag(ctx context.Context) error {
+	return db.Table("tags").Insert(ctx, db.Values{"name": "go", "slug": "go"})
+}
 
-n, err := db.Table("posts").
-	Where(db.LT("created_at", cutoff), db.Eq("published", false)).
-	Update(ctx, db.Values{"deleted_at": time.Now()})
+func ArchiveOldDrafts(ctx context.Context, cutoff time.Time) (int64, error) {
+	return db.Table("posts").
+		Where(db.LT("created_at", cutoff), db.Eq("published", false)).
+		Update(ctx, db.Values{"deleted_at": time.Now()})
+}
 
-n, err = db.Table("posts").Where(db.Eq("id", id)).Increment(ctx, "votes", 1)
-n, err = db.Table("sessions").Where(db.LT("expires_at", time.Now())).Delete(ctx)
+func Upvote(ctx context.Context, id int64) (int64, error) {
+	return db.Table("posts").Where(db.Eq("id", id)).Increment(ctx, "votes", 1)
+}
+
+func PruneSessions(ctx context.Context) (int64, error) {
+	return db.Table("sessions").Where(db.LT("expires_at", time.Now())).Delete(ctx)
+}
 ```
 
-An `Update`, `Delete`, `Increment` or `Decrement` without `Where` fails with `db.ErrMissingWhere`. Opt in explicitly:
+An `Update`, `Delete`, `Increment`, or `Decrement` without `Where` fails with `db.ErrMissingWhere`. Opt in explicitly with `AllowGlobal()` when a write intentionally targets every row:
 
-```go
-n, err := db.Table("sessions").AllowGlobal().Delete(ctx)
+```go title="posts/writes.go"
+func ClearAllSessions(ctx context.Context) (int64, error) {
+	return db.Table("sessions").AllowGlobal().Delete(ctx)
+}
 ```
 
 <Callout type="warn">
-  Never pass a request map as `db.Values`. Choose the keys in code, or use [`model.Patch`](/docs/how-to/database/models#partial-updates).
+  Never pass a request map as `db.Values`. Choose column keys explicitly in code, or use [`model.Patch`](/docs/how-to/database/models#partial-updates).
 </Callout>
 
-## Raw fragments and `ToSQL`
+## Raw fragments and ToSQL
 
-For what the builder does not model, such as `CASE` or a function call, use `db.Raw` with `?` placeholders. They are numbered with the rest of the statement.
+For expressions the builder does not model, such as `CASE` or a SQL function call, use `db.Raw` with `?` placeholders. Placeholders are numbered together with the rest of the statement.
 
-```go
-q := db.Table("posts").
-	Select("id").
-	SelectRaw(db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100), "heat").
-	WhereRaw(db.Raw("lower(title) LIKE ?", "a%")).
-	OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END", me)).
-	OrderByDesc("id")
+```go title="posts/raw.go"
+func HotPostsSQL(me int64) (string, []any, error) {
+	q := db.Table("posts").
+		Select("id").
+		SelectRaw(db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100), "heat").
+		WhereRaw(db.Raw("lower(title) LIKE ?", "a%")).
+		OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END", me)).
+		OrderByDesc("id")
 
-sql, args, err := q.ToSQL()
-// SELECT "id", (CASE WHEN votes > $1 THEN 'hot' ELSE 'cold' END) AS "heat" FROM "posts"
-// WHERE (lower(title) LIKE $2) ORDER BY (CASE WHEN user_id = $3 THEN 0 ELSE 1 END), "id" DESC
-// args: [100 "a%" me]
+	// SELECT "id", (CASE WHEN votes > $1 THEN 'hot' ELSE 'cold' END) AS "heat" FROM "posts"
+	// WHERE (lower(title) LIKE $2) ORDER BY (CASE WHEN user_id = $3 THEN 0 ELSE 1 END), "id" DESC
+	// args: [100 "a%" me]
+	return q.ToSQL()
+}
 ```
 
 | Method | Use |
 | --- | --- |
 | `SelectRaw(e, alias)` | computed column; `Having` can refer to the alias |
-| `WhereRaw(e)` / `db.Cond(e)` | boolean condition; `Cond` works inside `Or`, `Not`, `Having` |
+| `WhereRaw(e)` / `db.Cond(e)` | boolean condition; `Cond` works inside `Or`, `Not`, and `Having` |
 | `OrderByRaw(e)` / `OrderByRawDesc(e)` | computed order (rejected by cursor pagination and unions) |
-| `ToSQL()` | SQL with `$n` and arguments, kept apart. Nothing is run |
+| `ToSQL()` | returns SQL with `$n` placeholders and arguments without running anything |
 
-Each fragment is written in parentheses. `??` is a literal `?`. A fragment is rejected if it contains `;`, a comment, `$`, unbalanced quotes or parentheses, a backslash in a string literal, invalid UTF-8, or a `?` touching a letter, digit or `_`. Column names inside a fragment are not checked.
+Each fragment is wrapped in parentheses, and `??` produces a literal `?`. A fragment is rejected if it contains `;`, a comment, `$`, unbalanced quotes or parentheses, a backslash in a string literal, invalid UTF-8, or a `?` touching a letter, digit, or `_`. Column names inside raw fragments are not checked.
 
 ## Raw SQL
 
-```go
-var rows []Summary
-err := db.Select(ctx, &rows,
-	"SELECT id, title FROM posts WHERE user_id = $1 AND votes > $2", userID, 10)
+```go title="posts/raw.go"
+func PostsByUser(ctx context.Context, userID int64) ([]Summary, error) {
+	var rows []Summary
+	err := db.Select(ctx, &rows,
+		"SELECT id, title FROM posts WHERE user_id = $1 AND votes > $2", userID, 10)
+	return rows, err
+}
 
-var post Summary
-err = db.SelectOne(ctx, &post, "SELECT id, title FROM posts WHERE id = $1", id) // db.ErrNotFound if none
+func FindSummary(ctx context.Context, id int64) (Summary, error) {
+	var post Summary
+	// Returns db.ErrNotFound when no row matches.
+	err := db.SelectOne(ctx, &post, "SELECT id, title FROM posts WHERE id = $1", id)
+	return post, err
+}
 
-res, err := db.Exec(ctx, "REFRESH MATERIALIZED VIEW CONCURRENTLY post_stats")
+func RefreshStats(ctx context.Context) error {
+	_, err := db.Exec(ctx, "REFRESH MATERIALIZED VIEW CONCURRENTLY post_stats")
+	return err
+}
 ```
 
-Raw SQL is trusted developer text with PostgreSQL `$n` placeholders. Pass every value as an argument.
+Raw SQL expects trusted developer-authored text with PostgreSQL `$n` placeholders. Pass every dynamic value as an argument.
 
 ## Sort by a client-chosen column
 
-A valid column name is not an authorization check. Map client keys to allowed columns:
+A valid column name is not an authorization check. Map client sort keys to an explicit allowlist of columns:
 
-```go
+```go title="posts/list.go"
 var sortable = map[string]string{"new": "created_at", "top": "votes"}
 
-type ListPosts struct {
+type ListInput struct {
 	Sort string `http:"query=sort" validate:"oneof=new top"`
 }
 
-func List(ctx context.Context, in ListPosts) ([]Summary, core.NoErrors) {
+func List(ctx context.Context, in ListInput) ([]Summary, core.NoErrors) {
 	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
 	if col, ok := sortable[in.Sort]; ok {
 		q = q.OrderByDesc(col)

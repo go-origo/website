@@ -1,7 +1,9 @@
 ---
 title: Resize an upload
-description: Turn a photo in storage into an avatar and bound memory use for concurrent uploads.
+description: Transform stored photos into avatars or resized variants while bounding memory and concurrency.
 ---
+
+`origo/image` is an Origo [module](/docs/how-to/modules) for decoding, orienting, resizing, and re-encoding uploaded images inside commands. Install the package, import it in `bootstrap/bootstrap.go` (or directly in a command package), and optionally tune pixel and concurrency limits with `IMAGE_*` variables in `.env`. Commands process images read from [`origo/drive`](/docs/how-to/drive) using their invocation `ctx` and return `image.Invalid` for unsupported or malformed inputs.
 
 ## Install
 
@@ -9,24 +11,43 @@ description: Turn a photo in storage into an avatar and bound memory use for con
 go get github.com/go-origo/origo/image
 ```
 
+Importing the package registers it as an Origo module with no required configuration.
+
 ## Read the original from storage
 
-Importing the package registers it as an origo module, and it needs no setup. Commands use it with their invocation ctx, here on a file that the client sent straight to storage with a `drive.TemporaryUploadURL`:
+This command reads a file uploaded via `drive.TemporaryUploadURL`, normalizes its orientation, crops it to a 256x256 JPEG avatar, and stores the result:
 
-```go
+```go title="avatars/avatar.go"
+package avatars
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/drive"
+	"github.com/go-origo/origo/image"
+
+	"example.com/myapp/models"
+)
+
+type Me struct {
+	User models.User `ext:"auth"`
+}
+
 type NoUpload struct{ core.NotFound[NoUpload] }
-```
 
-```go
 func SetAvatar(ctx context.Context, in Me) (core.NoOutput, core.Err2[NoUpload, image.Invalid]) {
 	file, _, err := drive.Open(ctx, fmt.Sprintf("incoming/%d", in.User.ID))
 	if errors.Is(err, drive.ErrNotFound) {
-		return core.NoOutput{}, NoUpload{} // the client did not upload it yet
+		return core.NoOutput{}, NoUpload{} // the client has not uploaded the file yet
 	}
 	if err != nil {
 		return core.NoOutput{}, err
 	}
 	defer file.Close()
+
 	data, err := image.From(file).Orient().Cover(256, 256).ToJPEG().Bytes(ctx)
 	if err != nil {
 		return core.NoOutput{}, err
@@ -36,36 +57,42 @@ func SetAvatar(ctx context.Context, in Me) (core.NoOutput, core.Err2[NoUpload, i
 }
 ```
 
-A reader gives one result. For two sizes, call From twice:
+A reader produces one output. To produce several sizes from the same upload, buffer the bytes once and call `image.From` for each size:
 
-```go
+```go title="avatars/avatar.go"
 photo, err := io.ReadAll(file)
-// ...
+if err != nil {
+	return core.NoOutput{}, err
+}
 small, err := image.From(bytes.NewReader(photo)).Orient().Cover(256, 256).ToJPEG().Bytes(ctx)
-// ...
+if err != nil {
+	return core.NoOutput{}, err
+}
 large, err := image.From(bytes.NewReader(photo)).Orient().Scale(1600, 1600).ToJPEG().Bytes(ctx)
 ```
 
-It reads JPEG, PNG, GIF (the first frame) and WebP (not animated), recognized by their content and never by a file name, and writes JPEG and PNG. Any other file, such as the HEIC an iPhone app may send, a damaged one or one with too many pixels fails with Invalid.
+`origo/image` reads JPEG, PNG, GIF (first frame), and WebP (non-animated), detected by content rather than filename, and writes JPEG and PNG. Any other format (such as HEIC from a phone), a damaged file, or an image with too many pixels fails with `image.Invalid`.
 
 ## Metadata
 
-The result carries no metadata of the source. The GPS position that phones store in a photo is gone, and so is the orientation: call Orient first, or a photo taken with the phone upright lies on its side. The color profile is dropped too, without a conversion, so photos with a wide gamut, such as Display P3, lose some saturation.
+The output carries no metadata from the source file. Phone GPS coordinates are stripped, and EXIF orientation is stripped too: call `Orient` first, or upright phone photos will save sideways. Color profiles are dropped without conversion, so wide-gamut photos such as Display P3 lose some saturation.
 
 ## Limits
 
-The size in the header is checked against `IMAGE_MAX_PIXELS` before anything is decoded, so a small file that declares a huge picture costs nothing. The default accepts photos of 12 megapixels. Many phones take 24 or 48: raise it to accept those. `IMAGE_CONCURRENCY` images are processed at once and the others wait, until their ctx ends. An image holds its place while its reader is read: pass a stored or already received file, not the body of a slow client.
+Image dimensions from the file header are checked against `IMAGE_MAX_PIXELS` before decoding starts, so a tiny file declaring huge dimensions is rejected immediately. The default accepts 12-megapixel photos (15,000,000 pixels). Many phones capture 24 or 48 megapixels: raise `IMAGE_MAX_PIXELS` to accept them.
 
-An avatar from a phone photo of 12 megapixels takes about 35 MB while it is made, and from one of 48 about 120 MB. a result of 2048 x 2048 takes 220 and 460 MB. The worst files take more, also one of less than 1 MB: up to 30 bytes for each pixel of `IMAGE_MAX_PIXELS`, times `IMAGE_CONCURRENCY`. That is 900 MB at the defaults, and 3 GB with `IMAGE_MAX_PIXELS=50000000`. Raise them only as far as the memory of the server allows: `deploy:check` warns above 1 GB.
+At most `IMAGE_CONCURRENCY` images process at once; additional calls wait until a slot frees up or their `ctx` ends. A call holds its concurrency slot while reading the `io.Reader`, so pass a stored or buffered file rather than a slow client request body.
 
-Reading stops when ctx ends, but decoding, resizing and encoding do not: ctx is checked between them. An avatar takes one `CPU` for 0.1 to 0.2 seconds from a photo of 12 megapixels and for about one from 48. A JPEG with more than 100 scans, which could take minutes, is Invalid. When the client need not wait for the result, bind the command to a queue.
+An avatar produced from a 12-megapixel phone photo uses about 35 MB during processing, and one from a 48-megapixel photo uses about 120 MB. A 2048x2048 output uses 220 MB and 460 MB respectively. Worst-case files (even under 1 MB compressed) can require up to 30 bytes per pixel of `IMAGE_MAX_PIXELS` multiplied by `IMAGE_CONCURRENCY`: 900 MB at the defaults, and 3 GB with `IMAGE_MAX_PIXELS=50000000`. Raise these values only as far as server memory permits; `deploy:check` warns above 1 GB.
 
-```dotenv
-IMAGE_DRIVER=go             # the default, or the name of one of Config.Drivers
-IMAGE_MAX_PIXELS=15000000   # the default
-IMAGE_CONCURRENCY=2         # the default
+Reading stops immediately when `ctx` is canceled, and `ctx` is checked between decode, resize, and encode steps. Creating an avatar uses one CPU for 0.1 to 0.2 seconds from a 12-megapixel photo and about 1 second from a 48-megapixel photo. A progressive JPEG with more than 100 scans is rejected with `image.Invalid`. When the client does not need to wait for the resized file, bind the command to a [queue](/docs/how-to/queue).
+
+```dotenv title=".env"
+IMAGE_DRIVER=go             # default, or a driver name from Config.Drivers
+IMAGE_MAX_PIXELS=15000000   # default
+IMAGE_CONCURRENCY=2         # default
 ```
 
-Tests make pictures with `origo/image/imagetest`.
+Generate test images with `origo/image/imagetest`.
 
-See [the configuration reference](/docs/reference/configuration#image-imageconfig) for `image.Config`.
+See [Configuration → Image](/docs/reference/configuration#image-imageconfig) for all `image.Config` fields.
