@@ -79,13 +79,12 @@ warning deploy-addr: HTTP listens on the loopback address only, unreachable from
 warning deploy-docs: the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API
 warning deploy-csrf: HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin
 warning deploy-hosts: MCP over HTTP accepts loopback Host headers only, so requests through a public name are rejected: set MCP_ALLOWED_HOSTS
-warning deploy-mcp-init: MCP over HTTP answers tools/call before initialize: set MCP_REQUIRE_INITIALIZE=true
 ```
 
 With nothing to report it prints `ready for production`. It reports:
 
 - as **errors**, what `env:check` finds: missing or invalid variables and configuration failures;
-- as **warnings**, an `APP_ENV` other than `production`, no `APP_VERSION`, missing or local public URLs, public URLs without HTTPS, no health path, credentialed CORS for every origin, variables read from `.env`, `CLI_YES`, HTTP on a loopback address, the docs UI, no `CrossOrigin` protection, disabled timeouts, MCP and WebSocket that accept only loopback hosts, MCP without `RequireInitialize`, and each [module's `Deploy`](/docs/how-to/modules#report-production-problems) messages.
+- as **warnings**, an `APP_ENV` other than `production`, no `APP_VERSION`, missing or local public URLs, public URLs without HTTPS, no health path, credentialed CORS for every origin, variables read from `.env`, `CLI_YES`, HTTP on a loopback address, the docs UI, no `CrossOrigin` protection, disabled timeouts, MCP and WebSocket that accept only loopback hosts, and each [module's `Deploy`](/docs/how-to/modules#report-production-problems) messages.
 
 Errors make it exit with status 1. Warnings do so only with `--strict`. `--env-file` reads the environment from that file and the process instead of `.env`, and then variables from the file are not reported as coming from `.env`. `--json` prints `{"ok", "env", "findings": [{"code", "severity", "message"}]}`. See [Diagnostic codes](/docs/reference/diagnostic-codes#deploy-codes) for every code.
 

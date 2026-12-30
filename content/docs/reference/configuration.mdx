@@ -119,7 +119,7 @@ See [Organize an app](/docs/how-to/app-structure) for a full layout.
 | `Name`, `Version` | `"origo"`, main module version | `serverInfo` reported during initialization. `Version` comes from `debug.ReadBuildInfo`, or `"0.0.0"` when unavailable or `(devel)` |
 | `AllowedHosts` | `nil` | Extra allowed HTTP hosts beyond loopback. Include the port if present in the request. |
 | `AllowedOrigins` | `nil` | Extra browser origins accepted besides same-origin and loopback-to-loopback. The request host must also be allowed. Requests without `Origin` skip this check. |
-| `RequireInitialize` | `false` | Reject calls before the `initialize` handshake |
+| `RequireInitialize` | `false` | Reject calls before the `initialize` handshake, which only versions before `2026-07-28` have |
 | `SessionTTL` | `30m` | Sliding expiration for Streamable HTTP sessions |
 | `MaxSessions` | `65536` | Caps live Streamable HTTP sessions; when full, `initialize` fails with `503` and `Retry-After` without evicting live sessions |
 | `MaxSessionsPerClient` | `1024` | Caps live sessions per client IP (or IPv6 `/64`); past it, `initialize` fails with `429`. Behind a proxy, restore the real IP with `middleware.RealIP` |

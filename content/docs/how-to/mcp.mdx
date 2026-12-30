@@ -1,6 +1,6 @@
 ---
 title: Expose MCP tools & resources
-description: Serve commands as Model Context Protocol (2025-03-26) tools over stdio and Streamable HTTP, with resources and prompts.
+description: Serve commands as Model Context Protocol tools over stdio and Streamable HTTP, with resources and prompts.
 ---
 
 ## Register MCP tools
@@ -40,6 +40,12 @@ origo.Run(origo.Options[core.App]{
 </Tabs>
 
 Tools returning an object automatically advertise `outputSchema` in `tools/list` and include parsed JSON in `structuredContent` on every call.
+
+## Protocol versions
+
+The protocol names its versions by date. Origo speaks `2026-07-28`, the current one, and the older `2025-11-25`, `2025-06-18` and `2025-03-26`. The client picks the version, so your app changes nothing.
+
+In `2026-07-28` every request stands on its own. The older versions start with an `initialize` call and, over HTTP, a session.
 
 ## Annotate tools
 
@@ -130,8 +136,8 @@ mcp.New(mcp.Config{
 ## Standalone HTTP handler & sessions
 
 - Use `mcp.Handler(app)` to mount Streamable HTTP on your own router without `web`.
-- Streamable HTTP manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
-- Set `RequireInitialize: true` to reject tool/resource calls before the client completes the `initialize` handshake.
+- For versions before `2026-07-28`, Streamable HTTP manages `Mcp-Session-Id` sessions with `SessionTTL` (default `30m`).
+- Set `RequireInitialize: true` to reject tool/resource calls before the client completes the `initialize` handshake. It has no effect on `2026-07-28`, which has no handshake.
 
 Streamable HTTP checks `Host` and `Origin` with the same rules as the [WebSocket channel](/docs/how-to/websocket#configure-a-public-endpoint) and answers `403 host or origin not allowed` on failure:
 
