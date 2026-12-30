@@ -1,70 +1,108 @@
 ---
 title: Build a CLI & customize help
-description: Expose commands with flags, positional arguments, confirmation prompts, custom output formatting, themed help, and a listing of every command.
+description: Expose commands as CLI subcommands with flags, positional arguments, confirmation prompts, custom output formatting, and themed help.
 ---
 
-## Register subcommands
+The `cli` channel turns any Origo command into a CLI subcommand with flag parsing, positional arguments, `--help`, typo suggestions, and exit codes mapped from typed errors.
 
-```go
-type CreateTodo struct {
+Wire it in two places: add `cli.New(cli.Config{})` to `Options.Channels` in `bootstrap/bootstrap.go`, then bind commands with `.CLI("group action")` in `routes/routes.go`.
+
+## Enable and register subcommands
+
+Write the command in your domain package; `json` tags become `--flags` and positional arguments:
+
+```go title="notes/create.go"
+package notes
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type CreateInput struct {
 	Title string   `json:"title" validate:"required"`
 	Tags  []string `json:"tags,omitempty"`
 }
 
-origo.Run(origo.Options[core.App]{
-	Channels: []core.Channel{cli.New(cli.Config{Name: "todos"})},
-	Register: func(app *core.App) {
-		app.CLI("todo create").
-			Doc(core.Doc{Summary: "Create a todo"}).
-			Command(createTodo)
-	},
-})
+type Note struct {
+	Title string   `json:"title"`
+	Tags  []string `json:"tags,omitempty"`
+}
+
+func Create(_ context.Context, in CreateInput) (Note, core.NoErrors) {
+	return Note{Title: in.Title, Tags: in.Tags}, nil
+}
 ```
 
-Run it with named flags, positional arguments, repeatable slices, or `--`. During development [`origo`](/docs/how-to/origo-command) builds the app and runs it with the arguments; a built binary takes the same ones (`./todos todo create --title Milk`):
+Enable `cli` in `bootstrap/bootstrap.go` and bind the command in `routes/routes.go`:
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "notes",
+		Channels: []core.Channel{
+			cli.New(cli.Config{}),
+		},
+		Register: routes.Register,
+	}
+}
+```
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.CLI("note create").
+		Doc(core.Doc{Summary: "Create a note"}).
+		Command(notes.Create)
+}
+```
+
+Call it with flags, positional arguments, repeatable slice flags, or `--`. During development [`origo`](/docs/how-to/origo-command) builds and runs the app for you; a compiled binary takes the same arguments (`./notes note create --title Milk`):
 
 ```bash
-origo todo create --title Milk
-origo todo create Milk --tags errands --tags home
-origo todo create -- --draft
-origo todo create --help
+origo note create --title Milk
+origo note create Milk --tags errands --tags home
+origo note create -- --draft
+origo note create --help
 ```
 
-- Positional arguments fill normal command fields in declaration order (command fields always come before middleware fields).
-- Transport-only flags (such as `http:"header=..."` or `cli:"flag=..."`) are accepted only as explicit `--flags`, never positionally.
-- Unknown commands and flags suggest the closest match (`did you mean --title?`).
+- Positional arguments fill normal command fields in declaration order (command fields come before middleware fields).
+- Transport-only fields (such as `http:"header=..."` or `cli:"flag=..."`) are accepted only as explicit `--flags`, never positionally.
+- Unknown subcommands and flags suggest the closest match (`did you mean --title?`).
 
 ## Add confirmation prompts
 
-Prompt before destructive actions by setting `cli.Confirm` on the chain. Prompts run after authentication and validation.
+Prompt before destructive commands by setting `cli.Confirm` in `routes/routes.go`. Prompts run after authentication and validation:
 
-```go
-app.CLI("todo clear").
-	Set(cli.Confirm, "Delete all todos?").
-	Command(clearTodos)
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.CLI("note clear").
+		Set(cli.Confirm, "Delete all notes?").
+		Command(notes.Clear)
+}
 ```
 
 ```bash
-origo todo clear        # prompts interactively
-origo todo clear --yes  # skips prompt (also configurable via cli.Config{Yes: true})
+origo note clear        # prompts interactively
+origo note clear --yes  # skips prompt (or set cli.Config{Yes: true} / CLI_YES=true)
 ```
 
-For dynamic prompts based on parsed input, implement `CLIConfirm(context.Context) string` on your input struct:
+For prompts that depend on parsed input, implement `CLIConfirm(context.Context) string` on the input struct:
 
-```go
-func (in DeleteTodo) CLIConfirm(context.Context) string {
-	return fmt.Sprintf("Delete todo #%d?", in.ID)
+```go title="notes/delete.go"
+func (in DeleteInput) CLIConfirm(context.Context) string {
+	return fmt.Sprintf("Delete note #%d?", in.ID)
 }
 ```
 
 ## Format command output
 
-Commands print indented JSON by default. Implement `CLIFormat(io.Writer) error` on your output type (or its `result:"*"` payload) to render tables or plain text instead:
+Commands print indented JSON by default. Implement `CLIFormat(io.Writer) error` on your output type (or its `result:"*"` payload) to print plain text or tables:
 
-```go
-func (list TodoList) CLIFormat(w io.Writer) error {
-	for _, t := range list.Items {
-		if _, err := fmt.Fprintf(w, "#%d  %s\n", t.ID, t.Title); err != nil {
+```go title="notes/list.go"
+func (list NoteList) CLIFormat(w io.Writer) error {
+	for _, n := range list.Items {
+		if _, err := fmt.Fprintf(w, "#%d  %s\n", n.ID, n.Title); err != nil {
 			return err
 		}
 	}
@@ -72,61 +110,42 @@ func (list TodoList) CLIFormat(w io.Writer) error {
 }
 ```
 
-## List every command
+## List every command and reserved names
 
-The built-in `commands` subcommand prints every command reachable through an attached channel, with its address on each one. It includes HTTP-only and MCP-only commands, so it shows the whole surface of the app, not just the CLI:
+The `commands` subcommand prints every command reachable on any attached channel (including HTTP-only and MCP-only commands):
 
 ```bash
 $ origo commands
 HTTP                 CLI          MCP          SUMMARY
-POST /todos          todo create  todo_create  Create a todo
+POST /notes          note create  note_create  Create a note
 DELETE /admin/users  admin ban    -
 -                    -            search
 ```
 
-- Columns are the attached channels only. Commands reachable only through `Call` are not listed.
-- The table is plain text with no color, so it is safe to pipe into `grep` or `column`.
-- `--json` prints the same rows with each command's registration site, for scripts and CI checks:
+- Output is plain text without ANSI codes so it pipes cleanly into `grep` or `column`.
+- `origo commands --json` prints the same list with each command's registration site (`at`).
 
-```bash
-$ origo commands --json
-[
-	{
-		"summary": "Create a todo",
-		"at": "main.go:23",
-		"bindings": {
-			"cli": "todo create",
-			"http": "POST /todos",
-			"mcp": "todo_create"
-		}
-	}
-]
-```
-
-`help`, `commands`, and (when the MCP channel is attached) `mcp` are reserved: a `CLI("commands ...")` command fails at `Build()`.
-
-The names of the [built-in commands](/docs/how-to/inspect-an-app) every app answers are reserved too: a CLI command whose first word is `about`, `command:call`, `deploy:check`, `env:check`, `event:list`, `manifest:dump`, `openapi:dump`, `proto:dump`, `route:list`, `route:show`, `schedule:list` or `schedule:run` fails `origo.New` and `origo.Run`. `route:list` and `route:show` go further than `commands`: they show every channel, including cron and gRPC, and each command's inputs, errors, middleware and resolvers.
+Reserved first words cannot be used in `.CLI(...)`: `help`, `commands`, `mcp` (when MCP is attached), and the app-wide [built-in commands](/docs/how-to/inspect-an-app) (`about`, `command:call`, `deploy:check`, `env:check`, `event:list`, `manifest:dump`, `openapi:dump`, `proto:dump`, `route:list`, `route:show`, `schedule:clear-cache`, `schedule:list`, `schedule:run`). Using one fails `Build()`.
 
 ## Customize help & color themes
 
-Built-in help (`--help`, `-h`, `help <group>`) renders styled boxes on interactive TTYs and automatically falls back to plain text when piped, when `NO_COLOR` is set, or when `cli.Config{NoColor: true}` is set.
+Built-in help (`--help`, `-h`, `help <group>`) renders styled boxes on interactive TTYs and falls back to plain text when piped, when `NO_COLOR` is set, or when `cli.Config{NoColor: true}` is set.
 
-Override any colors with `ColorScheme`. The `ld` helper chooses between light and dark terminal palettes:
+Override colors in `bootstrap/bootstrap.go` with `ColorScheme`. The `ld` helper picks values for light and dark terminal backgrounds:
 
-```go
+```go title="bootstrap/bootstrap.go"
 cli.New(cli.Config{
-	Name: "todos",
 	ColorScheme: func(ld cli.LightDarkFunc) cli.ColorScheme {
 		return cli.ColorScheme{
 			Title:   "#69D7E4",
-			Command: ld("27", "39"), // light bg, dark bg
+			Command: ld("27", "39"), // light background, dark background
 			Flag:    "#5FD7AF",
 		}
 	},
 })
 ```
 
-Each `cli.Color` accepts hex (`"#69D7E4"`), ANSI 256 indices (`"39"`), or a single SGR sequence (`"\x1b[1;35m"`). Start from `cli.DefaultColorScheme(ld)` to tweak only specific fields:
+Each `cli.Color` accepts hex (`"#69D7E4"`), an ANSI 256 index (`"39"`), or a single SGR sequence (`"\x1b[1;35m"`). Start from `cli.DefaultColorScheme(ld)` to override specific fields:
 
 | Field | Styles |
 | --- | --- |
