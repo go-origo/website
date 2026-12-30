@@ -3,7 +3,45 @@ title: Connect a database
 description: Add the database module to an app, point it at PostgreSQL or SQLite with DATABASE_URL, and query it from any command.
 ---
 
-The `database` module manages connection pools, transactions, and queries for PostgreSQL and SQLite through `ctx`. You import a driver and adjust pool settings in `bootstrap/bootstrap.go`, set `DATABASE_URL` in `.env`, bind commands in `routes/routes.go`, and run queries from `<domain>/*.go` without passing pool handles through your app.
+The `database` module manages PostgreSQL and SQLite connection pools, transactions, and queries through each command's `ctx`.
+
+Every database call takes the command's `ctx`, which selects the app's pool and joins any active [`db.Transaction`](/docs/how-to/database/transactions):
+
+```go title="posts/list.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+)
+
+type Post struct {
+	ID        int64
+	Title     string
+	Published bool
+}
+
+type PostList struct {
+	Items []Post `json:"items"`
+}
+
+func List(ctx context.Context, _ core.NoInput) (PostList, core.NoErrors) {
+	items, err := model.Query[Post]().Where(db.Eq("published", true)).Get(ctx)
+	if err != nil {
+		return PostList{}, err
+	}
+	return PostList{Items: items}, nil
+}
+```
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.HTTP("GET /posts").CLI("posts").MCP("posts_list").Command(posts.List)
+}
+```
 
 ## Install
 
@@ -15,8 +53,6 @@ go get github.com/go-origo/origo/database/migrate   # optional, for migrations
 ```
 
 This page uses PostgreSQL. For a file or in-memory database without a server, see [Use SQLite](#use-sqlite).
-
-## Configure the module
 
 Importing `github.com/go-origo/origo/database` registers the `database` module in every app. Import the driver in `bootstrap/bootstrap.go` and set `DATABASE_URL` in `.env`:
 
@@ -54,130 +90,6 @@ DATABASE_MAX_CONNECTIONS=20
 Each app owns one connection pool, opened lazily so startup never connects to the server. `origo.Run` closes the pool on exit; when using `origo.New`, call `app.Close(ctx)`. An app without `DATABASE_URL` keeps the module dormant and every database call returns `db.ErrNotConfigured`. With `Options.EnvPrefix = "BLOG_"`, the variable name becomes `BLOG_DATABASE_URL`.
 
 All settings are in [Configuration → Database](/docs/reference/configuration#database-dbconfig).
-
-## Use SQLite
-
-`origo new --with=http,cli,sqlite` creates an app already configured for SQLite.
-
-The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) with no cgo and no server:
-
-```bash
-go get github.com/go-origo/origo/database/sqlite
-```
-
-```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/database/sqlite"
-```
-
-You can import `database/sqlite` alongside `database/postgres` to accept both: the scheme of `DATABASE_URL` selects the driver.
-
-| `DATABASE_URL` | Database |
-| --- | --- |
-| `sqlite:///var/lib/app/app.db` | file at an absolute path; its directory must exist |
-| `sqlite://storage/app.db` | file relative to the working directory |
-| `sqlite://:memory:` | new in-memory database, lost when the app stops; `deploy:check` warns about it |
-
-| Query parameter | Values |
-| --- | --- |
-| `busy_timeout` | milliseconds to wait for a lock (default `5000`) |
-| `journal_mode` | `wal` (default for files), `delete`, `truncate`, `persist` |
-| `synchronous` | `off`, `normal`, `full`, `extra` |
-
-Foreign keys are enabled, `LIKE` matches case as on PostgreSQL, and new files are created with mode `0600`.
-
-The query builder, models, schema builder, migrations, and `dbtest` work unchanged on SQLite, with a few behavioral differences:
-
-- SQLite allows one writer at a time. A transaction holds the write lock for the whole database until it ends, so `ForUpdate`, `ForShare`, and `SkipLocked` are omitted from generated SQL. A lock not acquired within `busy_timeout` fails with SQLSTATE `40001`, which [`db.Attempts`](/docs/how-to/database/transactions) retries.
-- Two patterns always fail with `40001`: writing on `db.Outside(ctx)` inside a transaction waits for that same transaction (use `db.AfterCommit` instead), and writing while a `Cursor` or stream is open in memory or without WAL blocks the writer (read the rows first, or use a WAL file).
-- Raw `numeric` columns round to a float, so store exact decimals as text or as an integer of the smallest unit. An expression such as `max(created_at)` returns text rather than `time.Time`, so select the column itself when you need a timestamp.
-- `NULL` sorts first in ascending order on SQLite and last on PostgreSQL.
-- Raw SQL runs as written, so write SQLite-compatible SQL when targeting SQLite. `ToSQL` returns the PostgreSQL form.
-- `schema.CreateIndexConcurrently` and the [database cache driver](/docs/how-to/cache) are PostgreSQL-only and fail with `db.ErrUnsupported`. The PostgreSQL [event broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) refuses a `sqlite://` URL.
-
-For schema changes on SQLite, see [Migrate on SQLite](/docs/how-to/database/migrations#migrate-on-sqlite).
-
-## Named connections
-
-Configure extra databases alongside the default one with `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` in `.env`, or with `db.Config.Connections` in `Configure`:
-
-```dotenv title=".env"
-DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
-DATABASE_CONNECTIONS=analytics,replica
-DATABASE_ANALYTICS_URL=postgres://app:secret@localhost:5432/analytics?sslmode=disable
-DATABASE_ANALYTICS_MAX_CONNECTIONS=5
-DATABASE_REPLICA_URL=postgres://ro:secret@replica:5432/blog?sslmode=disable
-```
-
-Wrap `ctx` with `db.Connection` to route any `db`, `model`, `Transaction`, `Ping`, or `migrate` call to a named connection:
-
-```go title="analytics/views.go"
-package analytics
-
-import (
-	"context"
-
-	db "github.com/go-origo/origo/database"
-	"github.com/go-origo/origo/database/model"
-)
-
-type PageView struct {
-	ID   int64
-	Path string
-}
-
-func CountViews(ctx context.Context) (int64, error) {
-	analyticsCtx := db.Connection(ctx, "analytics")
-	return model.Query[PageView]().Count(analyticsCtx)
-}
-```
-
-Connection names use lowercase letters, digits, and `_`, starting with a letter, up to 32 bytes. Each named connection opens its own pool sharing `Drivers` and the default pool limits unless overridden via `db.Config.ConnectionPools` (`db.PoolConfig`) or `DATABASE_<NAME>_MAX_*` (`MAX_CONNECTIONS`, `MAX_IDLE_CONNECTIONS`, `MAX_LIFETIME`, `MAX_IDLE_TIME`). Each connection is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
-
-Naming an unconfigured connection fails with `db.ErrUnknownConnection`. A transaction belongs to one connection, so a call on another connection runs on that connection's own pool or transaction instead of joining it.
-
-## Query from a command
-
-Every database call takes the command's `ctx`. That context selects the app's pool and joins any active [`db.Transaction`](/docs/how-to/database/transactions).
-
-```go title="posts/list.go"
-package posts
-
-import (
-	"context"
-
-	"github.com/go-origo/origo/core"
-	db "github.com/go-origo/origo/database"
-	"github.com/go-origo/origo/database/model"
-)
-
-type Post struct {
-	ID        int64
-	Title     string
-	Published bool
-}
-
-type PostList struct {
-	Items []Post `json:"items"`
-}
-
-func List(ctx context.Context, _ core.NoInput) (PostList, core.NoErrors) {
-	items, err := model.Query[Post]().
-		Where(db.Eq("published", true)).
-		OrderByDesc("id").
-		Limit(20).
-		Get(ctx)
-	if err != nil {
-		return PostList{}, err
-	}
-	return PostList{Items: items}, nil
-}
-```
-
-```go title="routes/routes.go"
-func Register(app *app.App) {
-	app.HTTP("GET /posts").CLI("posts").MCP("posts_list").Command(posts.List)
-}
-```
 
 ## Choose an API
 
@@ -309,6 +221,86 @@ func Ready(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[NotRead
 	return core.NoOutput{}, nil
 }
 ```
+
+## Use SQLite
+
+`origo new --with=http,cli,sqlite` creates an app already configured for SQLite.
+
+The SQLite driver runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) with no cgo and no server:
+
+```bash
+go get github.com/go-origo/origo/database/sqlite
+```
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/database/sqlite"
+```
+
+You can import `database/sqlite` alongside `database/postgres` to accept both: the scheme of `DATABASE_URL` selects the driver.
+
+| `DATABASE_URL` | Database |
+| --- | --- |
+| `sqlite:///var/lib/app/app.db` | file at an absolute path; its directory must exist |
+| `sqlite://storage/app.db` | file relative to the working directory |
+| `sqlite://:memory:` | new in-memory database, lost when the app stops; `deploy:check` warns about it |
+
+| Query parameter | Values |
+| --- | --- |
+| `busy_timeout` | milliseconds to wait for a lock (default `5000`) |
+| `journal_mode` | `wal` (default for files), `delete`, `truncate`, `persist` |
+| `synchronous` | `off`, `normal`, `full`, `extra` |
+
+Foreign keys are enabled, `LIKE` matches case as on PostgreSQL, and new files are created with mode `0600`.
+
+The query builder, models, schema builder, migrations, and `dbtest` work unchanged on SQLite, with a few behavioral differences:
+
+- SQLite allows one writer at a time. A transaction holds the write lock for the whole database until it ends, so `ForUpdate`, `ForShare`, and `SkipLocked` are omitted from generated SQL. A lock not acquired within `busy_timeout` fails with SQLSTATE `40001`, which [`db.Attempts`](/docs/how-to/database/transactions) retries.
+- Two patterns always fail with `40001`: writing on `db.Outside(ctx)` inside a transaction waits for that same transaction (use `db.AfterCommit` instead), and writing while a `Cursor` or stream is open in memory or without WAL blocks the writer (read the rows first, or use a WAL file).
+- Raw `numeric` columns round to a float, so store exact decimals as text or as an integer of the smallest unit. An expression such as `max(created_at)` returns text rather than `time.Time`, so select the column itself when you need a timestamp.
+- `NULL` sorts first in ascending order on SQLite and last on PostgreSQL.
+- Raw SQL runs as written, so write SQLite-compatible SQL when targeting SQLite. `ToSQL` returns the PostgreSQL form.
+- `schema.CreateIndexConcurrently` and the [database cache driver](/docs/how-to/cache) are PostgreSQL-only and fail with `db.ErrUnsupported`. The PostgreSQL [event broker](/docs/how-to/websocket#brokers-fanout-and-slow-consumers) refuses a `sqlite://` URL.
+
+For schema changes on SQLite, see [Migrate on SQLite](/docs/how-to/database/migrations#migrate-on-sqlite).
+
+## Named connections
+
+Configure extra databases alongside the default one with `DATABASE_CONNECTIONS` and `DATABASE_<NAME>_URL` in `.env`, or with `db.Config.Connections` in `Configure`:
+
+```dotenv title=".env"
+DATABASE_URL=postgres://app:secret@localhost:5432/blog?sslmode=disable
+DATABASE_CONNECTIONS=analytics,replica
+DATABASE_ANALYTICS_URL=postgres://app:secret@localhost:5432/analytics?sslmode=disable
+DATABASE_ANALYTICS_MAX_CONNECTIONS=5
+DATABASE_REPLICA_URL=postgres://ro:secret@replica:5432/blog?sslmode=disable
+```
+
+Wrap `ctx` with `db.Connection` to route any `db`, `model`, `Transaction`, `Ping`, or `migrate` call to a named connection:
+
+```go title="analytics/views.go"
+package analytics
+
+import (
+	"context"
+
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+)
+
+type PageView struct {
+	ID   int64
+	Path string
+}
+
+func CountViews(ctx context.Context) (int64, error) {
+	analyticsCtx := db.Connection(ctx, "analytics")
+	return model.Query[PageView]().Count(analyticsCtx)
+}
+```
+
+Connection names use lowercase letters, digits, and `_`, starting with a letter, up to 32 bytes. Each named connection opens its own pool sharing `Drivers` and the default pool limits unless overridden via `db.Config.ConnectionPools` (`db.PoolConfig`) or `DATABASE_<NAME>_MAX_*` (`MAX_CONNECTIONS`, `MAX_IDLE_CONNECTIONS`, `MAX_LIFETIME`, `MAX_IDLE_TIME`). Each connection is validated without connecting, appears in `about` without credentials, is checked for TLS by `deploy:check`, and is closed by `app.Close`.
+
+Naming an unconfigured connection fails with `db.ErrUnknownConnection`. A transaction belongs to one connection, so a call on another connection runs on that connection's own pool or transaction instead of joining it.
 
 ## Check the connection settings for production
 

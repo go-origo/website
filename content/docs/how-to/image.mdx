@@ -3,19 +3,7 @@ title: Resize an upload
 description: Transform stored photos into avatars or resized variants while bounding memory and concurrency.
 ---
 
-`origo/image` is an Origo [module](/docs/how-to/modules) for decoding, orienting, resizing, and re-encoding uploaded images inside commands. Install the package, import it in `bootstrap/bootstrap.go` (or directly in a command package), and optionally tune pixel and concurrency limits with `IMAGE_*` variables in `.env`. Commands process images read from [`origo/drive`](/docs/how-to/drive) using their invocation `ctx` and return `image.Invalid` for unsupported or malformed inputs.
-
-## Install
-
-```bash
-go get github.com/go-origo/origo/image
-```
-
-Importing the package registers it as an Origo module with no required configuration.
-
-## Read the original from storage
-
-This command reads a file uploaded via `drive.TemporaryUploadURL`, normalizes its orientation, crops it to a 256x256 JPEG avatar, and stores the result:
+`origo/image` decodes, orients, resizes, and re-encodes uploaded images inside commands with bounded memory and concurrency.
 
 ```go title="avatars/avatar.go"
 package avatars
@@ -56,6 +44,18 @@ func SetAvatar(ctx context.Context, in Me) (core.NoOutput, core.Err2[NoUpload, i
 	return core.NoOutput{}, err
 }
 ```
+
+This command reads a file uploaded via `drive.TemporaryUploadURL` from [`origo/drive`](/docs/how-to/drive), normalizes its orientation, crops it to a 256x256 JPEG avatar, and stores the result.
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/image
+```
+
+Importing `origo/image` in `bootstrap/bootstrap.go` (or directly in a command package) registers it as an Origo [module](/docs/how-to/modules) with no required configuration.
+
+## Produce several sizes
 
 A reader produces one output. To produce several sizes from the same upload, buffer the bytes once and call `image.From` for each size:
 

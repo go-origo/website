@@ -3,17 +3,45 @@ title: Connect Stripe
 description: Map plans to Stripe prices, forward test events, and handle declined payments.
 ---
 
-`origo/billing/stripe` is the Stripe driver for the [`origo/billing`](/docs/how-to/billing) module. Once you have the billing tables in `migrations/migrations.go` and the webhook route in `routes/routes.go`, blank-import `origo/billing/stripe` in `bootstrap/bootstrap.go` and configure `BILLING_*` in `.env` with no changes to your commands.
+`origo/billing/stripe` is the Stripe driver for [`origo/billing`](/docs/how-to/billing), connecting your existing billing commands to Stripe checkout, portals, invoices, and webhooks without changing command code.
+
+Commands keep calling `origo/billing` directly without importing the Stripe package:
+
+```go title="subscriptions/checkout.go"
+package subscriptions
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/billing"
+	"github.com/go-origo/origo/core"
+	"example.com/shop/models"
+)
+
+type SubscribeInput struct {
+	User models.User `ext:"auth"`
+}
+
+type CheckoutOutput struct {
+	URL string `json:"url"`
+}
+
+func Subscribe(ctx context.Context, in SubscribeInput) (CheckoutOutput, core.NoErrors) {
+	checkout, err := billing.For(in.User).NewSubscription("pro").Checkout(ctx)
+	if err != nil {
+		return CheckoutOutput{}, err
+	}
+	return CheckoutOutput{URL: checkout.URL}, nil
+}
+```
 
 ## Install
+
+Start with the [billing tables and webhook route](/docs/how-to/billing), then install the Stripe driver:
 
 ```bash
 go get github.com/go-origo/origo/billing/stripe
 ```
-
-## Import the driver
-
-Start with the [billing tables and webhook route](/docs/how-to/billing). The driver tests use an emulator; exercise your checkout in Stripe test mode before going live.
 
 Blank-import the driver in `bootstrap/bootstrap.go` and configure `.env`:
 
@@ -58,14 +86,6 @@ invoice.payment_failed
 
 Put the endpoint's signing secret in `BILLING_WEBHOOK_SECRET`. While rotating the secret, provide both the old and new secrets separated by a comma. An endpoint may use any API version and additional events; all received events reach listeners of `billing.WebhookReceived`.
 
-Stripe maintains separate configuration for test mode using keys prefixed with `sk_test_` or `rk_test_`. Use the Stripe CLI to forward test events to your local app and print the local signing secret:
-
-```bash
-stripe listen --all-snapshot --forward-to localhost:8080/billing/webhook
-```
-
-Keep separate databases for test and live mode. Each Stripe customer ID belongs to a single account and mode.
-
 ## Tax
 
 Stripe computes no tax by default. Use `stripe://sk_test_...@default?tax=automatic` to enable Stripe Tax on every checkout, or `?tax=managed` for Managed Payments (where Stripe is the merchant of record). Both must be enabled in the Stripe Dashboard first.
@@ -77,3 +97,13 @@ Stripe computes no tax by default. Use `stripe://sk_test_...@default?tax=automat
 `Subscriptions` and `Invoices` return the newest 500 records. `Invoices` omits draft and void invoices, and Stripe creates no invoice for one-time payments.
 
 Failed API calls return `*stripe.APIError`. Requests are retried up to three times when Stripe is busy or returns a server error. An idempotency key prevents repeated calls from duplicating writes, and an immediate cancellation that fails still succeeds if the subscription ended up canceled.
+
+## Test in Stripe test mode
+
+Stripe maintains separate configuration for test mode using keys prefixed with `sk_test_` or `rk_test_`. Use the Stripe CLI to forward test events to your local app and print the local signing secret:
+
+```bash
+stripe listen --all-snapshot --forward-to localhost:8080/billing/webhook
+```
+
+Keep separate databases for test and live mode. Each Stripe customer ID belongs to a single account and mode. The driver tests use an emulator; exercise your checkout in Stripe test mode before going live.

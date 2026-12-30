@@ -3,7 +3,31 @@ title: Store files
 description: Store, read, and serve files on in-memory, local, S3-compatible, or external disks, with signed download and upload URLs and drivetest fakes.
 ---
 
-`origo/drive` is an Origo [module](/docs/how-to/modules) for storing, reading, and serving files across in-memory, local, S3-compatible, or custom disks. Import it in `bootstrap/bootstrap.go`, configure disks with `DRIVE_*` variables in `.env` (or `origo.Section[drive.Config](cfg)` in `Configure`), and call `drive` functions from commands in `<domain>/*.go` using their invocation `ctx`. It depends only on Go's standard library and `origo`; cloud SDKs live in separate driver modules such as [`drive/s3`](#s3-compatible-object-storage-drives3) or an [external driver](#add-an-external-driver).
+`origo/drive` stores, reads, and serves files across in-memory, local, S3-compatible, and custom disks.
+
+```go title="reports/export.go"
+package reports
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/drive"
+)
+
+type ExportOutput struct {
+	Data []byte `json:"data"`
+}
+
+func Export(ctx context.Context, _ core.NoInput) (ExportOutput, core.NoErrors) {
+	csv := []byte("id,total\n1,42\n")
+	if err := drive.Put(ctx, "reports/2026.csv", csv); err != nil {
+		return ExportOutput{}, err
+	}
+	data, err := drive.Get(ctx, "reports/2026.csv")
+	return ExportOutput{Data: data}, err
+}
+```
 
 ## Install
 
@@ -11,7 +35,7 @@ description: Store, read, and serve files on in-memory, local, S3-compatible, or
 go get github.com/go-origo/origo/drive
 ```
 
-Import the package in `bootstrap/bootstrap.go` to register the `"drive"` module in every app:
+Import the package in `bootstrap/bootstrap.go` to register `"drive"` as an Origo [module](/docs/how-to/modules) in every app:
 
 ```go title="bootstrap/bootstrap.go"
 package bootstrap
@@ -19,7 +43,7 @@ package bootstrap
 import _ "github.com/go-origo/origo/drive"
 ```
 
-The default app template includes local storage. In another app, select the local driver in `.env`:
+The default app template includes local storage. In another app, select the local driver in `.env` (or configure `origo.Section[drive.Config](cfg)` in `Configure`). `origo/drive` depends only on Go's standard library and `origo`; cloud SDKs live in separate driver modules such as [`drive/s3`](#s3-compatible-object-storage-drives3) or an [external driver](#add-an-external-driver):
 
 ```dotenv title=".env"
 DRIVE_DRIVER=local
@@ -30,26 +54,7 @@ DRIVE_ROOT=storage/app
   `DRIVE_DRIVER` defaults to `memory`, so apps and tests work without setup, but files are lost on restart and not shared between instances. `deploy:check` warns about it. Use `local` or an external driver to keep files.
 </Callout>
 
-## Store and read a file
-
-Call `drive` from any command using its invocation `ctx`:
-
-```go title="reports/export.go"
-package reports
-
-import (
-	"context"
-
-	"github.com/go-origo/origo/drive"
-)
-
-func saveAndRead(ctx context.Context, data []byte) ([]byte, error) {
-	if err := drive.Put(ctx, "reports/2026.csv", data); err != nil {
-		return nil, err
-	}
-	return drive.Get(ctx, "reports/2026.csv")
-}
-```
+## Stream and inspect files
 
 For large files, stream instead of holding all bytes in memory:
 
@@ -157,6 +162,173 @@ A raw handler runs no authentication by itself: place it behind your [auth middl
 <Callout type="warn" title="An allow-list is not a full format check">
   Sniffing inspects only the leading 512 bytes: decode untrusted images yourself if they must be valid end to end. List exact types rather than `image/*`, which also allows SVG, and never allow SVG or HTML from users when serving files from your app's origin because they can run scripts there.
 </Callout>
+
+## Build URLs
+
+Memory and local disks return paths under `/storage` by default. Set `DRIVE_BASE_URL=https://api.example.com/storage` for absolute links in emails or across origins, keeping the path suffix so the app knows where files are served.
+
+### Public URLs
+
+```go title="logos/url.go"
+url, err := drive.URL(ctx, "logos/acme.png") // https://cdn.example.com/logos/acme.png
+```
+
+Call `URL` on a public disk. It builds the link without checking whether the file exists.
+
+<Callout type="info" title="Named public disks">
+  On `memory` and `local` disks, `drive.Disk(name).URL` appends `?disk=<name>` so a single `ServeHandler` mount can serve both the default disk and named public disks. To serve a named public disk under its own path without `?disk=`, mount a dedicated `ServeHandler` with `ServeOptions{Prefix: "/public/", Disk: "public", AllowPublic: true}`, or serve the directory from your web server or CDN. External `Signer` drivers receive no `?disk=` query parameter.
+</Callout>
+
+### Signed download URLs
+
+A signed URL grants temporary access to a private file:
+
+```go title="invoices/link.go"
+url, err := drive.TemporaryURL(ctx, "invoices/42.pdf", 15*time.Minute,
+	drive.WithDownloadFilename("invoice-42.pdf"),     // Content-Disposition: attachment
+	drive.WithResponseContentType("application/pdf"), // Content-Type of the response
+)
+```
+
+The `memory` and `local` drivers sign URLs with HMAC-SHA256 using `DRIVE_SIGNING_KEY`:
+
+```bash
+openssl rand -base64 32
+```
+
+Without a signing key, `TemporaryURL` and `TemporaryUploadURL` fail with `drive.ErrNoSigningKey`. The signature covers the path, disk, expiry, content type, and download name, so tampering with any of them fails verification. Anyone holding the URL can use it, so keep the TTL short.
+
+To rotate the key without invalidating existing links, put the new key in `DRIVE_SIGNING_KEY` and move the old one to `DRIVE_PREVIOUS_SIGNING_KEYS`. New URLs sign with the new key; drop the old key after your longest TTL passes.
+
+A driver implementing `drive.Signer`, such as [`s3`](#presigned-urls), returns provider presigned URLs instead and needs neither `DRIVE_SIGNING_KEY` nor `ServeHandler`.
+
+### Signed upload URLs
+
+`TemporaryUploadURL` lets a client upload a file directly to storage with a single `PUT`:
+
+```go title="uploads/presign.go"
+upload, err := drive.TemporaryUploadURL(ctx, "uploads/"+id+".pdf", 10*time.Minute,
+	drive.WithContentType("application/pdf"),
+	drive.WithMaxBytes(20<<20),
+)
+// upload.Method, upload.URL, upload.Headers, upload.ExpiresAt
+```
+
+The client sends the body using `upload.Method` to `upload.URL` with every header in `upload.Headers`. The [automatic HTTP mount](#serve-files-over-http) accepts signed uploads.
+
+<Callout type="warn" title="Signed uploads are reusable until expiry">
+  On `memory` and `local` disks, `TemporaryUploadURL` signs the path, disk, expiry, size limit, `Content-Type`, `WithVisibility`, and `WithAllowedTypes`, and `ServeHandler` enforces all of them (including sniffing the uploaded bytes for `WithAllowedTypes`). However, the URL can be reused until it expires, overwriting the file: choose the path yourself and keep the TTL short. External `Signer` drivers receive all options and decide what to enforce.
+</Callout>
+
+## Serve files over HTTP
+
+In an HTTP app, `memory` and `local` disks mount their serving routes automatically. Run `origo route:list` to see the mounted path. Private downloads and signed uploads require `DRIVE_SIGNING_KEY`. On a public local disk, any world-readable file under `DRIVE_ROOT` is public, including files copied there outside Origo.
+
+```go title="invoices/link.go"
+link, err := drive.TemporaryURL(ctx, "invoices/42.pdf", 5*time.Minute,
+	drive.WithInlineFilename("invoice.pdf"))
+```
+
+An app route under the mount takes precedence. A route that partially overlaps the mount fails at startup. Set `DRIVE_SERVE=false` to mount the handler manually, such as when a proxy rewrites paths.
+
+### Mount the handler yourself
+
+`drive.ServeHandler` returns an `http.Handler` for signed `GET`/`HEAD` downloads and, when enabled, public files and signed uploads. Because it needs the built app, register a wrapper in `web.Config.Mounts` and assign the handler inside `Register`:
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	var files http.Handler // assigned in Register before serving starts
+
+	return origo.Options[app.App]{
+		Channels: []core.Channel{web.New(web.Config{})},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			httpCfg := origo.Section[web.Config](cfg)
+			httpCfg.Mounts = append(httpCfg.Mounts, web.Mount{
+				Path: "/files/",
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					files.ServeHTTP(w, r)
+				}),
+			})
+		},
+		Register: func(app *app.App) {
+			h, err := drive.ServeHandler(app, drive.ServeOptions{AllowUpload: true})
+			if err != nil {
+				panic(err)
+			}
+			files = h
+			routes.Register(app)
+		},
+	}
+}
+```
+
+A mount runs no command middleware. To put the handler behind middleware, bind it as raw routes in `routes/routes.go` instead:
+
+```go title="routes/routes.go"
+app.HTTP("GET /files/{path...}").Handler(h)
+app.HTTP("PUT /files/{path...}").Handler(h)
+```
+
+| Option | Default | Does |
+| --- | --- | --- |
+| `Prefix` | `"/files/"` | Path prefix stripped before the storage path. Match your mount and `BaseURL` |
+| `Disk` | `""` (default disk) | Disk served when a request has no `disk` query parameter |
+| `AllowUpload` | `false` | Accepts signed `PUT` requests from `TemporaryUploadURL` |
+| `AllowPublic` | `false` | Serves public files of public disks without a signature |
+| `Now` | the disk's clock | Clock used to check expiry |
+
+With `AllowPublic`, both the disk and the file must be public. A bad or expired signature returns `403`, a missing file or disk returns `404`, an oversized upload returns `413`, and a mismatched `Content-Type` returns `415`.
+
+Every file response includes `X-Content-Type-Options: nosniff`, and signed downloads add `Cache-Control: private, no-store`. Range and conditional requests are not supported, and the handler answers no CORS preflight: for browser uploads from another origin, add CORS middleware or use an external driver.
+
+## Handle errors
+
+Match drive errors with `errors.Is`:
+
+| Error | When |
+| --- | --- |
+| `drive.ErrNotFound` | The file does not exist (also matches `fs.ErrNotExist`) |
+| `drive.ErrInvalidPath` | A bad path, or a bad argument such as a zero TTL or unknown visibility |
+| `drive.ErrUnknownDisk` | `Disk` names an unconfigured disk |
+| `drive.ErrFileTooLarge` | A write, upload, or `Get` exceeds the size limit |
+| `drive.ErrDisallowedType` | Content does not match `WithAllowedTypes` |
+| `drive.ErrNoSigningKey` | Signing without `DRIVE_SIGNING_KEY` |
+| `drive.ErrInvalidSignature`, `drive.ErrExpiredURL` | Returned by `drive.VerifyURL` when a signature is invalid or expired (`ServeHandler` answers both with `403`) |
+| `drive.ErrUnsupported` | Operation not supported by the disk, such as `URL` on a private disk or a URL without `BaseURL` |
+
+All errors are `*drive.Error` values (`Kind`, `Disk`, `Op`, `Path`), and their messages never quote signing keys or driver URLs.
+
+An unmapped drive error reaches clients as a generic `500`. Map client-facing errors to a [typed error](/docs/how-to/typed-errors):
+
+```go title="reports/download.go"
+package reports
+
+import (
+	"context"
+	"errors"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/drive"
+)
+
+type DownloadInput struct {
+	Name string `http:"path=name" validate:"required"`
+}
+
+type Report struct {
+	Data []byte `json:"data"`
+}
+
+type ReportNotFound struct{ core.NotFound[ReportNotFound] }
+
+func Download(ctx context.Context, in DownloadInput) (Report, core.Err[ReportNotFound]) {
+	data, err := drive.Get(ctx, "reports/"+in.Name)
+	if errors.Is(err, drive.ErrNotFound) {
+		return Report{}, ReportNotFound{}
+	}
+	return Report{Data: data}, err
+}
+```
 
 ## Choose a driver
 
@@ -348,173 +520,6 @@ files, err := drive.Disk("exports").List(ctx, "", drive.Recursive())
 ```
 
 A named disk does not inherit the default disk's driver, root, or base URL: it starts as a private `memory` disk. Signing keys, file size limit, and clock are shared across disks. Requesting an unconfigured name fails with `drive.ErrUnknownDisk`.
-
-## Build URLs
-
-Memory and local disks return paths under `/storage` by default. Set `DRIVE_BASE_URL=https://api.example.com/storage` for absolute links in emails or across origins, keeping the path suffix so the app knows where files are served.
-
-### Public URLs
-
-```go title="logos/url.go"
-url, err := drive.URL(ctx, "logos/acme.png") // https://cdn.example.com/logos/acme.png
-```
-
-Call `URL` on a public disk. It builds the link without checking whether the file exists.
-
-<Callout type="info" title="Named public disks">
-  On `memory` and `local` disks, `drive.Disk(name).URL` appends `?disk=<name>` so a single `ServeHandler` mount can serve both the default disk and named public disks. To serve a named public disk under its own path without `?disk=`, mount a dedicated `ServeHandler` with `ServeOptions{Prefix: "/public/", Disk: "public", AllowPublic: true}`, or serve the directory from your web server or CDN. External `Signer` drivers receive no `?disk=` query parameter.
-</Callout>
-
-### Signed download URLs
-
-A signed URL grants temporary access to a private file:
-
-```go title="invoices/link.go"
-url, err := drive.TemporaryURL(ctx, "invoices/42.pdf", 15*time.Minute,
-	drive.WithDownloadFilename("invoice-42.pdf"),     // Content-Disposition: attachment
-	drive.WithResponseContentType("application/pdf"), // Content-Type of the response
-)
-```
-
-The `memory` and `local` drivers sign URLs with HMAC-SHA256 using `DRIVE_SIGNING_KEY`:
-
-```bash
-openssl rand -base64 32
-```
-
-Without a signing key, `TemporaryURL` and `TemporaryUploadURL` fail with `drive.ErrNoSigningKey`. The signature covers the path, disk, expiry, content type, and download name, so tampering with any of them fails verification. Anyone holding the URL can use it, so keep the TTL short.
-
-To rotate the key without invalidating existing links, put the new key in `DRIVE_SIGNING_KEY` and move the old one to `DRIVE_PREVIOUS_SIGNING_KEYS`. New URLs sign with the new key; drop the old key after your longest TTL passes.
-
-A driver implementing `drive.Signer`, such as [`s3`](#presigned-urls), returns provider presigned URLs instead and needs neither `DRIVE_SIGNING_KEY` nor `ServeHandler`.
-
-### Signed upload URLs
-
-`TemporaryUploadURL` lets a client upload a file directly to storage with a single `PUT`:
-
-```go title="uploads/presign.go"
-upload, err := drive.TemporaryUploadURL(ctx, "uploads/"+id+".pdf", 10*time.Minute,
-	drive.WithContentType("application/pdf"),
-	drive.WithMaxBytes(20<<20),
-)
-// upload.Method, upload.URL, upload.Headers, upload.ExpiresAt
-```
-
-The client sends the body using `upload.Method` to `upload.URL` with every header in `upload.Headers`. The [automatic HTTP mount](#serve-files-over-http) accepts signed uploads.
-
-<Callout type="warn" title="Signed uploads are reusable until expiry">
-  On `memory` and `local` disks, `TemporaryUploadURL` signs the path, disk, expiry, size limit, `Content-Type`, `WithVisibility`, and `WithAllowedTypes`, and `ServeHandler` enforces all of them (including sniffing the uploaded bytes for `WithAllowedTypes`). However, the URL can be reused until it expires, overwriting the file: choose the path yourself and keep the TTL short. External `Signer` drivers receive all options and decide what to enforce.
-</Callout>
-
-## Serve files over HTTP
-
-In an HTTP app, `memory` and `local` disks mount their serving routes automatically. Run `origo route:list` to see the mounted path. Private downloads and signed uploads require `DRIVE_SIGNING_KEY`. On a public local disk, any world-readable file under `DRIVE_ROOT` is public, including files copied there outside Origo.
-
-```go title="invoices/link.go"
-link, err := drive.TemporaryURL(ctx, "invoices/42.pdf", 5*time.Minute,
-	drive.WithInlineFilename("invoice.pdf"))
-```
-
-An app route under the mount takes precedence. A route that partially overlaps the mount fails at startup. Set `DRIVE_SERVE=false` to mount the handler manually, such as when a proxy rewrites paths.
-
-### Mount the handler yourself
-
-`drive.ServeHandler` returns an `http.Handler` for signed `GET`/`HEAD` downloads and, when enabled, public files and signed uploads. Because it needs the built app, register a wrapper in `web.Config.Mounts` and assign the handler inside `Register`:
-
-```go title="bootstrap/bootstrap.go"
-func Options() origo.Options[app.App] {
-	var files http.Handler // assigned in Register before serving starts
-
-	return origo.Options[app.App]{
-		Channels: []core.Channel{web.New(web.Config{})},
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			httpCfg := origo.Section[web.Config](cfg)
-			httpCfg.Mounts = append(httpCfg.Mounts, web.Mount{
-				Path: "/files/",
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					files.ServeHTTP(w, r)
-				}),
-			})
-		},
-		Register: func(app *app.App) {
-			h, err := drive.ServeHandler(app, drive.ServeOptions{AllowUpload: true})
-			if err != nil {
-				panic(err)
-			}
-			files = h
-			routes.Register(app)
-		},
-	}
-}
-```
-
-A mount runs no command middleware. To put the handler behind middleware, bind it as raw routes in `routes/routes.go` instead:
-
-```go title="routes/routes.go"
-app.HTTP("GET /files/{path...}").Handler(h)
-app.HTTP("PUT /files/{path...}").Handler(h)
-```
-
-| Option | Default | Does |
-| --- | --- | --- |
-| `Prefix` | `"/files/"` | Path prefix stripped before the storage path. Match your mount and `BaseURL` |
-| `Disk` | `""` (default disk) | Disk served when a request has no `disk` query parameter |
-| `AllowUpload` | `false` | Accepts signed `PUT` requests from `TemporaryUploadURL` |
-| `AllowPublic` | `false` | Serves public files of public disks without a signature |
-| `Now` | the disk's clock | Clock used to check expiry |
-
-With `AllowPublic`, both the disk and the file must be public. A bad or expired signature returns `403`, a missing file or disk returns `404`, an oversized upload returns `413`, and a mismatched `Content-Type` returns `415`.
-
-Every file response includes `X-Content-Type-Options: nosniff`, and signed downloads add `Cache-Control: private, no-store`. Range and conditional requests are not supported, and the handler answers no CORS preflight: for browser uploads from another origin, add CORS middleware or use an external driver.
-
-## Handle errors
-
-Match drive errors with `errors.Is`:
-
-| Error | When |
-| --- | --- |
-| `drive.ErrNotFound` | The file does not exist (also matches `fs.ErrNotExist`) |
-| `drive.ErrInvalidPath` | A bad path, or a bad argument such as a zero TTL or unknown visibility |
-| `drive.ErrUnknownDisk` | `Disk` names an unconfigured disk |
-| `drive.ErrFileTooLarge` | A write, upload, or `Get` exceeds the size limit |
-| `drive.ErrDisallowedType` | Content does not match `WithAllowedTypes` |
-| `drive.ErrNoSigningKey` | Signing without `DRIVE_SIGNING_KEY` |
-| `drive.ErrInvalidSignature`, `drive.ErrExpiredURL` | Returned by `drive.VerifyURL` when a signature is invalid or expired (`ServeHandler` answers both with `403`) |
-| `drive.ErrUnsupported` | Operation not supported by the disk, such as `URL` on a private disk or a URL without `BaseURL` |
-
-All errors are `*drive.Error` values (`Kind`, `Disk`, `Op`, `Path`), and their messages never quote signing keys or driver URLs.
-
-An unmapped drive error reaches clients as a generic `500`. Map client-facing errors to a [typed error](/docs/how-to/typed-errors):
-
-```go title="reports/download.go"
-package reports
-
-import (
-	"context"
-	"errors"
-
-	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/drive"
-)
-
-type DownloadInput struct {
-	Name string `http:"path=name" validate:"required"`
-}
-
-type Report struct {
-	Data []byte `json:"data"`
-}
-
-type ReportNotFound struct{ core.NotFound[ReportNotFound] }
-
-func Download(ctx context.Context, in DownloadInput) (Report, core.Err[ReportNotFound]) {
-	data, err := drive.Get(ctx, "reports/"+in.Name)
-	if errors.Is(err, drive.ErrNotFound) {
-		return Report{}, ReportNotFound{}
-	}
-	return Report{Data: data}, err
-}
-```
 
 ## Add an external driver
 

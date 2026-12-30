@@ -3,11 +3,25 @@ title: Schedule recurring jobs
 description: Run commands on cron schedules or fixed intervals alongside your HTTP and gRPC servers, with overlap locks, multi-server coordination, and deterministic tests.
 ---
 
-The `cron` channel runs commands on a schedule inside the same process as your HTTP or gRPC servers, draining active jobs cleanly on shutdown.
+The `cron` channel runs Origo commands on cron schedules or fixed intervals inside the same process as your servers, draining active runs cleanly on shutdown.
 
-Wire it in two places: add `cron.New(cron.Config{...})` to `Options.Channels` in `bootstrap/bootstrap.go`, then bind commands with `.CRON(spec)` in `routes/routes.go`.
+## Smallest example
 
-## Enable the cron channel
+Bind any command with `.CRON(spec)` in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.CRON("@every 1h").
+		Doc(core.Doc{Summary: "Purge expired notes"}).
+		Command(notes.PurgeExpired)
+}
+```
+
+One command can bind `.HTTP(...)`, `.CLI(...)`, and `.CRON(...)` together so operators can trigger it on demand as well as on schedule.
+
+## Setup
+
+`cron` ships in the root `origo` module. Add `cron.New` to `Options.Channels` in `bootstrap/bootstrap.go`:
 
 ```go title="bootstrap/bootstrap.go"
 func Options() origo.Options[app.App] {
@@ -30,20 +44,15 @@ func Options() origo.Options[app.App] {
 
 ## Register scheduled commands
 
-Attach `.CRON(spec)` directly on a command chain (not on `.Branch()`). Any inputs on a scheduled command must be optional or supplied by an `ext:"..."` resolver; required client fields fail `Build()`.
+Attach `.CRON(spec)` directly on a command chain (not on `.Branch()`). Any inputs on a scheduled command must be optional or supplied by an `ext:"..."` resolver; required client fields fail `Build()`:
 
 ```go title="routes/routes.go"
 func Register(app *app.App) {
 	app.WithCRON(logCronRun).
-		CRON("@every 1h").
-		Doc(core.Doc{Summary: "Purge expired notes"}).
-		Command(notes.PurgeExpired)
+		CRON("0 9 * * 1-5").
+		Command(reports.SendDigest)
 }
 ```
-
-One command can bind `.HTTP(...)`, `.CLI(...)`, and `.CRON(...)` together so operators can trigger it manually as well as on schedule.
-
-### Supported schedule expressions
 
 | Expression | Runs |
 | --- | --- |
@@ -54,6 +63,23 @@ One command can bind `.HTTP(...)`, `.CLI(...)`, and `.CRON(...)` together so ope
 | `@weekly`, `@monthly`, `@yearly` | Start of the week, month, or year |
 
 Five-field expressions follow `minute hour day-of-month month day-of-week` (`0` or `7` for Sunday).
+
+## List and run jobs from the command line
+
+Every app with a `cron` channel answers these built-in commands (via `origo` or on the compiled binary):
+
+```bash
+origo schedule:list
+origo schedule:run notes.PurgeExpired
+```
+
+```text
+JOB                 SCHEDULE   NEXT
+hello.Cleanup       0 3 * * *  2026-12-16 03:00 UTC
+notes.PurgeExpired  @every 1h  every 1h0m0s from start
+```
+
+`schedule:run` starts modules, runs one job via `cron.Trigger`, and exits with the job's status code.
 
 ## Override timezone and overlap per job
 
@@ -71,11 +97,11 @@ func Register(app *app.App) {
 }
 ```
 
-`cron.Location` applies to calendar schedules (five-field expressions and `@daily`, `@weekly`, ...), not `@every` intervals. `cron.Overlap(false)` keeps a job exclusive even when `cron.Config{Overlap: true}` is set, and determines when `cron.Trigger` returns `cron.ErrJobRunning`. Passing a `nil` location fails `Build()`.
+`cron.Location` applies to calendar schedules (not `@every` intervals), and a `nil` location fails `Build()`. `cron.Overlap(false)` keeps a job exclusive even when `cron.Config{Overlap: true}` is set and controls when `cron.Trigger` returns `cron.ErrJobRunning`.
 
 ## Run once across multiple servers
 
-Import `github.com/go-origo/origo/cache` and [configure a shared store](/docs/how-to/cache) (Redis or PostgreSQL) so every instance shares the same locks:
+Import `github.com/go-origo/origo/cache` and [configure a shared store](/docs/how-to/cache) (Redis or PostgreSQL) so all instances share locks:
 
 ```go title="routes/routes.go"
 func Register(app *app.App) {
@@ -85,27 +111,27 @@ func Register(app *app.App) {
 ```
 
 - `cron.OnOneRunner()` lets only one instance claim each scheduled tick.
-- `cron.WithoutOverlapping()` skips the next run if the previous run still holds its lock (renewed for up to 24 hours; pass `cron.WithoutOverlappingFor(2*time.Hour)` for a shorter cap).
+- `cron.WithoutOverlapping()` skips the next run while the previous run still holds its lock (renewed for up to 24 hours; pass `cron.WithoutOverlappingFor(2*time.Hour)` for a shorter cap).
 - Manual runs (`cron.Trigger` / `schedule:run`) check the overlap lock and ignore the tick lock.
 
-`origo schedule:list` marks held locks with `[locked]`. After verifying a stuck worker has exited, `origo schedule:clear-cache` clears overlap locks (including locks held by running workers).
+`origo schedule:list` marks held locks with `[locked]`. After confirming a stuck worker stopped, `origo schedule:clear-cache` clears overlap locks (including locks held by active workers).
 
-## Trigger a job on demand
+## Trigger on demand and test schedules without waiting
 
-Call `cron.Trigger` in tests or admin tooling to run a scheduled command immediately through the cron pipeline:
+Call `cron.Trigger` in tests or admin tools to run one job immediately through the cron pipeline:
 
 ```go title="ops/trigger.go"
 switch err := cron.Trigger(ctx, app, jobInfo); {
 case errors.Is(err, cron.ErrJobRunning):
-	// overlap is disabled for this job and a run is already active
+	// overlap is off and a run is already active
 case err != nil:
 	return err
 }
 ```
 
-## Test schedules without waiting
+### Test schedules without waiting
 
-`testing/synctest` fakes `time.Now` and scheduler timers inside a test bubble starting at `2000-01-01 00:00 UTC`, so a daily schedule runs in milliseconds:
+`testing/synctest` fakes `time.Now` and scheduler timers inside a bubble starting at `2000-01-01 00:00 UTC`, running a daily schedule in milliseconds:
 
 ```go title="notes/purge_test.go"
 func TestPurgeRunsAtThree(t *testing.T) {
@@ -128,21 +154,4 @@ func TestPurgeRunsAtThree(t *testing.T) {
 }
 ```
 
-Keep the app off the network inside `synctest` (use a cron-only `Options`). To test a single run at a fixed timestamp instead, freeze the clock with [`origotest.FreezeTime`](/docs/how-to/testing#freeze-and-move-the-clock) and invoke `cron.Trigger`; the job reads the frozen time through `core.Now(ctx)`.
-
-## List and run jobs from the command line
-
-Every app with a `cron` channel answers these built-in commands (both via `origo` and on the compiled binary):
-
-```bash
-origo schedule:list
-origo schedule:run notes.PurgeExpired
-```
-
-```text
-JOB                 SCHEDULE   NEXT
-hello.Cleanup       0 3 * * *  2026-12-16 03:00 UTC
-notes.PurgeExpired  @every 1h  every 1h0m0s from start
-```
-
-`schedule:run` starts the app's modules, runs one job via `cron.Trigger`, and exits with the job's status code.
+Use a cron-only `Options` inside `synctest` (no network sockets). To test a single run at a fixed time instead, freeze the clock with [`origotest.FreezeTime`](/docs/how-to/testing#freeze-and-move-the-clock) and call `cron.Trigger`; the job reads the frozen time via `core.Now(ctx)`.

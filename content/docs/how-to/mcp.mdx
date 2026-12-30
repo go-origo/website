@@ -3,11 +3,25 @@ title: Expose MCP tools & resources
 description: Serve commands as Model Context Protocol (2025-03-26) tools over stdio and Streamable HTTP, with tool annotations, resources, and prompts.
 ---
 
-The `mcp` channel exposes your commands as Model Context Protocol (`2025-03-26`) tools over both stdio (`<app> mcp`) and Streamable HTTP (mounted on `web` when `Path` is set). Input and output JSON Schemas are derived directly from your command structs.
+The `mcp` channel exposes your Origo commands as Model Context Protocol (`2025-03-26`) tools over stdio and Streamable HTTP, generating JSON Schemas from their input and output structs.
 
-Wire it in two places: add `mcp.New(mcp.Config{...})` to `Options.Channels` in `bootstrap/bootstrap.go`, then bind commands with `.MCP("tool_name")` in `routes/routes.go`.
+## Smallest example
 
-## Enable and register MCP tools
+Bind any command with `.MCP("tool_name")` in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.MCP("note_create").
+		Doc(core.Doc{Summary: "Create a note"}).
+		Command(notes.Create)
+}
+```
+
+Tools returning a struct advertise `outputSchema` in `tools/list` and return parsed JSON in `structuredContent`.
+
+## Setup
+
+`mcp` ships in the root `origo` module. Add `mcp.New` to `Options.Channels` in `bootstrap/bootstrap.go` (set `Path` to also serve Streamable HTTP on `web`):
 
 ```go title="bootstrap/bootstrap.go"
 func Options() origo.Options[app.App] {
@@ -19,14 +33,6 @@ func Options() origo.Options[app.App] {
 		},
 		Register: routes.Register,
 	}
-}
-```
-
-```go title="routes/routes.go"
-func Register(app *app.App) {
-	app.MCP("note_create").
-		Doc(core.Doc{Summary: "Create a note"}).
-		Command(notes.Create)
 }
 ```
 
@@ -50,35 +56,21 @@ Call the server over stdio or Streamable HTTP:
   </Tab>
 </Tabs>
 
-Tools returning a struct automatically advertise `outputSchema` in `tools/list` and include parsed JSON in `structuredContent` on each call.
-
 ## Annotate tools
 
-MCP clients use tool annotations to decide whether to ask the user for confirmation before calling a tool. Embed `mcp.MCPOptions[App]` in `app/app.go` to attach `.ToolAnnotations(...)` in `routes/routes.go`:
-
-```go title="app/app.go"
-package app
-
-import (
-	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/mcp"
-)
-
-type App struct {
-	core.Core[App]
-	mcp.MCPOptions[App]
-}
-```
+Pass `mcp.Annotations(mcp.ToolAnnotations{...})` as an option to `.MCP(...)` so MCP clients know whether a tool is read-only, destructive, or idempotent (nothing to embed in `app/app.go`):
 
 ```go title="routes/routes.go"
 func Register(app *app.App) {
-	app.MCP("note_list").
-		ToolAnnotations(mcp.ToolAnnotations{Title: "List notes", ReadOnlyHint: new(true)}).
-		Command(notes.List)
+	app.MCP("note_list", mcp.Annotations(mcp.ToolAnnotations{
+		Title:        "List notes",
+		ReadOnlyHint: new(true),
+	})).Command(notes.List)
 
-	app.MCP("note_update").
-		ToolAnnotations(mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: new(true)}).
-		Command(notes.Update)
+	app.MCP("note_update", mcp.Annotations(mcp.ToolAnnotations{
+		DestructiveHint: new(false),
+		IdempotentHint:  new(true),
+	})).Command(notes.Update)
 }
 ```
 
@@ -90,9 +82,7 @@ func Register(app *app.App) {
 | `IdempotentHint` | `false` |
 | `OpenWorldHint` | `true` |
 
-Hints use `*bool` because some MCP defaults are `true`: `nil` omits the field so the client uses the spec default, while `new(false)` states `false` explicitly. An empty `ToolAnnotations{}` or setting both `ReadOnlyHint` and `DestructiveHint` to `true` fails `Build()`. On a `.Branch()`, annotations apply to every tool in the branch unless overridden on a tool.
-
-Apps built on `core.App` can use `.Set(mcp.Annotations, mcp.ToolAnnotations{...})` without embedding `MCPOptions`.
+Hints use `*bool` because some spec defaults are `true`: `nil` omits the field so clients apply the default, while `new(false)` states `false` explicitly. Passing an empty `ToolAnnotations{}`, or setting both `ReadOnlyHint` and `DestructiveHint` to `true`, fails `Build()`. Passing `mcp.Annotations(...)` on a `.Branch()` applies it to every tool in that branch unless overridden on a tool.
 
 <Callout type="warn">
   Tool annotations are hints for clients, not a security boundary. Enforce authorization in resolvers or middleware.
@@ -108,7 +98,7 @@ type AuthInput struct {
 }
 ```
 
-On stdio, header-tagged fields are never exposed as tool arguments so callers cannot spoof them. Auth resolvers run before tool input validation, so unauthenticated requests fail without leaking schema details.
+On stdio, header-tagged fields are never exposed as tool arguments so callers cannot spoof them. Auth resolvers run before tool input validation.
 
 ## Serve static resources and prompts
 
@@ -148,7 +138,7 @@ mcp.New(mcp.Config{
 })
 ```
 
-## Standalone handler, sessions, and public endpoints
+## Advanced: standalone handler, sessions, and public endpoints
 
 - Call `mcp.Handler(app)` after `origo.New` to mount Streamable HTTP on your own router without `web`.
 - Streamable HTTP tracks `Mcp-Session-Id` sessions for `SessionTTL` (default `30m`).
@@ -156,7 +146,7 @@ mcp.New(mcp.Config{
 
 Streamable HTTP checks `Host` and `Origin` using the same rules as [WebSocket](/docs/how-to/websocket#configure-a-public-endpoint) and returns `403 host or origin not allowed` on failure:
 
-- `Host` must be loopback or match an entry in `mcp.Config.AllowedHosts` exactly (including port when present, such as `"api.example.com:8443"`). This applies even when `Origin` is absent.
+- `Host` must be loopback or match an entry in `mcp.Config.AllowedHosts` exactly (including port when present, such as `"api.example.com:8443"`), even when `Origin` is absent.
 - Requests without `Origin` pass the origin check. Requests with one `Origin` pass when same-origin with `Host`, when both are loopback, or when listed in `AllowedOrigins`.
 
 Because most MCP clients send no `Origin` header, always protect public endpoints with a resolver or middleware. See [mcp.Config](/docs/reference/configuration#mcp-mcpconfig) for all options.

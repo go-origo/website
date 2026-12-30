@@ -3,74 +3,9 @@ title: AI & agents
 description: Run prompts, validated structured outputs, tool-calling agents, multi-turn conversations, and SSE streams on Anthropic, OpenAI, Gemini, OpenCode, or Ollama, and test offline with aitest.
 ---
 
-`origo/ai` is a [module](/docs/how-to/modules) that lets commands call language models and run tool-using agents using the same typed Go functions, `validate` tags, and `ext` resolvers you write for HTTP, CLI, and MCP. Blank-import one or more provider drivers in `bootstrap/bootstrap.go`, configure `AI_DRIVER` and `AI_URL` in `.env`, declare tools and agents in `<domain>/*.go`, and run them from commands using `ctx`.
+`origo/ai` is a [module](/docs/how-to/modules) that lets commands call language models and run tool-using agents with the same typed Go functions, `validate` tags, and `ext` resolvers you write for HTTP, CLI, and MCP.
 
-## Install and choose a provider
-
-```bash
-go get github.com/go-origo/origo/ai
-```
-
-Importing `origo/ai` registers the `ai` module. Blank-import one or more driver packages in `bootstrap/bootstrap.go`, then switch providers through environment variables without changing application code:
-
-```go title="bootstrap/bootstrap.go"
-package bootstrap
-
-import (
-	_ "github.com/go-origo/origo/ai/anthropic"
-	_ "github.com/go-origo/origo/ai/gemini"
-	_ "github.com/go-origo/origo/ai/openai"
-)
-```
-
-| Driver package (`github.com/go-origo/origo/ai/...`) | `AI_DRIVER` | `AI_URL` | API & notes |
-| --- | --- | --- | --- |
-| `anthropic` | `anthropic` | `anthropic://KEY@default` | Anthropic Messages API. Enables ephemeral prompt caching when tools are present and preserves thinking blocks in `Message.Native`. |
-| `openai` | `openai` | `openai://KEY@default` | OpenAI Responses API (`store: false`). Preserves encrypted reasoning in `Message.Native`. |
-| `openai` | `opencode` | `opencode://KEY@default` | OpenCode Responses API gateway (paid text models across providers behind one key). |
-| `openai` | `openai-compatible` | `http://localhost:11434/v1` | OpenAI Chat Completions API for Ollama, vLLM, OpenRouter (`https://KEY@openrouter.ai/api/v1`), Groq, and other servers. |
-| `gemini` | `gemini` | `gemini://KEY@default` | Google Interactions API (`store: false`). Preserves model thoughts in `Message.Native`. |
-
-To route Anthropic or Gemini through a proxy, pass an HTTPS URL instead of the scheme shortcut (for example `https://KEY@proxy.example.com` for Anthropic or `https://KEY@proxy.example.com/v1beta` for Gemini).
-
-```dotenv title=".env"
-AI_DRIVER=anthropic
-AI_URL=anthropic://sk-ant-...@default
-AI_MODEL=claude-opus-5-5
-AI_TIMEOUT=2m
-```
-
-There is no default driver. Without `AI_DRIVER`, the app still starts (useful for local development or apps where AI is optional), `deploy:check` reports a warning, and calling `Run` or `StreamTo` returns `ai.ErrNotConfigured`. `AI_TIMEOUT` caps each individual model step (default `10m`) when the caller's context has no shorter deadline.
-
-See [AI configuration](/docs/reference/configuration#ai-aiconfig) for every setting.
-
-## How an agent run executes
-
-Every `Run` or `StreamTo` executes a bounded step loop. Tools run sequentially with the caller's context, declared errors feed back to the model so it can recover, and structured outputs get one automatic repair attempt if the JSON or `validate` tags fail.
-
-```mermaid
-flowchart TD
-    Start["Prompt + History + Tools"] --> Step["Ask model (1 step, capped by AI_TIMEOUT)"]
-    Step --> Check{"Model response?"}
-
-    Check -->|"Tool calls"| Limit{"Steps == MaxSteps?"}
-    Limit -->|"Yes"| TooMany["Append synthetic error results<br/>return partial Response + ErrTooManySteps"]
-    Limit -->|"No"| Tools["Run tools sequentially<br/>resolve ext from ctx + validate input"]
-    Tools -->|"Result JSON or public error"| AppendTool["Append RoleTool results to Messages"]
-    AppendTool --> Step
-
-    Check -->|"Final text (no Output[T])"| DoneText["Return Response[string]"]
-
-    Check -->|"Final text (with Output[T])"| Parse{"Valid JSON &<br/>validate tags pass?"}
-    Parse -->|"Yes"| DoneStruct["Return Response[T]"]
-    Parse -->|"No (first failure)"| Repair["Append validation error as user message<br/>(1 automatic retry)"]
-    Repair --> Step
-    Parse -->|"No (already retried / last step)"| BadOut["Return ErrInvalidOutput<br/>(validation details hidden from clients)"]
-```
-
-## Run one-shot prompts
-
-Use `ai.Prompt` when you do not need a reusable agent definition. Pass the command context so cancellation and timeouts propagate to the provider:
+Use `ai.Prompt` inside any command to run a prompt with the command's `ctx`:
 
 ```go title="tickets/summarize.go"
 package tickets
@@ -107,9 +42,40 @@ func Summarize(ctx context.Context, in SummarizeInput) (Summary, core.NoErrors) 
 }
 ```
 
-Both `ai.Definition[T]` and `ai.Pending[T]` are immutable: every chained method returns a new copy, so you can share a base agent or prompt across goroutines and override `.Model(...)` or `.Instructions(...)` per request.
+## Install
 
-`Response[T]` returns the full result of the run:
+```bash
+go get github.com/go-origo/origo/ai
+```
+
+Importing `origo/ai` registers the module. Blank-import one or more provider driver packages in `bootstrap/bootstrap.go`, then select the active provider in `.env` without changing command code:
+
+```go title="bootstrap/bootstrap.go"
+package bootstrap
+
+import (
+	_ "github.com/go-origo/origo/ai/anthropic"
+	_ "github.com/go-origo/origo/ai/gemini"
+	_ "github.com/go-origo/origo/ai/openai"
+)
+```
+
+```dotenv title=".env"
+AI_DRIVER=anthropic
+AI_URL=anthropic://sk-ant-...@default
+AI_MODEL=claude-opus-5-5
+AI_TIMEOUT=2m
+```
+
+There is no default driver. Without `AI_DRIVER`, the app still starts (useful for local development or apps where AI is optional), `deploy:check` reports a warning, and calling `Run` or `StreamTo` returns `ai.ErrNotConfigured`. `AI_TIMEOUT` caps each individual model step (default `10m`) when the caller's context has no shorter deadline.
+
+See [AI configuration](/docs/reference/configuration#ai-aiconfig) for every setting.
+
+## Prompts and responses
+
+Both `ai.Definition[T]` and `ai.Pending[T]` are immutable: every chained method returns a new copy, so you can share a base agent or prompt across goroutines and override `.Model(...)` or `.Instructions(...)` per request. Passing the command `ctx` propagates cancellation and timeouts to the provider.
+
+`Response[T]` returns the full result of a run:
 
 | Field | Meaning |
 | --- | --- |
@@ -349,7 +315,41 @@ Because `*ai.Error` implements `Permanent()` and `RetryAfter()`, running an agen
   If an agent fails after running a tool (for example <code>cancel_order</code> succeeded on step 1, then step 2 hit a network error), <code>Run</code> still returns the partial <code>res</code> with <code>res.Messages</code> showing which tools ran. Re-running the original prompt from scratch could execute that tool a second time.
 </Callout>
 
-## Plug in a custom provider or driver
+## How an agent run executes
+
+Every `Run` or `StreamTo` executes a bounded step loop. Tools run sequentially with the caller's context, declared errors feed back to the model so it can recover, and structured outputs get one automatic repair attempt if the JSON or `validate` tags fail.
+
+```mermaid
+flowchart TD
+    Start["Prompt + History + Tools"] --> Step["Ask model (1 step, capped by AI_TIMEOUT)"]
+    Step --> Check{"Model response?"}
+
+    Check -->|"Tool calls"| Limit{"Steps == MaxSteps?"}
+    Limit -->|"Yes"| TooMany["Append synthetic error results<br/>return partial Response + ErrTooManySteps"]
+    Limit -->|"No"| Tools["Run tools sequentially<br/>resolve ext from ctx + validate input"]
+    Tools -->|"Result JSON or public error"| AppendTool["Append RoleTool results to Messages"]
+    AppendTool --> Step
+
+    Check -->|"Final text (no Output[T])"| DoneText["Return Response[string]"]
+
+    Check -->|"Final text (with Output[T])"| Parse{"Valid JSON &<br/>validate tags pass?"}
+    Parse -->|"Yes"| DoneStruct["Return Response[T]"]
+    Parse -->|"No (first failure)"| Repair["Append validation error as user message<br/>(1 automatic retry)"]
+    Repair --> Step
+    Parse -->|"No (already retried / last step)"| BadOut["Return ErrInvalidOutput<br/>(validation details hidden from clients)"]
+```
+
+## Providers and custom drivers
+
+| Driver package (`github.com/go-origo/origo/ai/...`) | `AI_DRIVER` | `AI_URL` | API & notes |
+| --- | --- | --- | --- |
+| `anthropic` | `anthropic` | `anthropic://KEY@default` | Anthropic Messages API. Enables ephemeral prompt caching when tools are present and preserves thinking blocks in `Message.Native`. |
+| `openai` | `openai` | `openai://KEY@default` | OpenAI Responses API (`store: false`). Preserves encrypted reasoning in `Message.Native`. |
+| `openai` | `opencode` | `opencode://KEY@default` | OpenCode Responses API gateway (paid text models across providers behind one key). |
+| `openai` | `openai-compatible` | `http://localhost:11434/v1` | OpenAI Chat Completions API for Ollama, vLLM, OpenRouter (`https://KEY@openrouter.ai/api/v1`), Groq, and other servers. |
+| `gemini` | `gemini` | `gemini://KEY@default` | Google Interactions API (`store: false`). Preserves model thoughts in `Message.Native`. |
+
+To route Anthropic or Gemini through a proxy, pass an HTTPS URL instead of the scheme shortcut (for example `https://KEY@proxy.example.com` for Anthropic or `https://KEY@proxy.example.com/v1beta` for Gemini).
 
 To wrap a provider (for logging, fallback routing, or an internal gateway), implement `ai.Provider` and assign it in `Configure`, or register a reusable driver with `ai.RegisterDriver`:
 

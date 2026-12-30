@@ -3,38 +3,7 @@ title: Send notifications
 description: Send one notification across mail, Slack, database inbox, WebSocket broadcast, webhook, or custom channels with independent per-channel retries.
 ---
 
-`origo/notification` is an Origo [module](/docs/how-to/modules) that delivers one typed notification across multiple channels (mail, database inbox, WebSocket broadcast, Slack, webhooks, and custom channels). Configure active channels in `bootstrap/bootstrap.go` and `NOTIFICATION_*` variables in `.env`, define notification types in `notifications/*.go`, bind WebSocket subscriptions or delivery listeners in `routes/routes.go`, and send from commands with `notification.Send(ctx, ...)`.
-
-## Install
-
-```bash
-go get github.com/go-origo/origo/notification
-```
-
-## Write one message per channel
-
-Place notification types in your app's `notifications` package and import the framework package as `notification` (singular). Set `MAIL_FROM_ADDRESS` for the [mail channel](/docs/how-to/mail), then [register extra channels](#channels) in `bootstrap/bootstrap.go` before sending.
-
-```mermaid
-flowchart LR
-    Send["notification.Send(ctx, n, users...)"] --> Build["Messages(ctx, user)<br/>per recipient"]
-    Build --> Validate["Validate entire batch<br/>before sending any message"]
-    Validate --> Queue{"ShouldQueue()?"}
-    Queue -->|"false (or SendNow)"| Direct["Deliver now across channels"]
-    Queue -->|"true"| Jobs["Dispatch one notification.deliver<br/>job per recipient & channel"]
-    Direct --> Ch
-    Jobs --> Ch
-    subgraph Ch["Independent channels"]
-        Mail["mail"]
-        Inbox["inbox (DB)"]
-        WS["broadcast (WebSocket)"]
-        Slack["slack"]
-        WH["webhook"]
-        Custom["custom channel"]
-    end
-```
-
-`Messages` runs once per recipient. Return an empty `notification.Messages{}` and a `nil` error to skip a user who opted out. Each channel accepts one message per recipient:
+`origo/notification` delivers one typed notification across mail, database inbox, WebSocket broadcast, Slack, webhooks, and custom channels.
 
 ```go title="notifications/invoice_paid.go"
 package notifications
@@ -71,7 +40,50 @@ Send the notification from any command using its invocation `ctx`:
 err := notification.Send(ctx, notifications.InvoicePaid{Invoice: inv}, &in.User)
 ```
 
+Place notification types in your app's `notifications` package and import the framework package as `notification` (singular).
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/notification
+```
+
+Importing `origo/notification` registers it as an Origo [module](/docs/how-to/modules) configured via `NOTIFICATION_*` environment variables. Mail delivers through [`origo/mail`](/docs/how-to/mail) automatically once `MAIL_FROM_ADDRESS` is set. Register additional channel packages in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/notification"
+	"github.com/go-origo/origo/notification/inbox"
+	"github.com/go-origo/origo/notification/slack"
+)
+
+// Inside Options.Configure:
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[notification.Config](cfg).Channels = []notification.Channel{
+		inbox.Channel, slack.Channel,
+	}
+},
+```
+
+Add `inbox.CreateTable` to your [migrations](/docs/how-to/database/migrations) when using the inbox channel. For WebSockets and outgoing HTTP notifications, register `broadcast.Channel` and `webhook.Channel` from `github.com/go-origo/origo/notification/broadcast` and `github.com/go-origo/origo/notification/webhook`. Use `notification.NewChannel` for custom channels.
+
+### Users
+
+A user can be any type implementing the routing methods for the channels that reach it. The inbox and broadcast channels share `NotificationKey`:
+
+```go title="models/user.go"
+func (u User) MailAddress() mail.Address { return mail.Addr(u.Email) }
+func (u User) NotificationKey() string   { return notification.Key("user", u.ID) }
+func (u User) SlackRoute() string        { return u.SlackWebhookURL }
+func (u User) WebhookRoute() string      { return u.WebhookURL }
+```
+
+An empty address skips just that channel. An empty Slack route does not fall back to the shared team webhook (`NOTIFICATION_SLACK_URL`).
+
 ## Send to several users
+
+`Messages` runs once per recipient. Return an empty `notification.Messages{}` and a `nil` error to skip a user who opted out. Each channel accepts one message per recipient.
 
 Pass a slice of `*models.User` with `...`. For a large audience, split the slice into batches. Origo builds and validates every message in a batch before delivering the first one:
 
@@ -87,45 +99,31 @@ return err
 
 A build or validation error leaves `Sent` empty. Once delivery starts, a failure on one channel does not stop the others. Repeating the entire call can duplicate an already-delivered receipt: use queued delivery for independent retries.
 
-## Notify an address without a user
-
-For alerts sent to a shared mailbox or Slack channel rather than a user record, accept `notification.Recipient` in `Messages` so the same notification can target different teams:
-
-```go title="notifications/incident.go"
-package notifications
-
-import (
-	"context"
-
-	"github.com/go-origo/origo/mail"
-	"github.com/go-origo/origo/notification"
-	"github.com/go-origo/origo/notification/slack"
-)
-
-type Incident struct{ Summary string }
-
-func (n Incident) Messages(_ context.Context, _ notification.Recipient) (notification.Messages, error) {
-	return notification.Messages{
-		Mail:     mail.Message{Subject: "Incident", Text: n.Summary},
-		Channels: []any{slack.Message{Text: n.Summary}},
-	}, nil
-}
-```
-
-```go title="ops/alert.go"
-ops := notification.Route("mail", "ops@example.com").
-	Route("slack", notification.DefaultRoute)
-err := notification.Send(ctx, notifications.Incident{Summary: "Imports paused"}, ops)
-```
-
-`DefaultRoute` reads `NOTIFICATION_SLACK_URL` (or `NOTIFICATION_WEBHOOK_URL` for the webhook channel) at delivery time, keeping the configured URL out of queued job payloads. A user's own webhook URL is stored with the job.
-
 ## Queue per-channel jobs
 
 Implement `ShouldQueue` on the notification to retry each channel independently with [queue workers](/docs/how-to/queue). Leave the `notification.Send` call unchanged:
 
 ```go title="notifications/invoice_paid.go"
 func (InvoicePaid) ShouldQueue() bool { return true }
+```
+
+```mermaid
+flowchart LR
+    Send["notification.Send(ctx, n, users...)"] --> Build["Messages(ctx, user)<br/>per recipient"]
+    Build --> Validate["Validate entire batch<br/>before sending any message"]
+    Validate --> Queue{"ShouldQueue()?"}
+    Queue -->|"false (or SendNow)"| Direct["Deliver now across channels"]
+    Queue -->|"true"| Jobs["Dispatch one notification.deliver<br/>job per recipient & channel"]
+    Direct --> Ch
+    Jobs --> Ch
+    subgraph Ch["Independent channels"]
+        Mail["mail"]
+        Inbox["inbox (DB)"]
+        WS["broadcast (WebSocket)"]
+        Slack["slack"]
+        WH["webhook"]
+        Custom["custom channel"]
+    end
 ```
 
 With `queue.New()` in `origo.Config.Channels`, `origo/notification` registers `notification.deliver` automatically. The notification's `ShouldQueue` controls all channels, including mail. Use `SendNow` to skip the queue for a single call:
@@ -152,41 +150,6 @@ Inspect abandoned jobs with `origo queue:failed`. A lost response can result in 
 <Callout type="warn" title="Keep secrets out of queued messages">
   Jobs store recipient addresses, headers, and message content as plain text. Send login codes and password reset links immediately instead of queuing them.
 </Callout>
-
-## Channels
-
-Importing `origo/notification` registers it as an Origo module configured via `NOTIFICATION_*` environment variables. Mail delivers through `origo/mail` automatically. Register additional channel packages in `bootstrap/bootstrap.go`:
-
-```go title="bootstrap/bootstrap.go"
-import (
-	"github.com/go-origo/origo"
-	"github.com/go-origo/origo/notification"
-	"github.com/go-origo/origo/notification/inbox"
-	"github.com/go-origo/origo/notification/slack"
-)
-
-// Inside Options.Configure:
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[notification.Config](cfg).Channels = []notification.Channel{
-		inbox.Channel, slack.Channel,
-	}
-},
-```
-
-Add `inbox.CreateTable` to your [migrations](/docs/how-to/database/migrations). For WebSockets and outgoing HTTP notifications, register `broadcast.Channel` and `webhook.Channel` from `github.com/go-origo/origo/notification/broadcast` and `github.com/go-origo/origo/notification/webhook`. Use `notification.NewChannel` for custom channels.
-
-## Users
-
-A user can be any type implementing the routing methods for the channels that reach it. The inbox and broadcast channels share `NotificationKey`:
-
-```go title="models/user.go"
-func (u User) MailAddress() mail.Address { return mail.Addr(u.Email) }
-func (u User) NotificationKey() string   { return notification.Key("user", u.ID) }
-func (u User) SlackRoute() string        { return u.SlackWebhookURL }
-func (u User) WebhookRoute() string      { return u.WebhookURL }
-```
-
-An empty address skips just that channel. An empty Slack route does not fall back to the shared team webhook (`NOTIFICATION_SLACK_URL`).
 
 ## Store and read inbox items
 
@@ -238,11 +201,38 @@ func Register(app *app.App) {
 }
 ```
 
-## Transactions
+## Notify an address without a user
 
-Without `ShouldQueue`, mail and webhooks can fire during an open transaction even if it later rolls back. The database inbox joins the transaction, and broadcasts wait until commit.
+For alerts sent to a shared mailbox or Slack channel rather than a user record, accept `notification.Recipient` in `Messages` so the same notification can target different teams:
 
-With `ShouldQueue`, nothing leaves before commit. If the app has no queue channel, Origo delivers once after commit and sends errors to `db.Config.AfterCommitError`. Outside a transaction, that fallback sends immediately.
+```go title="notifications/incident.go"
+package notifications
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/mail"
+	"github.com/go-origo/origo/notification"
+	"github.com/go-origo/origo/notification/slack"
+)
+
+type Incident struct{ Summary string }
+
+func (n Incident) Messages(_ context.Context, _ notification.Recipient) (notification.Messages, error) {
+	return notification.Messages{
+		Mail:     mail.Message{Subject: "Incident", Text: n.Summary},
+		Channels: []any{slack.Message{Text: n.Summary}},
+	}, nil
+}
+```
+
+```go title="ops/alert.go"
+ops := notification.Route("mail", "ops@example.com").
+	Route("slack", notification.DefaultRoute)
+err := notification.Send(ctx, notifications.Incident{Summary: "Imports paused"}, ops)
+```
+
+`DefaultRoute` reads `NOTIFICATION_SLACK_URL` (or `NOTIFICATION_WEBHOOK_URL` for the webhook channel) at delivery time, keeping the configured URL out of queued job payloads. A user's own webhook URL is stored with the job.
 
 ## Add a Slack button
 
@@ -291,6 +281,12 @@ func signedReceipt(id int64, secret []byte) (webhook.Message, error) {
 ```
 
 Keep the signing key in server configuration and include only the returned `webhook.Message` in `Messages.Channels`.
+
+## Transactions
+
+Without `ShouldQueue`, mail and webhooks can fire during an open transaction even if it later rolls back. The database inbox joins the transaction, and broadcasts wait until commit.
+
+With `ShouldQueue`, nothing leaves before commit. If the app has no queue channel, Origo delivers once after commit and sends errors to `db.Config.AfterCommitError`. Outside a transaction, that fallback sends immediately.
 
 ## Add a custom channel
 

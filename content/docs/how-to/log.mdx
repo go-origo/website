@@ -3,23 +3,9 @@ title: Log requests and commands
 description: Add request IDs and tenant IDs to slog records and choose where each level goes.
 ---
 
-`origo/log` is a [module](/docs/how-to/modules) that configures `log/slog` for your app, attaches `command`, `channel`, and `request_id` from `ctx` to every record, and logs HTTP requests and panics. Import `origo/log` in `bootstrap/bootstrap.go`, configure channels and levels with `LOG_*` in `.env`, and log with `slog.*Context` and `log.With` inside commands in `<domain>/*.go`.
+`origo/log` is a [module](/docs/how-to/modules) that configures `log/slog` for your app, attaches `command`, `channel`, and `request_id` from `ctx` to every record, and logs HTTP requests and panics.
 
-## Install
-
-```bash
-go get github.com/go-origo/origo/log
-```
-
-## Keep the request context
-
-Importing `origo/log` in `bootstrap/bootstrap.go` registers the module. `origo.Run` installs the app's logger as `slog`'s default so records from your app, Origo, and third-party libraries go to the same channels. `origo.New` never modifies the global default:
-
-```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/log"
-```
-
-Keep logging with the standard `log/slog` functions that take a `ctx`, and attach extra fields with `log.With`. A record logged without a context (such as `slog.Info`) is not tagged:
+Log with the standard `log/slog` functions that take `ctx`, and attach extra fields with `log.With`:
 
 ```go title="orders/place.go"
 package orders
@@ -49,9 +35,51 @@ func Place(ctx context.Context, in PlaceInput) (PlaceOutput, core.NoErrors) {
 }
 ```
 
+## Install
+
+```bash
+go get github.com/go-origo/origo/log
+```
+
+Blank-import `origo/log` in `bootstrap/bootstrap.go` to register the module. `origo.Run` installs the app's logger as `slog`'s default so records from your app, Origo, and third-party libraries go to the same channels. `origo.New` never modifies the global default:
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/log"
+```
+
+Configure channels, levels, and formats in `.env`:
+
+```dotenv title=".env"
+LOG_CHANNEL=stderr
+LOG_LEVEL=info
+LOG_FORMAT=text
+```
+
+See [the configuration reference](/docs/reference/configuration#log-logconfig) for `log.Config`.
+
+## Keep the request context
+
+A record logged without a context (such as `slog.Info`) is not tagged with `command`, `channel`, `request_id`, or `log.With` attributes.
+
 Call `slog.Default` and `slog.With` where the app logs, never earlier: a logger captured before `origo.Run` sets the default (in a package variable, `Configure`, or a module's `Start`) still belongs to the standard `log` package. Its lines (including errors) arrive at level `info` with their attributes folded into the message, so `LOG_LEVEL=warning` drops them.
 
-## Environment
+## Channels and formats
+
+The `stdout` channel writes to standard error whenever the program runs with command-line arguments: CLI commands print their result on standard output, and `<app> mcp` speaks its protocol there.
+
+The `daily` channel writes one file per day (such as `origo-2026-12-28.log`), rotating at midnight in the local time zone, and deletes only files matching that naming pattern.
+
+A JSON record uses the keys `time` (in UTC), `level` (lowercase), and `message`, with all attributes at the top level next to them. In both `text` and `json` formats, an attribute named `time`, `level`, `msg`, or `message` is written as `attr.time`, `attr.level`, `attr.msg`, or `attr.message` so it cannot shadow core fields.
+
+## Requests
+
+Each HTTP request receives an ID, added to log lines as `request_id` and returned on the response as `X-Request-Id`. An incoming `X-Request-Id` header is preserved when it is at most 128 printable ASCII characters with no spaces, allowing a single ID to follow a request from a proxy across services. Without a proxy that sets the header, clients can pick an ID and reuse it across requests; set `LOG_INCOMING_REQUEST_ID=false` to generate a fresh ID on every request.
+
+A summary line follows each request with `method`, `path` (never the query string), `status`, `duration_ms`, and `bytes`. It logs at `info` when `APP_ENV=local` and at `debug` elsewhere (where a proxy usually logs requests). Set `LOG_LEVEL=info,web/middleware=debug` to enable it in other environments. A panic outside a command (such as in middleware) logs an error line `"request panicked"` with the request ID, value, and stack; if nothing has been written yet, the request summary line records status `500`, and the panic propagates to `net/http`, which closes the connection and logs it without the ID.
+
+This middleware wraps `web.Config.Middleware`, covering your own middleware's logs and responses. Only requests rejected by `web.Config.CrossOrigin` are outside it. You do not need `RequestID` or `Logger` from `web/middleware`.
+
+## Environment and per-package levels
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
@@ -72,22 +100,27 @@ LOG_LEVEL=info,github.com/acme/shop/billing=debug,acme/mailer=error
 
 A package entry overrides each channel's level: with the line above, `LOG_DAILY_LEVEL=error` still writes `debug` lines from `billing`. A channel that must never receive them (such as an alerting channel) should be registered as a `Driver` whose handler enforces its own level (returning `false` from `Enabled` for `debug`).
 
-A JSON record uses the keys `time` (in UTC), `level` (lowercase), and `message`, with all attributes at the top level next to them. In both `text` and `json` formats, an attribute named `time`, `level`, `msg`, or `message` is written as `attr.time`, `attr.level`, `attr.msg`, or `attr.message` so it cannot shadow core fields.
+## Test logs with `logtest`
 
-## Channels
+`github.com/go-origo/origo/log/logtest` captures records per app in memory so parallel tests can assert on log lines without writing to stderr or files:
 
-The `stdout` channel writes to standard error whenever the program runs with command-line arguments: CLI commands print their result on standard output, and `<app> mcp` speaks its protocol there.
+```go title="orders/place_test.go"
+package orders_test
 
-The `daily` channel writes one file per day (such as `origo-2026-12-28.log`), rotating at midnight in the local time zone, and deletes only files matching that naming pattern.
+import (
+	"log/slog"
+	"testing"
 
-## Requests
+	"github.com/go-origo/origo/log/logtest"
+	"github.com/go-origo/origo/origotest"
+	"example.com/shop/bootstrap"
+)
 
-Each HTTP request receives an ID, added to log lines as `request_id` and returned on the response as `X-Request-Id`. An incoming `X-Request-Id` header is preserved when it is at most 128 printable ASCII characters with no spaces, allowing a single ID to follow a request from a proxy across services. Without a proxy that sets the header, clients can pick an ID and reuse it across requests; set `LOG_INCOMING_REQUEST_ID=false` to generate a fresh ID on every request.
+func TestPlaceLogsOrder(t *testing.T) {
+	opts, logs := logtest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
 
-A summary line follows each request with `method`, `path` (never the query string), `status`, `duration_ms`, and `bytes`. It logs at `info` when `APP_ENV=local` and at `debug` elsewhere (where a proxy usually logs requests). Set `LOG_LEVEL=info,web/middleware=debug` to enable it in other environments. A panic outside a command (such as in middleware) logs an error line `"request panicked"` with the request ID, value, and stack; if nothing has been written yet, the request summary line records status `500`, and the panic propagates to `net/http`, which closes the connection and logs it without the ID.
-
-This middleware wraps `web.Config.Middleware`, covering your own middleware's logs and responses. Only requests rejected by `web.Config.CrossOrigin` are outside it. You do not need `RequestID` or `Logger` from `web/middleware`.
-
-Tests capture log records with `origo/log/logtest`.
-
-See [the configuration reference](/docs/reference/configuration#log-logconfig) for `log.Config`.
+	c.HTTP("POST /orders", origotest.JSON(map[string]any{"tenant_id": 7})).OK()
+	logtest.AssertLogged(t, logs, slog.LevelInfo, "order placed", "order", 42, "tenant", 7)
+}
+```

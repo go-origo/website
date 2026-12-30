@@ -3,11 +3,58 @@ title: Test with a database
 description: Give each test its own PostgreSQL schema with dbtest, build fixtures with deterministic factories, and assert how many queries a command runs.
 ---
 
-The `database/dbtest` package isolates database tests by wrapping `bootstrap.Options()` so each test gets its own PostgreSQL schema or SQLite temp file. Combine it with your migrations from `database/migrations/`, deterministic factories in `database/factories/`, and `origotest` to test commands across HTTP, CLI, MCP, and `Call` while counting SQL statements.
+The `database/dbtest` package isolates each database test in its own PostgreSQL schema or SQLite temp file so parallel tests never interfere.
 
-## Isolate each test
+Wrap `bootstrap.Options()` with `dbtest.Isolate`, run your migrations and fixtures inside `d.Setup`, and call commands through `origotest`:
 
-`dbtest.Isolate` wraps your `origo.Options` so each test runs against a fresh PostgreSQL schema that is dropped when the test finishes, allowing parallel tests against one disposable database.
+```go title="posts/posts_test.go"
+package posts_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/database/dbtest"
+	"github.com/go-origo/origo/database/migrate"
+	"github.com/go-origo/origo/database/model"
+	"github.com/go-origo/origo/origotest"
+
+	"example.com/blog/bootstrap"
+	"example.com/blog/database/migrations"
+	"example.com/blog/models"
+)
+
+func TestShowPost(t *testing.T) {
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(map[string]string{
+		"DATABASE_URL": os.Getenv("TEST_DATABASE_URL"), // empty: the test is skipped
+	})
+	opts, d := dbtest.Isolate(t, opts)
+	app := origotest.New(t, opts)
+
+	var post models.Post
+	if err := d.Setup(func(ctx context.Context) error {
+		if _, err := migrate.Up(ctx, migrate.Options{Migrations: migrations.All}); err != nil {
+			return err
+		}
+		post = models.Post{Title: "Hello", Published: true}
+		return model.Create(ctx, &post)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	app.HTTP(fmt.Sprintf("GET /posts/%d", post.ID)).OK().JSON("title", post.Title)
+	app.HTTP("GET /posts/999999").Category(core.CategoryNotFound)
+}
+```
+
+## Isolate each test and create tables
+
+`dbtest` lives in the root module alongside `database/factory`. Extract reusable test helpers in `tests/db_test.go` to wrap `bootstrap.Options()` and apply migrations inside `d.Setup`:
 
 ```go title="tests/db_test.go"
 func newTestApp(t *testing.T) (origo.Options[app.App], *dbtest.DB) {
@@ -19,17 +66,7 @@ func newTestApp(t *testing.T) (origo.Options[app.App], *dbtest.DB) {
 	opts, d := dbtest.Isolate(t, opts)
 	return opts, d
 }
-```
 
-Call `dbtest.Isolate` before passing `opts` to `origo.New` or `origotest.New`. Every connection of the app uses an isolated schema (`d.Schema` for `DATABASE_URL` and `d.Schemas[name]` for each [named connection](/docs/how-to/database/setup#named-connections)), so HTTP, CLI, MCP, and `Call` share the same test data and every statement counts in `d.Stats()`. The test is skipped only when both `DATABASE_URL` and `Connections` are empty. Always point tests at a disposable database.
-
-On [SQLite](/docs/how-to/database/setup#use-sqlite), each test gets a fresh database file inside `t.TempDir()` instead of a schema, so `TEST_DATABASE_URL=sqlite://test.db` runs without a database server.
-
-## Create the tables
-
-Run your real migrations inside `d.Setup`. Goose tracks applied versions inside the test schema.
-
-```go title="tests/db_test.go"
 func migrateUp(t *testing.T, d *dbtest.DB) {
 	t.Helper()
 	if err := d.Setup(func(ctx context.Context) error {
@@ -40,6 +77,12 @@ func migrateUp(t *testing.T, d *dbtest.DB) {
 	}
 }
 ```
+
+Call `dbtest.Isolate` before passing `opts` to `origo.New` or `origotest.New`. Each test runs against a fresh PostgreSQL schema that is dropped when the test finishes, allowing parallel tests against one disposable database. Goose tracks applied versions inside the test schema.
+
+Every connection of the app uses an isolated schema (`d.Schema` for `DATABASE_URL` and `d.Schemas[name]` for each [named connection](/docs/how-to/database/setup#named-connections)), so HTTP, CLI, MCP, and `Call` share the same test data and every statement counts in `d.Stats()`. The test is skipped only when both `DATABASE_URL` and `Connections` are empty. Always point tests at a disposable database.
+
+On [SQLite](/docs/how-to/database/setup#use-sqlite), each test gets a fresh database file inside `t.TempDir()` instead of a schema, so `TEST_DATABASE_URL=sqlite://test.db` runs without a database server.
 
 ## Define factories
 
@@ -121,28 +164,6 @@ var alternatingPosts = factories.Posts.Sequence(
 	func(p *models.Post) { p.Published = true },
 	func(p *models.Post) { p.Published = false },
 )
-```
-
-## Test a command across channels
-
-```go title="posts/posts_test.go"
-func TestShowPost(t *testing.T) {
-	opts, d := newTestApp(t)
-	app := origotest.New(t, opts)
-	migrateUp(t, d)
-
-	var post models.Post
-	if err := d.Setup(func(ctx context.Context) error {
-		var err error
-		post, err = factories.Posts.For("user", factories.Users).Create(ctx)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	app.HTTP(fmt.Sprintf("GET /posts/%d", post.ID)).OK().JSON("title", post.Title)
-	app.HTTP("GET /posts/999999").Category(core.CategoryNotFound)
-}
 ```
 
 ## Count the queries

@@ -3,53 +3,11 @@ title: Serve unary gRPC & export .proto
 description: Expose commands as unary gRPC methods with dynamic protobuf descriptors, metadata, TLS, reflection, and .proto export.
 ---
 
-The `grpc` channel exposes your commands as unary gRPC methods using dynamic protobuf descriptors built from your Go structs at startup. It lives in a separate Go module so `grpc-go` stays out of the root `origo` module.
+The `grpc` channel serves your Origo commands as unary gRPC methods and generates `.proto` files from their Go structs at startup.
 
-Wire it in three places: install `origo/grpc`, embed `grpc.Services[App]` in `app/app.go`, list `grpc.New(...)` in `bootstrap/bootstrap.go`, and bind methods with `.GRPC(...)` in `routes/routes.go`.
+## Smallest example
 
-## Install and wire the channel
-
-```bash
-go get github.com/go-origo/origo/grpc
-```
-
-Embed `grpc.Services[App]` in `app/app.go`. This extension adds `.GRPC(...)` and `.WithGRPC(...)` to your registration chains:
-
-```go title="app/app.go"
-package app
-
-import (
-	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/grpc"
-)
-
-type App struct {
-	core.Core[App]
-	grpc.Services[App]
-}
-```
-
-Enable the channel in `bootstrap/bootstrap.go`:
-
-```go title="bootstrap/bootstrap.go"
-func Options() origo.Options[app.App] {
-	return origo.Options[app.App]{
-		Name: "notes",
-		Channels: []core.Channel{
-			grpc.New(grpc.Config{
-				Addr:       "127.0.0.1:9090",
-				Reflection: true,
-				Health:     true,
-			}),
-		},
-		Register: routes.Register,
-	}
-}
-```
-
-## Register RPC methods
-
-Pin protobuf field numbers with `grpc:"field=N"` on published APIs so reordering struct fields never breaks wire compatibility:
+Tag fields with protobuf numbers (`grpc:"field=N"`) and bind the service in `routes/routes.go`:
 
 ```go title="notes/get.go"
 package notes
@@ -73,8 +31,6 @@ func Get(_ context.Context, in GetInput) (GetOutput, core.NoErrors) {
 }
 ```
 
-Bind the service prefix on a `.Branch()` and methods below it in `routes/routes.go` (or pass the full `package.Service/Method` string):
-
 ```go title="routes/routes.go"
 func Register(app *app.App) {
 	svc := app.GRPC("notes.v1.Notes").Branch()
@@ -82,22 +38,56 @@ func Register(app *app.App) {
 }
 ```
 
-With `Reflection: true`, test it using `grpcurl`:
+## Install
+
+`origo/grpc` lives in its own Go module so `grpc-go` stays out of apps that do not use gRPC:
+
+```bash
+go get github.com/go-origo/origo/grpc
+```
+
+Embed `grpc.Services[App]` in `app/app.go` (adds `.GRPC` and `.WithGRPC`) and list `grpc.New` in `bootstrap/bootstrap.go`:
+
+```go title="app/app.go"
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/grpc"
+)
+
+type App struct {
+	core.Core[App]
+	grpc.Services[App]
+}
+```
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "notes",
+		Channels: []core.Channel{
+			grpc.New(grpc.Config{
+				Addr:       "127.0.0.1:9090",
+				Reflection: true,
+				Health:     true,
+			}),
+		},
+		Register: routes.Register,
+	}
+}
+```
+
+With `Reflection: true`, test methods with `grpcurl`:
 
 ```bash
 grpcurl -plaintext 127.0.0.1:9090 list
 grpcurl -plaintext -d '{"id":"42"}' 127.0.0.1:9090 notes.v1.Notes/Get
 ```
 
-Unknown protobuf fields fail with `InvalidArgument` by default. Set `AllowUnknownFields: true` on `grpc.Config` to ignore them globally, or override a single method or branch in `routes/routes.go`:
+## Read and write metadata
 
-```go title="routes/routes.go"
-svc.GRPC("Sync").AllowUnknownFields(true).Command(notes.Sync)
-```
-
-## Read and write gRPC metadata
-
-Read incoming metadata with `grpc:"header=..."` tags (case-insensitive) and attach outgoing metadata with `core.SetResponseHeader` or `core.AddResponseHeader`:
+Read incoming metadata with `grpc:"header=..."` (case-insensitive) and attach outgoing metadata with `core.SetResponseHeader` or `core.AddResponseHeader`:
 
 ```go title="notes/get.go"
 type GetInput struct {
@@ -113,7 +103,7 @@ func Get(ctx context.Context, in GetInput) (GetOutput, core.NoErrors) {
 
 ## Export `.proto` files
 
-Every app with a gRPC channel answers the built-in `proto:dump` command:
+Every app with a gRPC channel answers `proto:dump`:
 
 ```bash
 origo proto:dump > api.proto        # single file to stdout
@@ -121,21 +111,17 @@ origo proto:dump -o proto/          # all files under proto/
 origo proto:dump -o proto/ --force  # overwrite existing files
 ```
 
-To export `.proto` bytes from Go code, call `grpc.Proto(app)` (single package) or `grpc.ProtoFiles(app)` (`map[string][]byte` for multiple packages) after `origo.New`:
+In Go, call `grpc.Proto(app)` (single package) or `grpc.ProtoFiles(app)` (`map[string][]byte`) after `origo.New`. See [Inspect an app](/docs/how-to/inspect-an-app#export-openapi-and-proto-files).
 
-```go title="tools/proto.go"
-schema, err := grpc.Proto(app)
-if err != nil {
-	return err
-}
-if err := os.WriteFile("api.proto", schema, 0o644); err != nil {
-	return err
-}
+## Unknown fields, TLS, and type mapping
+
+Unknown protobuf fields fail with `InvalidArgument` by default. Set `AllowUnknownFields: true` in `grpc.Config` globally, or override one method or branch in `routes/routes.go`:
+
+```go title="routes/routes.go"
+svc.GRPC("Sync").AllowUnknownFields(true).Command(notes.Sync)
 ```
 
-See [Inspect an app](/docs/how-to/inspect-an-app#export-openapi-and-proto-files).
-
-## Configure TLS and health checks
+Configure TLS and gRPC health checks in `bootstrap/bootstrap.go`:
 
 ```go title="bootstrap/bootstrap.go"
 cert, err := tls.LoadX509KeyPair("server.crt", "server.key")
@@ -151,8 +137,6 @@ grpc.New(grpc.Config{
 ```
 
 Gzip compression is accepted automatically when a client sends a compressed request.
-
-## Go to Protobuf type mapping
 
 | Go type | Protobuf type |
 | --- | --- |

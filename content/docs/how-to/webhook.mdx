@@ -3,7 +3,32 @@ title: Send signed webhooks
 description: Let customers subscribe to domain events, sign payloads with Standard Webhooks, and retry failed deliveries with backoff.
 ---
 
-`origo/webhook` is an Origo [module](/docs/how-to/modules) for customer-managed webhook subscriptions, Standard Webhooks HMAC signing, and reliable background delivery. Wire `origo/database`, `origo/queue`, and the webhook tables migration in `bootstrap/bootstrap.go` and `database/migrations/migrations.go`, configure `HASH_KEY` and `WEBHOOK_*` in `.env`, declare typed events in `<domain>/*.go`, and bind delivery lifecycle hooks in `routes/routes.go`.
+`origo/webhook` lets customers subscribe to typed domain events with Standard Webhooks HMAC signing and reliable background delivery.
+
+```go title="orders/events.go"
+package orders
+
+import "github.com/go-origo/origo/webhook"
+
+type PaidData struct {
+	OrderID int64 `json:"order_id"`
+}
+
+var Paid = webhook.Event[PaidData]("order.paid")
+```
+
+Call `Paid.Send` inside the same database transaction as the state change:
+
+```go title="orders/pay.go"
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	if err := model.Save(ctx, &order); err != nil {
+		return err
+	}
+	return Paid.Send(ctx, order.AccountID, PaidData{OrderID: order.ID})
+})
+```
+
+`Send` joins the transaction, so nothing is sent if the transaction rolls back and nothing is lost after commit. It records one delivery for each endpoint registered by that owner for the event.
 
 ## Install
 
@@ -11,9 +36,7 @@ description: Let customers subscribe to domain events, sign payloads with Standa
 go get github.com/go-origo/origo/webhook
 ```
 
-## Setup
-
-`origo/webhook` requires `origo/database`, `origo/queue`, its database migration, and `HASH_KEY` (32 random bytes in base64 from `openssl rand -base64 32`) to encrypt endpoint signing secrets. Startup fails without the queue channel or `HASH_KEY`.
+`origo/webhook` is an Origo [module](/docs/how-to/modules) that requires `origo/database`, `origo/queue`, its database migration, and `HASH_KEY` (32 random bytes in base64 from `openssl rand -base64 32`) to encrypt endpoint signing secrets. Startup fails without the queue channel or `HASH_KEY`.
 
 Import `origo/webhook` and enable `queue.New()` in `bootstrap/bootstrap.go`:
 
@@ -61,35 +84,6 @@ WEBHOOK_QUEUE=webhooks
 
 Locally, set `WEBHOOK_ALLOW_PRIVATE=true` to allow delivery to `http://localhost`.
 
-## Publish an order event
-
-Deliveries follow the [Standard Webhooks](https://www.standardwebhooks.com) specification, so receivers can verify signatures with any Standard Webhooks library or with `webhook.Verify` in Go. Declare an event with a name and typed payload:
-
-```go title="orders/events.go"
-package orders
-
-import "github.com/go-origo/origo/webhook"
-
-type PaidData struct {
-	OrderID int64 `json:"order_id"`
-}
-
-var Paid = webhook.Event[PaidData]("order.paid")
-```
-
-Call `Paid.Send` inside the same database transaction as the state change:
-
-```go title="orders/pay.go"
-err := db.Transaction(ctx, func(ctx context.Context) error {
-	if err := model.Save(ctx, &order); err != nil {
-		return err
-	}
-	return Paid.Send(ctx, order.AccountID, PaidData{OrderID: order.ID})
-})
-```
-
-`Send` joins the transaction, so nothing is sent if the transaction rolls back and nothing is lost after commit. It records one delivery for each endpoint registered by that owner for the event.
-
 ## Manage customer endpoints
 
 Create endpoints from a command that declares `webhook.Refused` so invalid URLs or settings return a structured client error instead of an internal error:
@@ -136,6 +130,19 @@ func Add(ctx context.Context, in AddInput) (AddOutput, core.Err[webhook.Refused]
 - Each owner may register up to 10 endpoints by default (`WEBHOOK_MAX_ENDPOINTS`) so a customer cannot fan out one event to flood a target server.
 - `origo/webhook` does not know which event names your app emits, so validate `in.Events` against your allowed list in your create and update commands to catch typos like `"order.payd"`.
 
+## Verify an incoming delivery
+
+Deliveries follow the [Standard Webhooks](https://www.standardwebhooks.com) specification, so receivers can verify signatures with any Standard Webhooks library or with `webhook.Verify` in Go. On the receiving server, read and verify the raw request bytes before decoding JSON. Re-encoding JSON changes the signed payload:
+
+```go title="receiver/handler.go"
+body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+if err != nil || webhook.Verify(secret, r.Header, body) != nil {
+	http.Error(w, "invalid webhook", http.StatusBadRequest)
+	return
+}
+// Deduplicate by webhook-id before applying the event.
+```
+
 ## Deliveries
 
 ```mermaid
@@ -171,16 +178,3 @@ Endpoint URLs must use `https` and resolve exclusively to public IP addresses. O
 Record and assert on emitted webhook events in tests without a database or network using `origo/webhook/webhooktest`.
 
 See [Configuration → Webhook](/docs/reference/configuration#webhook-webhookconfig) for all `webhook.Config` fields.
-
-## Verify an incoming delivery
-
-On the receiving server, read and verify the raw request bytes before decoding JSON. Re-encoding JSON changes the signed payload:
-
-```go title="receiver/handler.go"
-body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-if err != nil || webhook.Verify(secret, r.Header, body) != nil {
-	http.Error(w, "invalid webhook", http.StatusBadRequest)
-	return
-}
-// Deduplicate by webhook-id before applying the event.
-```

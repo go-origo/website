@@ -3,13 +3,11 @@ title: Build a CLI & customize help
 description: Expose commands as CLI subcommands with flags, positional arguments, confirmation prompts, custom output formatting, and themed help.
 ---
 
-The `cli` channel turns any Origo command into a CLI subcommand with flag parsing, positional arguments, `--help`, typo suggestions, and exit codes mapped from typed errors.
+The `cli` channel turns any Origo command into a CLI subcommand with flags, positional arguments, `--help`, typo suggestions, and exit codes mapped from typed errors.
 
-Wire it in two places: add `cli.New(cli.Config{})` to `Options.Channels` in `bootstrap/bootstrap.go`, then bind commands with `.CLI("group action")` in `routes/routes.go`.
+## Smallest example
 
-## Enable and register subcommands
-
-Write the command in your domain package; `json` tags become `--flags` and positional arguments:
+Bind a command with `.CLI("group action")` in `routes/routes.go`; `json` tags on its input struct become `--flags` and positional arguments:
 
 ```go title="notes/create.go"
 package notes
@@ -35,7 +33,26 @@ func Create(_ context.Context, in CreateInput) (Note, core.NoErrors) {
 }
 ```
 
-Enable `cli` in `bootstrap/bootstrap.go` and bind the command in `routes/routes.go`:
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.CLI("note create").
+		Doc(core.Doc{Summary: "Create a note"}).
+		Command(notes.Create)
+}
+```
+
+Call it via [`origo`](/docs/how-to/origo-command) during development or directly on the built binary (`./notes note create --title Milk`):
+
+```bash
+origo note create --title Milk
+origo note create Milk --tags errands --tags home
+origo note create -- --draft
+origo note create --help
+```
+
+## Setup
+
+`cli` ships in the root `origo` module. Add `cli.New(cli.Config{})` to `Options.Channels` in `bootstrap/bootstrap.go`:
 
 ```go title="bootstrap/bootstrap.go"
 func Options() origo.Options[app.App] {
@@ -49,30 +66,13 @@ func Options() origo.Options[app.App] {
 }
 ```
 
-```go title="routes/routes.go"
-func Register(app *app.App) {
-	app.CLI("note create").
-		Doc(core.Doc{Summary: "Create a note"}).
-		Command(notes.Create)
-}
-```
-
-Call it with flags, positional arguments, repeatable slice flags, or `--`. During development [`origo`](/docs/how-to/origo-command) builds and runs the app for you; a compiled binary takes the same arguments (`./notes note create --title Milk`):
-
-```bash
-origo note create --title Milk
-origo note create Milk --tags errands --tags home
-origo note create -- --draft
-origo note create --help
-```
-
-- Positional arguments fill normal command fields in declaration order (command fields come before middleware fields).
-- Transport-only fields (such as `http:"header=..."` or `cli:"flag=..."`) are accepted only as explicit `--flags`, never positionally.
-- Unknown subcommands and flags suggest the closest match (`did you mean --title?`).
+- Positional arguments fill normal command fields in declaration order (before middleware fields).
+- Transport-only fields (`http:"header=..."`, `cli:"flag=..."`) are accepted only as explicit `--flags`, never positionally.
+- Unknown commands and flags suggest the closest match (`did you mean --title?`).
 
 ## Add confirmation prompts
 
-Prompt before destructive commands by setting `cli.Confirm` in `routes/routes.go`. Prompts run after authentication and validation:
+Prompt before destructive commands with `cli.Confirm` in `routes/routes.go` (prompts run after auth and validation):
 
 ```go title="routes/routes.go"
 func Register(app *app.App) {
@@ -97,7 +97,7 @@ func (in DeleteInput) CLIConfirm(context.Context) string {
 
 ## Format command output
 
-Commands print indented JSON by default. Implement `CLIFormat(io.Writer) error` on your output type (or its `result:"*"` payload) to print plain text or tables:
+Commands print indented JSON by default. Implement `CLIFormat(io.Writer) error` on your output type (or its `result:"*"` payload) to render tables or plain text:
 
 ```go title="notes/list.go"
 func (list NoteList) CLIFormat(w io.Writer) error {
@@ -110,9 +110,9 @@ func (list NoteList) CLIFormat(w io.Writer) error {
 }
 ```
 
-## List every command and reserved names
+## List commands and reserved names
 
-The `commands` subcommand prints every command reachable on any attached channel (including HTTP-only and MCP-only commands):
+The `commands` subcommand prints every command reachable on any attached channel (plain text for piping, or `--json` with registration sites):
 
 ```bash
 $ origo commands
@@ -122,16 +122,13 @@ DELETE /admin/users  admin ban    -
 -                    -            search
 ```
 
-- Output is plain text without ANSI codes so it pipes cleanly into `grep` or `column`.
-- `origo commands --json` prints the same list with each command's registration site (`at`).
+Reserved first words cannot be used in `.CLI(...)`: `help`, `commands`, `mcp` (when MCP is attached), and the app-wide [built-in commands](/docs/how-to/inspect-an-app) (`about`, `command:call`, `deploy:check`, `env:check`, `event:list`, `manifest:dump`, `openapi:dump`, `proto:dump`, `route:list`, `route:show`, `schedule:clear-cache`, `schedule:list`, `schedule:run`).
 
-Reserved first words cannot be used in `.CLI(...)`: `help`, `commands`, `mcp` (when MCP is attached), and the app-wide [built-in commands](/docs/how-to/inspect-an-app) (`about`, `command:call`, `deploy:check`, `env:check`, `event:list`, `manifest:dump`, `openapi:dump`, `proto:dump`, `route:list`, `route:show`, `schedule:clear-cache`, `schedule:list`, `schedule:run`). Using one fails `Build()`.
+## Advanced: customize help and color themes
 
-## Customize help & color themes
+Built-in help (`--help`, `-h`, `help <group>`) uses styled boxes on interactive TTYs and falls back to plain text when piped, when `NO_COLOR` is set, or when `cli.Config{NoColor: true}` is set.
 
-Built-in help (`--help`, `-h`, `help <group>`) renders styled boxes on interactive TTYs and falls back to plain text when piped, when `NO_COLOR` is set, or when `cli.Config{NoColor: true}` is set.
-
-Override colors in `bootstrap/bootstrap.go` with `ColorScheme`. The `ld` helper picks values for light and dark terminal backgrounds:
+Override colors in `bootstrap/bootstrap.go` with `ColorScheme` (start from `cli.DefaultColorScheme(ld)` to tweak individual fields):
 
 ```go title="bootstrap/bootstrap.go"
 cli.New(cli.Config{
@@ -145,7 +142,7 @@ cli.New(cli.Config{
 })
 ```
 
-Each `cli.Color` accepts hex (`"#69D7E4"`), an ANSI 256 index (`"39"`), or a single SGR sequence (`"\x1b[1;35m"`). Start from `cli.DefaultColorScheme(ld)` to override specific fields:
+Each `cli.Color` accepts hex (`"#69D7E4"`), an ANSI 256 index (`"39"`), or a single SGR sequence (`"\x1b[1;35m"`):
 
 | Field | Styles |
 | --- | --- |

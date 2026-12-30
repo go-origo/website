@@ -3,25 +3,7 @@ title: Send text messages
 description: Send a verification code immediately or queue an order update with Telnyx or Twilio.
 ---
 
-`origo/sms` is an Origo [module](/docs/how-to/modules) for sending SMS messages immediately or through the background queue with Telnyx, Twilio, or the built-in log driver. Install the package, import your provider in `bootstrap/bootstrap.go`, configure `SMS_*` variables in `.env`, and send texts from commands in `<domain>/*.go` using their invocation `ctx`.
-
-## Install
-
-```bash
-go get github.com/go-origo/origo/sms
-```
-
-Importing `origo/sms` registers it as an Origo module: `origo.New` and `origo.Run` load `SMS_*` environment variables and fail startup on invalid values.
-
-```go title="bootstrap/bootstrap.go"
-package bootstrap
-
-import _ "github.com/go-origo/origo/sms"
-```
-
-## Send a code
-
-Send a text directly from a command using its invocation `ctx`:
+`origo/sms` sends SMS messages immediately or through a background queue using Telnyx, Twilio, or the built-in log driver.
 
 ```go title="auth/code.go"
 package auth
@@ -43,6 +25,22 @@ func SendCode(ctx context.Context, in SendCodeInput) (core.NoOutput, core.NoErro
 	return core.NoOutput{}, err
 }
 ```
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/sms
+```
+
+Importing `origo/sms` in `bootstrap/bootstrap.go` registers it as an Origo [module](/docs/how-to/modules): `origo.New` and `origo.Run` load `SMS_*` environment variables and fail startup on invalid values.
+
+```go title="bootstrap/bootstrap.go"
+package bootstrap
+
+import _ "github.com/go-origo/origo/sms"
+```
+
+## Rate-limit caller-supplied numbers
 
 If the caller supplies the phone number, apply [two rate limits](/docs/how-to/cache) with `cache.Throttle` in `routes/routes.go`: one keyed by the normalized number from `sms.Normalize`, and one keyed by `core.ClientNetwork(ctx)`.
 

@@ -3,13 +3,9 @@ title: Migrate & seed
 description: Write typed schema migrations, run them with the migrate, migrate:status, db:seed, and migrate:fresh CLI commands, and seed data.
 ---
 
-The `database/schema` package defines tables with typed Go blueprints in `database/migrations/`, and the `database/migrate` module exposes `migrate`, `migrate:status`, `db:seed`, and `migrate:fresh` on the CLI channel. Register your migration and seeder lists in `bootstrap/bootstrap.go` alongside `cli.New` in `Channels`, then run them explicitly with `origo` or your compiled binary.
+The `database/schema` package defines tables with typed Go blueprints, and `database/migrate` runs migrations and seeders from the CLI or Go code.
 
-## Write a migration
-
-`origo make:migration create_posts_table` writes a timestamped migration file and prints the entry to add to your migrations list (`--register` adds it for you). See [Write a migration](/docs/how-to/origo-command#write-a-migration) for its flags.
-
-A migration is a Go function. `schema.Create` builds a table from a typed blueprint:
+A migration is a Go function calling `schema.Create` with a typed blueprint:
 
 ```go title="database/migrations/2026_12_13_120000_create_posts.go"
 package migrations
@@ -37,7 +33,87 @@ func CreatePosts(ctx context.Context) error {
 }
 ```
 
-Columns are `NOT NULL` unless you call `Nullable()`. The entire blueprint is validated before any SQL runs, and each `schema` call runs in a single transaction.
+Run `origo make:migration create_posts_table` to generate a timestamped migration file and print the registration line (`--register` adds it for you; see [Write a migration](/docs/how-to/origo-command#write-a-migration) for its flags). Columns are `NOT NULL` unless you call `Nullable()`. The entire blueprint is validated before any SQL runs, and each `schema` call runs in a single transaction.
+
+## Install and register
+
+`database/schema` lives in the root module; install the migration runner separately:
+
+```bash
+go get github.com/go-origo/origo/database/migrate
+```
+
+List migrations and seeders in `database/migrations/migrations.go`. Migration names follow `YYYY_MM_DD_HHMMSS_snake_case` in UTC, where the timestamp is the version:
+
+```go title="database/migrations/migrations.go"
+package migrations
+
+import "github.com/go-origo/origo/database/migrate"
+
+var All = []migrate.Migration{
+	{Name: "2026_12_13_115900_create_users", Run: CreateUsers},
+	{Name: "2026_12_13_120000_create_posts", Run: CreatePosts},
+	{Name: "2026_12_14_090000_add_posts_excerpt", Run: AddPostsExcerpt},
+}
+
+var Seeders = []migrate.Seeder{
+	{Name: "roles", Run: SeedRoles},
+}
+```
+
+Assign them in `Configure` inside `bootstrap/bootstrap.go`, alongside `cli.New` in `Options.Channels`. Any app that sets `Migrations` or `Seeders` there automatically registers the migration CLI commands:
+
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	m := origo.Section[migrate.Options](cfg)
+	m.Migrations = migrations.All
+	m.Seeders = migrations.Seeders
+	m.FreshSchema = "public" // for migrate:fresh on PostgreSQL
+},
+```
+
+`Environment` defaults to the app's `APP_ENV`, and `Disposable` defaults to `local`. Omit `FreshSchema` on SQLite.
+
+`migrate.Register` and the `migrate.New` extension also still work, though you must choose only one of the three mechanisms because registering the commands twice fails `Build()`.
+
+## Run from the CLI
+
+Migration commands live on the CLI channel and require `cli.New` in `Options.Channels`. Run them with [`origo`](/docs/how-to/origo-command) during development or on the compiled binary in production (`./blog migrate`):
+
+```bash
+origo migrate:status
+origo migrate
+origo migrate --seed
+origo db:seed --only=roles
+origo migrate:fresh --seed
+```
+
+| Command | Does |
+| --- | --- |
+| `migrate:status` | lists `applied`, `pending`, and `missing` versions (read-only) |
+| `migrate [--seed]` | applies pending migrations in order, then optionally runs seeders |
+| `db:seed [--only=a,b]` | runs seeders in one transaction |
+| `migrate:fresh [--seed]` | drops `FreshSchema` and migrates from scratch, only in a `Disposable` environment |
+
+```json
+{
+  "target": "postgres://localhost:5432/blog",
+  "migrations": [
+    { "version": 20261213115900, "name": "2026_12_13_115900_create_users", "status": "applied", "applied_at": "2026-12-13T12:01:00Z" },
+    { "version": 20261214090000, "name": "2026_12_14_090000_add_posts_excerpt", "status": "pending" }
+  ]
+}
+```
+
+<Callout type="warn" title="Safety">
+  - When `Environment` is empty or `"production"`, `migrate` and `db:seed` prompt for confirmation (pass `--yes` to skip).
+  - `migrate:fresh` always prompts and refuses any environment not listed in `Disposable`, even with `--yes`. It never runs when `Environment` is empty or `"production"`.
+  - A pending migration older than an already applied migration fails before running any work.
+</Callout>
+
+On PostgreSQL, migration runs acquire a session lock so concurrent deploys never migrate at the same time (`LockTimeout` bounds the wait, defaulting to 1 minute). On SQLite, the runner locks a `<database>-migrate.lock` file next to the database, which can stay in place.
+
+## Blueprint columns and modifiers
 
 | Blueprint | PostgreSQL |
 | --- | --- |
@@ -58,6 +134,18 @@ Columns are `NOT NULL` unless you call `Nullable()`. The entire blueprint is val
 | `.Unique()` | unique constraint |
 | `.Constrained()` | `user_id` references `users(id)` |
 | `.CascadeOnDelete()`, `.NullOnDelete()`, `.RestrictOnDelete()`, `.CascadeOnUpdate()` | referential actions |
+
+For `CreatePosts` above, `schema.SQL` produces:
+
+```sql
+CREATE TABLE "posts" ("id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  "user_id" bigint NOT NULL REFERENCES "users" ("id") ON DELETE CASCADE,
+  "title" varchar(255) NOT NULL, "slug" varchar(120) NOT NULL UNIQUE, "body" text,
+  "votes" bigint NOT NULL DEFAULT 0, "published" boolean NOT NULL DEFAULT FALSE, "meta" jsonb,
+  "created_at" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updated_at" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP, "deleted_at" timestamptz)
+CREATE INDEX "posts_user_id_created_at_index" ON "posts" ("user_id", "created_at")
+```
 
 ## Change a table
 
@@ -104,17 +192,88 @@ func previewSQL() ([]string, []string, error) {
 }
 ```
 
-For `CreatePosts` above, `schema.SQL` produces:
+## Write a seeder
 
-```sql
-CREATE TABLE "posts" ("id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-  "user_id" bigint NOT NULL REFERENCES "users" ("id") ON DELETE CASCADE,
-  "title" varchar(255) NOT NULL, "slug" varchar(120) NOT NULL UNIQUE, "body" text,
-  "votes" bigint NOT NULL DEFAULT 0, "published" boolean NOT NULL DEFAULT FALSE, "meta" jsonb,
-  "created_at" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "updated_at" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP, "deleted_at" timestamptz)
-CREATE INDEX "posts_user_id_created_at_index" ON "posts" ("user_id", "created_at")
+Keep seeders idempotent with upserts or unique constraints so running them twice is safe:
+
+```go title="database/migrations/seed_roles.go"
+package migrations
+
+import (
+	"context"
+
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+
+	"example.com/blog/models"
+)
+
+func SeedRoles(ctx context.Context) error {
+	for _, name := range []string{"admin", "editor", "reader"} {
+		if _, _, err := model.FirstOrCreate[models.Role](ctx, db.Values{"name": name}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 ```
+
+## Run migrations from code
+
+```go title="database/migrations/run.go"
+func RunAll(ctx context.Context) error {
+	opts := migrate.Options{
+		Migrations: All,
+		Seeders:    Seeders,
+	}
+	if _, err := migrate.Up(ctx, opts); err != nil {
+		return err
+	}
+	if _, err := migrate.Status(ctx, opts); err != nil {
+		return err
+	}
+	_, err := migrate.Seed(ctx, opts, "roles")
+	return err
+}
+```
+
+`ctx` must belong to an Origo app (such as a command or `dbtest`). Wrap `ctx` with `db.Connection(ctx, "analytics")` to migrate or seed a [named connection](/docs/how-to/database/setup#named-connections).
+
+## Build an index without blocking writes
+
+`CREATE INDEX CONCURRENTLY` is PostgreSQL-only (it fails with `db.ErrUnsupported` on SQLite) and cannot run inside a transaction. Set `NoTransaction: true` on the migration and ensure it is safe to rerun:
+
+```go title="database/migrations/migrations.go"
+var IndexPostsTitle = migrate.Migration{
+	Name:          "2026_12_15_080000_index_posts_title",
+	NoTransaction: true,
+	Run: func(ctx context.Context) error {
+		return schema.CreateIndexConcurrently(ctx, "posts", false, "title")
+	},
+}
+```
+
+## Report migration failures
+
+Set `OnFailure` on `migrate.Options` in `bootstrap/bootstrap.go` to forward failed `migrate`, `migrate:fresh`, or `db:seed` runs to logs, metrics, or an error tracker:
+
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	m := origo.Section[migrate.Options](cfg)
+	m.Migrations = migrations.All
+	m.OnFailure = func(ctx context.Context, f migrate.Failure) {
+		slog.ErrorContext(ctx, "migration failed",
+			"op", f.Op,         // "migrate", "migrate:fresh", or "db:seed"
+			"name", f.Name,     // failing migration or seeder, or "" before any ran
+			"target", f.Target, // scheme://host/path, without credentials
+			"applied", len(f.Applied),
+			"error", f.Err,
+		)
+	}
+},
+```
+
+`OnFailure` runs with `context.WithoutCancel(ctx)` before the error is returned, so reporting completes even when the failure was a timeout or cancellation.
 
 ## Migrate on SQLite
 
@@ -171,161 +330,6 @@ func RebuildPosts(ctx context.Context) error {
 <Callout type="warn">
   A raw `DROP TABLE` through `db.Exec` skips this check and deletes rows in tables that reference it with `ON DELETE CASCADE`.
 </Callout>
-
-## Register migrations and seeders
-
-Migration names follow `YYYY_MM_DD_HHMMSS_snake_case` in UTC, where the timestamp is the version.
-
-```go title="database/migrations/migrations.go"
-package migrations
-
-import "github.com/go-origo/origo/database/migrate"
-
-var All = []migrate.Migration{
-	{Name: "2026_12_13_115900_create_users", Run: CreateUsers},
-	{Name: "2026_12_13_120000_create_posts", Run: CreatePosts},
-	{Name: "2026_12_14_090000_add_posts_excerpt", Run: AddPostsExcerpt},
-}
-
-var Seeders = []migrate.Seeder{
-	{Name: "roles", Run: SeedRoles},
-}
-```
-
-Assign them in `Configure` inside `bootstrap/bootstrap.go`. Any app that sets `Migrations` or `Seeders` there automatically registers the migration CLI commands:
-
-```go title="bootstrap/bootstrap.go"
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	m := origo.Section[migrate.Options](cfg)
-	m.Migrations = migrations.All
-	m.Seeders = migrations.Seeders
-	m.FreshSchema = "public" // for migrate:fresh on PostgreSQL
-},
-```
-
-`Environment` defaults to the app's `APP_ENV`, and `Disposable` defaults to `local`. Omit `FreshSchema` on SQLite.
-
-`migrate.Register` and the `migrate.New` extension also still work, though you must choose only one of the three mechanisms because registering the commands twice fails `Build()`.
-
-## Run from the CLI
-
-Migration commands live on the CLI channel and require `cli.New` in `Options.Channels`. Run them with [`origo`](/docs/how-to/origo-command) during development or on the compiled binary in production (`./blog migrate`):
-
-```bash
-origo migrate:status
-origo migrate
-origo migrate --seed
-origo db:seed --only=roles
-origo migrate:fresh --seed
-```
-
-| Command | Does |
-| --- | --- |
-| `migrate:status` | lists `applied`, `pending`, and `missing` versions (read-only) |
-| `migrate [--seed]` | applies pending migrations in order, then optionally runs seeders |
-| `db:seed [--only=a,b]` | runs seeders in one transaction |
-| `migrate:fresh [--seed]` | drops `FreshSchema` and migrates from scratch, only in a `Disposable` environment |
-
-```json
-{
-  "target": "postgres://localhost:5432/blog",
-  "migrations": [
-    { "version": 20261213115900, "name": "2026_12_13_115900_create_users", "status": "applied", "applied_at": "2026-12-13T12:01:00Z" },
-    { "version": 20261214090000, "name": "2026_12_14_090000_add_posts_excerpt", "status": "pending" }
-  ]
-}
-```
-
-<Callout type="warn" title="Safety">
-  - When `Environment` is empty or `"production"`, `migrate` and `db:seed` prompt for confirmation (pass `--yes` to skip).
-  - `migrate:fresh` always prompts and refuses any environment not listed in `Disposable`, even with `--yes`. It never runs when `Environment` is empty or `"production"`.
-  - A pending migration older than an already applied migration fails before running any work.
-</Callout>
-
-On PostgreSQL, migration runs acquire a session lock so concurrent deploys never migrate at the same time (`LockTimeout` bounds the wait, defaulting to 1 minute). On SQLite, the runner locks a `<database>-migrate.lock` file next to the database, which can stay in place.
-
-## Write a seeder
-
-Keep seeders idempotent with upserts or unique constraints so running them twice is safe:
-
-```go title="database/migrations/seed_roles.go"
-package migrations
-
-import (
-	"context"
-
-	db "github.com/go-origo/origo/database"
-	"github.com/go-origo/origo/database/model"
-
-	"example.com/blog/models"
-)
-
-func SeedRoles(ctx context.Context) error {
-	for _, name := range []string{"admin", "editor", "reader"} {
-		if _, _, err := model.FirstOrCreate[models.Role](ctx, db.Values{"name": name}, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-```
-
-## Build an index without blocking writes
-
-`CREATE INDEX CONCURRENTLY` is PostgreSQL-only (it fails with `db.ErrUnsupported` on SQLite) and cannot run inside a transaction. Set `NoTransaction: true` on the migration and ensure it is safe to rerun:
-
-```go title="database/migrations/migrations.go"
-var IndexPostsTitle = migrate.Migration{
-	Name:          "2026_12_15_080000_index_posts_title",
-	NoTransaction: true,
-	Run: func(ctx context.Context) error {
-		return schema.CreateIndexConcurrently(ctx, "posts", false, "title")
-	},
-}
-```
-
-## Run migrations from code
-
-```go title="database/migrations/run.go"
-func RunAll(ctx context.Context) error {
-	opts := migrate.Options{
-		Migrations: All,
-		Seeders:    Seeders,
-	}
-	if _, err := migrate.Up(ctx, opts); err != nil {
-		return err
-	}
-	if _, err := migrate.Status(ctx, opts); err != nil {
-		return err
-	}
-	_, err := migrate.Seed(ctx, opts, "roles")
-	return err
-}
-```
-
-`ctx` must belong to an Origo app (such as a command or `dbtest`). Wrap `ctx` with `db.Connection(ctx, "analytics")` to migrate or seed a [named connection](/docs/how-to/database/setup#named-connections).
-
-## Report migration failures
-
-Set `OnFailure` on `migrate.Options` in `bootstrap/bootstrap.go` to forward failed `migrate`, `migrate:fresh`, or `db:seed` runs to logs, metrics, or an error tracker:
-
-```go title="bootstrap/bootstrap.go"
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	m := origo.Section[migrate.Options](cfg)
-	m.Migrations = migrations.All
-	m.OnFailure = func(ctx context.Context, f migrate.Failure) {
-		slog.ErrorContext(ctx, "migration failed",
-			"op", f.Op,         // "migrate", "migrate:fresh", or "db:seed"
-			"name", f.Name,     // failing migration or seeder, or "" before any ran
-			"target", f.Target, // scheme://host/path, without credentials
-			"applied", len(f.Applied),
-			"error", f.Err,
-		)
-	}
-},
-```
-
-`OnFailure` runs with `context.WithoutCancel(ctx)` before the error is returned, so reporting completes even when the failure was a timeout or cancellation.
 
 ## Rules
 

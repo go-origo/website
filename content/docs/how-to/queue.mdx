@@ -3,75 +3,11 @@ title: Run background jobs
 description: Dispatch typed commands to PostgreSQL, SQLite, or Redis queues, run workers, retry failures, and test dispatches without a database.
 ---
 
-The `queue` channel turns any Origo command into a durable background job with retries, backoff, scheduling, uniqueness, and chains/batches. It lives in a separate Go module and adds `.QUEUE(...)` and `.WithQUEUE(...)` to your chains through the `queue.Queue[App]` extension.
+The `queue` channel runs Origo commands as durable background jobs with retries, backoff, scheduling, uniqueness, and transactional dispatch.
 
-Wire it in four steps: install `origo/queue` (and your database driver), embed `queue.Queue[App]` in `app/app.go`, add `queue.New()` to `Options.Channels` in `bootstrap/bootstrap.go`, and bind jobs in `routes/routes.go`.
+## Smallest example
 
-## Install
-
-Set `QUEUE_DRIVER=database` to store jobs in the app's default [database](/docs/how-to/database/setup) (PostgreSQL or SQLite; for SQLite, every worker must open the same local file):
-
-```bash
-go get github.com/go-origo/origo/queue \
-  github.com/go-origo/origo/database/postgres \
-  github.com/go-origo/origo/database/migrate
-```
-
-Embed `queue.Queue[App]` in `app/app.go` so `app.QUEUE(...)` and `app.WithQUEUE(...)` compile:
-
-```go title="app/app.go"
-package app
-
-import (
-	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/queue"
-)
-
-type App struct {
-	core.Core[App]
-	queue.Queue[App]
-}
-```
-
-Add `queue.New()` to `Options.Channels` in `bootstrap/bootstrap.go`:
-
-```go title="bootstrap/bootstrap.go"
-Channels: []core.Channel{
-	web.New(web.Config{Addr: "127.0.0.1:8080"}),
-	cli.New(cli.Config{}),
-	queue.New(),
-},
-```
-
-Register a [migration](/docs/how-to/database/migrations) for River's tables and `queue_batches` (leave the outer transaction off because River runs its own migration steps), then run `migrate` before starting workers:
-
-```go title="migrations/migrations.go"
-migrate.Migration{
-	Name:          "2026_01_02_150405_create_queue_tables",
-	Run:           queue.Migrate,
-	NoTransaction: true,
-}
-```
-
-## Dispatch a command
-
-With `QUEUE_DRIVER=database`, calling `Dispatch` inside `db.Transaction` inserts the job in the same transaction as your domain writes. Workers see the job only after commit, and a rollback drops it:
-
-```mermaid
-flowchart LR
-    Tx["db.Transaction(ctx)"] --> Write["Write domain rows +<br/>Job.Dispatch(tx, in)"]
-    Write --> Commit{"Commit?"}
-    Commit -->|"Rollback"| Drop["Job never visible"]
-    Commit -->|"Commit"| Store["Queue store<br/>(PostgreSQL / SQLite)"]
-    Store --> Worker["Worker runs command<br/>(hooks, resolvers, validation)"]
-    Worker --> Outcome{"Result"}
-    Outcome -->|"nil"| Done["Completed"]
-    Outcome -->|"queue.Snooze(d)<br/>or 429 Retry-After"| Delay["Re-schedule without<br/>spending an attempt"]
-    Outcome -->|"Transient error"| Retry["Backoff retry<br/>(up to Attempts)"]
-    Outcome -->|"queue.Discard(err) /<br/>Permanent() / exhausted"| Failed["Failed jobs table<br/>(queue:failed / queue:retry)"]
-```
-
-Declare the typed job handle next to the command in your domain package:
+Declare a typed job handle next to the command, bind it in `routes/routes.go`, and dispatch it from any command with `ctx`:
 
 ```go title="emails/welcome.go"
 package emails
@@ -95,15 +31,11 @@ func SendWelcome(ctx context.Context, in WelcomeInput) (core.NoOutput, core.NoEr
 }
 ```
 
-Bind the job in `routes/routes.go`:
-
 ```go title="routes/routes.go"
 func Register(app *app.App) {
 	app.QUEUE("emails.welcome", queue.Attempts(5)).Command(emails.SendWelcome)
 }
 ```
-
-Dispatch it from another command (pass the transaction `ctx` inside `db.Transaction`):
 
 ```go title="users/signup.go"
 if err := emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: user.ID}, queue.Delay(time.Minute)); err != nil {
@@ -111,25 +43,85 @@ if err := emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: user.ID}, que
 }
 ```
 
-`Dispatch` checks the input type and `validate` tags before inserting the job. Workers run the full command pipeline (middleware, hooks, resolvers, `InTransform`, `validate`, and `Validate`). Dispatching inside a transaction on a named database connection is not supported.
+`Dispatch` checks the input type and `validate` tags immediately, and workers run the full command pipeline (middleware, hooks, resolvers, `InTransform`, `validate`, `Validate`).
 
-<Callout type="warn" title="Make jobs idempotent">
-  A worker can crash after completing side effects and before marking the job done. Make commands safe to repeat. Job inputs and error messages are stored as plain text in the queue table, so pass IDs and keep secrets out of both.
-</Callout>
+## Install
 
-## Schedule jobs and skip duplicates
+Install `origo/queue` along with your [database](/docs/how-to/database/setup) driver (PostgreSQL or SQLite; for SQLite every worker must open the same local file):
+
+```bash
+go get github.com/go-origo/origo/queue \
+  github.com/go-origo/origo/database/postgres \
+  github.com/go-origo/origo/database/migrate
+```
+
+Embed `queue.Queue[App]` in `app/app.go` (adds `.QUEUE` and `.WithQUEUE`) and add `queue.New()` to `Options.Channels` in `bootstrap/bootstrap.go`:
+
+```go title="app/app.go"
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/queue"
+)
+
+type App struct {
+	core.Core[App]
+	queue.Queue[App]
+}
+```
+
+```go title="bootstrap/bootstrap.go"
+Channels: []core.Channel{
+	web.New(web.Config{Addr: "127.0.0.1:8080"}),
+	cli.New(cli.Config{}),
+	queue.New(),
+},
+```
+
+Register the queue tables [migration](/docs/how-to/database/migrations) (with `NoTransaction: true` because River runs its own migration steps), set `QUEUE_DRIVER=database`, and run `migrate`:
+
+```go title="database/migrations/migrations.go"
+migrate.Migration{
+	Name:          "2026_01_02_150405_create_queue_tables",
+	Run:           queue.Migrate,
+	NoTransaction: true,
+}
+```
+
+## Transactional dispatch and scheduling
+
+With `QUEUE_DRIVER=database`, dispatching inside `db.Transaction` inserts the job atomically with your domain writes. Workers see the job only after commit, and a rollback drops it (dispatching inside a transaction on a named connection is not supported):
+
+```mermaid
+flowchart LR
+    Tx["db.Transaction(ctx)"] --> Write["Write domain rows +<br/>Job.Dispatch(tx, in)"]
+    Write --> Commit{"Commit?"}
+    Commit -->|"Rollback"| Drop["Job never visible"]
+    Commit -->|"Commit"| Store["Queue store<br/>(PostgreSQL / SQLite)"]
+    Store --> Worker["Worker runs command<br/>(hooks, resolvers, validation)"]
+    Worker --> Outcome{"Result"}
+    Outcome -->|"nil"| Done["Completed"]
+    Outcome -->|"queue.Snooze(d)<br/>or 429 Retry-After"| Delay["Re-schedule without<br/>spending an attempt"]
+    Outcome -->|"Transient error"| Retry["Backoff retry<br/>(up to Attempts)"]
+    Outcome -->|"queue.Discard(err) /<br/>Permanent() / exhausted"| Failed["Failed jobs table<br/>(queue:failed / queue:retry)"]
+```
 
 - `queue.At(when)` runs a job at a specific `time.Time` instead of `queue.Delay(d)`.
-- `queue.Unique()` skips dispatching a duplicate while another job with the same name and input is waiting, running, or retrying. Use `queue.UniqueBy(key)` to deduplicate by a custom key instead of the input.
-- `queue.Debounce(key, 5*time.Second, time.Minute)` replaces a waiting job with the newest payload, waiting 5 seconds after the last edit and at most 1 minute from the first. Do not combine `Debounce` with `Delay` or `At`.
+- `queue.Unique()` skips dispatching while an identical job is waiting, running, or retrying (`queue.UniqueBy(key)` compares a custom key).
+- `queue.Debounce(key, 5*time.Second, time.Minute)` replaces a waiting job with the newest payload, waiting 5 seconds after the last edit and at most 1 minute from the first (do not combine with `Delay` or `At`).
 
 ```go title="users/signup.go"
 return emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: user.ID}, queue.Unique())
 ```
 
-## Run workers
+<Callout type="warn" title="Make jobs idempotent">
+  A worker can crash after completing side effects and before recording completion. Make commands safe to repeat. Job inputs and error messages are stored as plain text in the queue table, so pass IDs and keep secrets out of both.
+</Callout>
 
-Serving the app runs up to 5 concurrent workers on the `default` queue. To dedicate workers to a separate queue, list every queue in `.env` and attach `queue.On("mail")` in `routes/routes.go`:
+## Run workers and handle failures
+
+Serving the app runs up to 5 concurrent workers on `default`. To add dedicated queues, list them in `.env` and attach `queue.On("mail")` in `routes/routes.go`:
 
 ```dotenv title=".env"
 QUEUE_QUEUES=default=5,mail=2
@@ -141,28 +133,12 @@ func Register(app *app.App) {
 }
 ```
 
-Binding a job to a queue missing from `QUEUE_QUEUES` fails `Build()`. Setting a count to `0` lets a process dispatch jobs without running workers. Workers share the app's database pool, so size `DATABASE_MAX_CONNECTIONS` accordingly.
-
-When `cli.New` is enabled, `queue.Queue[App]` registers `queue:*` commands so you can run web servers and workers in separate processes:
+A queue missing from `QUEUE_QUEUES` fails `Build()`. A count of `0` lets a process dispatch without running workers. With `cli.New` enabled, run separate worker processes and inspect failures from the CLI:
 
 ```bash
 QUEUE_QUEUES=default=0,mail=0 ./myapp
 QUEUE_QUEUES=default=5,mail=2 ./myapp queue:work
-```
-
-Use `queue:work --queue=mail --stop-when-empty` to drain one queue and exit. See [Queue configuration](/docs/reference/configuration#queue-queueconfig) for polling and shutdown timeouts.
-
-## Handle failures
-
-Workers retry jobs up to 25 times with backoff by default. Override per job in `routes/routes.go` with `queue.Attempts`, `queue.Backoff`, and `queue.Timeout`:
-
-- Return `queue.Discard(err)` to stop retrying immediately. Errors in the `invalid` category are never retried.
-- Return `queue.Snooze(time.Minute)` to re-schedule without spending an attempt. A rate-limit error with a `Retry-After` header behaves the same way.
-- Call `queue.AttemptOf(ctx)` inside the command to read the current attempt number, and attach `queue.OnFailure` on the binding to run a callback when attempts are exhausted.
-
-Inspect and manage failed or waiting jobs from the CLI:
-
-```bash
+./myapp queue:work --queue=mail --stop-when-empty
 ./myapp queue:stats
 ./myapp queue:failed
 ./myapp queue:retry --id=42
@@ -173,9 +149,15 @@ Inspect and manage failed or waiting jobs from the CLI:
 ./myapp queue:resume --queue=mail
 ```
 
+Workers retry jobs up to 25 times with backoff by default (override per job with `queue.Attempts`, `queue.Backoff`, and `queue.Timeout`):
+
+- Return `queue.Discard(err)` to stop retrying immediately (`invalid` errors are never retried).
+- Return `queue.Snooze(time.Minute)` to re-schedule without spending an attempt (a rate-limit error with `Retry-After` behaves the same way).
+- Call `queue.AttemptOf(ctx)` inside the command and attach `queue.OnFailure` on the binding for terminal failures.
+
 ## Queue an event listener, chains, and batches
 
-`app.ON(event)` runs a listener synchronously without retries. Use `queue.When(event)` on a `.QUEUE(...)` binding to queue the listener as a retried job inside the caller's transaction:
+`app.ON(event)` runs a listener immediately without retries. Use `queue.When(event)` on a `.QUEUE(...)` binding to queue the listener inside the caller's transaction:
 
 ```go title="routes/routes.go"
 func Register(app *app.App) {
@@ -184,32 +166,11 @@ func Register(app *app.App) {
 }
 ```
 
-Pass `queue.When` twice to trigger one job from two events. Attach `queue.When` per command (not on `.Branch()`), and do not combine `ON` and `QUEUE` in the same chain.
+Pass `queue.When` twice to trigger one job from two events. Attach `queue.When` per command (not on `.Branch()`), and do not combine `ON` and `QUEUE` in one chain.
 
-- **Ordered workflows**: Build steps with `job.With(in)` and dispatch `queue.Chain(first, second).Dispatch(ctx)` so each job queues after the previous one succeeds.
+- **Ordered workflows**: Build steps with `job.With(in)` and call `queue.Chain(first, second).Dispatch(ctx)`.
 - **Parallel groups**: Use `queue.Batch` with `Then`, `Catch`, and `Finally` callbacks.
-- **Built-in delivery jobs**: [Mail](/docs/how-to/mail#send-in-the-background), [SMS](/docs/how-to/sms), and [notifications](/docs/how-to/notifications) register their own delivery jobs when a message implements `ShouldQueue() bool`.
-
-## Choose a driver
-
-When `QUEUE_DRIVER` is unset, Origo defaults to `database` if a default database is configured, and `sync` otherwise. Set it explicitly in production:
-
-- `database`: Transactional storage in PostgreSQL or SQLite.
-- `sync`: Runs synchronously on dispatch (or after commit). Ignores delays, scheduling, uniqueness, and debounce.
-- `discard`: Validates the input and drops the job.
-- `redis`: Install `github.com/go-origo/origo/queue/redis`, blank-import it in `bootstrap/bootstrap.go`, and configure `.env`:
-
-```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/queue/redis"
-```
-
-```dotenv title=".env"
-QUEUE_DRIVER=redis
-QUEUE_URL=redis://localhost:6379/0
-QUEUE_PREFIX=shop:local:
-```
-
-Give each app and environment its own `QUEUE_PREFIX`, enable Redis persistence with a no-eviction policy, and drain queues before changing drivers or prefixes. Redis dispatches after commit (not inside the SQL transaction) and does not support batches.
+- **Built-in delivery jobs**: [Mail](/docs/how-to/mail#send-in-the-background), [SMS](/docs/how-to/sms), and [notifications](/docs/how-to/notifications) queue automatically when a message implements `ShouldQueue() bool`.
 
 ## Test a dispatch
 
@@ -225,4 +186,25 @@ queuetest.AssertDispatched(t, jobs, emails.Welcome, func(in emails.WelcomeInput)
 })
 ```
 
-Call `jobs.Drain(t)` to execute recorded jobs. In a generated app, [`tests.New`](/docs/how-to/testing#start-a-generated-app) uses the `sync` driver by default; wrap options with `queuetest.Isolate` to assert dispatches instead.
+Call `jobs.Drain(t)` to run recorded jobs. In a generated app, [`tests.New`](/docs/how-to/testing#start-a-generated-app) uses the `sync` driver by default; wrap options with `queuetest.Isolate` to record dispatches instead.
+
+## Advanced: drivers (sync, discard, Redis)
+
+When `QUEUE_DRIVER` is unset, Origo defaults to `database` if a default database is configured, and `sync` otherwise. Set it explicitly in production:
+
+- `database`: Transactional storage in PostgreSQL or SQLite.
+- `sync`: Runs synchronously on dispatch (or after commit). Ignores delays, scheduling, uniqueness, and debounce.
+- `discard`: Validates input and drops the job.
+- `redis`: Install `github.com/go-origo/origo/queue/redis`, blank-import it in `bootstrap/bootstrap.go`, and configure `.env`:
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/queue/redis"
+```
+
+```dotenv title=".env"
+QUEUE_DRIVER=redis
+QUEUE_URL=redis://localhost:6379/0
+QUEUE_PREFIX=shop:local:
+```
+
+Give each app and environment its own `QUEUE_PREFIX`, enable Redis persistence with a no-eviction policy, and drain queues before changing drivers or prefixes. Redis dispatches after commit (not inside the SQL transaction) and does not support batches. See [Queue configuration](/docs/reference/configuration#queue-queueconfig).

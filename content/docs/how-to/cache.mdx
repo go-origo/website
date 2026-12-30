@@ -3,29 +3,7 @@ title: Cache values & limit calls
 description: Cache results with a TTL, acquire distributed locks, and rate-limit commands with one count across every channel.
 ---
 
-`origo/cache` is an Origo [module](/docs/how-to/modules) for key-value caching, distributed locks, and cross-channel rate limiting. Install the package, import it in `bootstrap/bootstrap.go`, and set `CACHE_*` variables in `.env` (or configure `origo.Section[cache.Config](cfg)` in `Configure`). Commands call `cache` functions with their invocation `ctx`, and `routes/routes.go` attaches `cache.Throttle` middleware to command chains.
-
-## Install
-
-```bash
-go get github.com/go-origo/origo/cache
-```
-
-Import the package in `bootstrap/bootstrap.go` so it registers as a module in every app:
-
-```go title="bootstrap/bootstrap.go"
-package bootstrap
-
-import _ "github.com/go-origo/origo/cache"
-```
-
-<Callout type="warn" title="One process">
-  The default driver, `memory`, keeps everything in the process (capped at `CACHE_MAX_ENTRIES`, default `100000`). Several instances of an app do not share values, locks, or limits, and a restart loses them. To share them, [use Redis](#share-the-cache-with-redis) or [PostgreSQL](#share-the-cache-with-postgresql).
-</Callout>
-
-## Cache a result
-
-`cache.Remember` returns the stored value or, when there is none, calls your loader function and stores its result:
+`origo/cache` caches values with a TTL, acquires distributed locks, and rate-limits commands with one count across every channel.
 
 ```go title="posts/stats.go"
 package posts
@@ -51,6 +29,28 @@ func GetStats(ctx context.Context, _ core.NoInput) (Stats, core.NoErrors) {
 	return stats, err
 }
 ```
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/cache
+```
+
+Import the package in `bootstrap/bootstrap.go` so it registers as an Origo [module](/docs/how-to/modules) in every app, then set `CACHE_*` variables in `.env` (or configure `origo.Section[cache.Config](cfg)` in `Configure`):
+
+```go title="bootstrap/bootstrap.go"
+package bootstrap
+
+import _ "github.com/go-origo/origo/cache"
+```
+
+<Callout type="warn" title="One process">
+  The default driver, `memory`, keeps everything in the process (capped at `CACHE_MAX_ENTRIES`, default `100000`). Several instances of an app do not share values, locks, or limits, and a restart loses them. To share them, [use Redis](#share-the-cache-with-redis) or [PostgreSQL](#share-the-cache-with-postgresql).
+</Callout>
+
+## Cache a result
+
+`cache.Remember` returns the stored value or, when there is none, calls your loader function and stores its result.
 
 - Concurrent calls for the same key share one load. If the first caller is canceled, a waiting caller loads instead.
 - An error from the loader is returned and not stored.
@@ -188,7 +188,7 @@ app.HTTP("POST /export").
 
 ```go title="routes/routes.go"
 type planCaller struct {
-	User auth.User `ext:"auth"`
+	User models.User `ext:"auth"`
 }
 
 func byPlan(_ context.Context, in planCaller) (string, []cache.Limit) {
@@ -261,7 +261,7 @@ type Session struct {
 }
 
 type InvalidCredentials struct {
-	core.Unauthorized[InvalidCredentials] `message:"invalid credentials"`
+	core.Unauthenticated[InvalidCredentials] `message:"invalid credentials"`
 }
 
 var loginLimit = cache.Limit{Max: 5, Per: 15 * time.Minute}

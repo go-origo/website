@@ -3,15 +3,36 @@ title: HTTP client
 description: Call external APIs with named clients, typed JSON, safe URL templates, streaming multipart uploads, retries, hooks, redirect safety, and offline testing with httpclienttest.
 ---
 
-`origo/httpclient` is Origo's outbound HTTP [module](/docs/how-to/modules) built on `net/http`. It manages a shared HTTP/2 connection pool (`MaxIdleConnsPerHost: 64`), validates named clients at startup, and closes idle connections on shutdown. Configure default timeouts in `.env`, register named clients in `bootstrap/bootstrap.go` inside `Configure`, and call `httpclient.Get` or `httpclient.Use` from commands in `<domain>/*.go` with `ctx`.
+`origo/httpclient` is an outbound HTTP [module](/docs/how-to/modules) built on `net/http` that shares an HTTP/2 connection pool (`MaxIdleConnsPerHost: 64`), validates named clients at startup, and closes idle connections on shutdown.
 
-## Install and configure defaults
+Call `httpclient.GetJSON` inside a command with `ctx` to fetch and decode a JSON response:
+
+```go title="repos/stars.go"
+package repos
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/httpclient"
+)
+
+type Repo struct {
+	Stars int `json:"stargazers_count"`
+}
+
+func Stars(ctx context.Context, _ core.NoInput) (Repo, core.NoErrors) {
+	return httpclient.GetJSON[Repo](ctx, "https://api.github.com/repos/acme/shop")
+}
+```
+
+## Install
 
 ```bash
 go get github.com/go-origo/origo/httpclient
 ```
 
-Defaults apply to every attempt unless overridden by a named client or per-request option:
+Importing `origo/httpclient` registers the module automatically. Configure default timeouts and user agent in `.env` (they apply to every attempt unless overridden by a named client or per-request option):
 
 ```dotenv title=".env"
 HTTPCLIENT_TIMEOUT=30s
@@ -28,25 +49,6 @@ HTTPCLIENT_USER_AGENT=acme/1.0
 Every call requires a `ctx` from an Origo invocation (a command, middleware, or `origotest`). Passing `context.Background()` fails so requests never silently bypass the app's pool, config, or test fake.
 
 See [HTTP client configuration](/docs/reference/configuration#httpclient-httpclientconfig) for every field.
-
-## Request lifecycle
-
-```mermaid
-flowchart LR
-    Call["httpclient.Use(name)<br/>+ per-request options"] --> Resolve["Resolve BaseURL,<br/>URLParameters & Query"]
-    Resolve --> Hooks["BeforeSending hooks<br/>(per attempt)"]
-    Hooks --> Attempt["Send attempt<br/>ConnectTimeout + Timeout<br/>within TotalTimeout"]
-    Attempt --> Redirect{"3xx Redirect?"}
-    Redirect -->|"Cross-origin"| Strip["Strip Authorization, Cookie,<br/>Referer & custom headers"]
-    Strip --> CheckRedir["CheckRedirect policy<br/>(default max 10)"]
-    CheckRedir --> Attempt
-    Redirect -->|"Final response"| After["AfterResponse hooks"]
-    After --> Check{"2xx or<br/>no EnsureSuccessful?"}
-    Check -->|"Yes"| OK["Return *Response / T"]
-    Check -->|"No / ConnErr"| Retry{"Retry enabled &<br/>RetryWhen true?"}
-    Retry -->|"Yes (wait max backoff, Retry-After)"| Hooks
-    Retry -->|"No"| Err["StatusError / ConnectionError<br/>(429, 503, conn → HTTP 503)"]
-```
 
 ## Make requests and decode typed JSON
 
@@ -329,6 +331,38 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 - On HTTP `429` or `503`, `httpclient` parses `Retry-After` (both delay seconds and HTTP-date, using `core.Now(ctx)` so tests with a fake clock work accurately) and waits `max(backoff, Retry-After)`. If `Retry-After` exceeds the remaining `TotalTimeout` or `Timeout`, the request fails immediately instead of stalling.
 - `Retry` applies to every HTTP method, including `POST`. Always attach an `Idempotency-Key` header when retrying mutating requests.
 
+## Errors, logging, and URL redaction
+
+Three typed errors cover every failure mode:
+
+| Error type | When returned | Default channel response | Notes |
+| --- | --- | --- | --- |
+| `*httpclient.ConnectionError` | DNS, TCP, TLS, timeout, canceled context | HTTP `503` (`upstream_unavailable`) | `.Timeout()` reports whether a client timeout fired |
+| `*httpclient.StatusError` | Non-2xx with `EnsureSuccessful`, `Retry`, or `*JSON[T]` | `429` / `503` → HTTP `503`; all other statuses → HTTP `500` | `.Permanent()` is `true` for 4xx except `408`, `409`, `429` (used by `origo/queue`) |
+| `*httpclient.DecodeError` | `Response.JSON[T]()` fails | HTTP `500` | Reports byte offset and Go type without quoting sensitive body text |
+
+Upstream `404` or `401` errors map to `500` instead of leaking as your own API's `404` or `401`. Convert them into a declared domain error where meaningful:
+
+```go title="repos/show.go"
+type RepoAlreadyExists struct {
+	Name string `json:"name"`
+}
+
+func mapStatusError(err error, owner, name string) error {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		switch status.Response.Status {
+		case http.StatusNotFound:
+			return RepoNotFound{Owner: owner, Name: name}
+		case http.StatusConflict:
+			return RepoAlreadyExists{Name: name}
+		}
+	}
+	return err
+}
+```
+
+Every attempt emits a `DEBUG` log (`method`, `url`, `status`/`error`, `duration_ms`), and requests ending as unavailable emit a `WARN` log. Query strings, credentials, and request or response bodies are never logged or included in error strings. If an API puts a token in the URL path (such as Slack or Discord incoming webhooks), chain `.RedactURL()` so errors and logs keep only `scheme://host`.
+
 ## Hooks: `BeforeSending` and `AfterResponse`
 
 Use `BeforeSending` to sign every attempt (for example HMAC signatures) or add per-attempt headers, and `AfterResponse` to record metrics or inspect rate-limit headers across every response (including retried attempts):
@@ -363,38 +397,6 @@ Configure: func(cfg *origo.Config, env *origo.Env) {
 
 Returning an error from `BeforeSending` aborts the request immediately without retrying. Redirect hops do not re-run `BeforeSending`.
 
-## Errors, logging, and URL redaction
-
-Three typed errors cover every failure mode:
-
-| Error type | When returned | Default channel response | Notes |
-| --- | --- | --- | --- |
-| `*httpclient.ConnectionError` | DNS, TCP, TLS, timeout, canceled context | HTTP `503` (`upstream_unavailable`) | `.Timeout()` reports whether a client timeout fired |
-| `*httpclient.StatusError` | Non-2xx with `EnsureSuccessful`, `Retry`, or `*JSON[T]` | `429` / `503` → HTTP `503`; all other statuses → HTTP `500` | `.Permanent()` is `true` for 4xx except `408`, `409`, `429` (used by `origo/queue`) |
-| `*httpclient.DecodeError` | `Response.JSON[T]()` fails | HTTP `500` | Reports byte offset and Go type without quoting sensitive body text |
-
-Upstream `404` or `401` errors map to `500` instead of leaking as your own API's `404` or `401`. Convert them into a declared domain error where meaningful:
-
-```go title="repos/show.go"
-type RepoAlreadyExists struct {
-	Name string `json:"name"`
-}
-
-func mapStatusError(err error, owner, name string) error {
-	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
-		switch status.Response.Status {
-		case http.StatusNotFound:
-			return RepoNotFound{Owner: owner, Name: name}
-		case http.StatusConflict:
-			return RepoAlreadyExists{Name: name}
-		}
-	}
-	return err
-}
-```
-
-Every attempt emits a `DEBUG` log (`method`, `url`, `status`/`error`, `duration_ms`), and requests ending as unavailable emit a `WARN` log. Query strings, credentials, and request or response bodies are never logged or included in error strings. If an API puts a token in the URL path (such as Slack or Discord incoming webhooks), chain `.RedactURL()` so errors and logs keep only `scheme://host`.
-
 ## Redirects, custom transports, and SSRF safety
 
 When a redirect changes scheme, host, or port, `httpclient` strips `Authorization`, `Cookie`, `Referer`, `X-Api-Key`, and all custom headers, keeping only content headers (`Accept`, `Accept-Encoding`, `Accept-Language`, `Content-Encoding`, `Content-Language`, `Content-Type`, `Range`, `User-Agent`).
@@ -413,6 +415,25 @@ Configure: func(cfg *origo.Config, _ *origo.Env) {
 Pass a custom `*http.Transport` (for corporate proxies, mutual TLS client certificates, or SSRF-safe dialers) via `.Transport(rt)` on a named client in `Configure` so connections are reused rather than created per request.
 
 `httpclient` follows any URL it is given, including private IPs (`http://localhost:6379`) and cloud metadata endpoints (`169.254.169.254`). If your app fetches URLs supplied by users, install a custom `Transport` whose `DialContext` blocks private, loopback, and link-local addresses at dial time (not just on URL parse). For customer webhooks, use [`origo/webhook`](/docs/how-to/webhook), which enforces this automatically.
+
+## Request lifecycle
+
+```mermaid
+flowchart LR
+    Call["httpclient.Use(name)<br/>+ per-request options"] --> Resolve["Resolve BaseURL,<br/>URLParameters & Query"]
+    Resolve --> Hooks["BeforeSending hooks<br/>(per attempt)"]
+    Hooks --> Attempt["Send attempt<br/>ConnectTimeout + Timeout<br/>within TotalTimeout"]
+    Attempt --> Redirect{"3xx Redirect?"}
+    Redirect -->|"Cross-origin"| Strip["Strip Authorization, Cookie,<br/>Referer & custom headers"]
+    Strip --> CheckRedir["CheckRedirect policy<br/>(default max 10)"]
+    CheckRedir --> Attempt
+    Redirect -->|"Final response"| After["AfterResponse hooks"]
+    After --> Check{"2xx or<br/>no EnsureSuccessful?"}
+    Check -->|"Yes"| OK["Return *Response / T"]
+    Check -->|"No / ConnErr"| Retry{"Retry enabled &<br/>RetryWhen true?"}
+    Retry -->|"Yes (wait max backoff, Retry-After)"| Hooks
+    Retry -->|"No"| Err["StatusError / ConnectionError<br/>(429, 503, conn → HTTP 503)"]
+```
 
 ## Test API calls offline with `httpclienttest`
 

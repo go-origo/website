@@ -3,19 +3,9 @@ title: Sign in with Google, GitHub or Microsoft
 description: Try a local OAuth login, handle the callback and link a provider to an existing account.
 ---
 
-`origo/auth/social` is an Origo module that signs users in with Google, GitHub, Microsoft, or custom OAuth 2.0 and OpenID Connect providers on top of `origo/auth` and `origo/session`. With `auth.Auth` embedded in `app/app.go`, configure provider credentials in `.env` (or `bootstrap/bootstrap.go`), write the redirect and callback commands under `<domain>/`, and bind both routes publicly in `routes/routes.go`.
+`origo/auth/social` signs users in with Google, GitHub, Microsoft, or custom OAuth 2.0 and OpenID Connect providers on top of `origo/auth` and `origo/session`.
 
-## Install
-
-```bash
-go get github.com/go-origo/origo/auth/social
-```
-
-Importing `github.com/go-origo/origo/auth/social` registers the `social` [module](/docs/how-to/modules).
-
-## Bind the login and callback routes
-
-Two commands make a login. `social.Redirect` sends the browser to the provider, and `social.User` checks what the provider sends back and returns the user profile:
+Two commands make a login: `social.Redirect` sends the browser to the provider, and `social.User` checks what the provider sends back and returns the user profile:
 
 ```go title="accounts/social.go"
 func Google(ctx context.Context, _ core.NoInput) (core.Redirect, core.NoErrors) {
@@ -50,9 +40,15 @@ func Register(app *app.App) {
 }
 ```
 
-Link the sign-in button to `/auth/google` so the browser navigates to the provider (a page load, not a fetch). Use `auth.LoginWithTwoFactor` in the callback if your app also requires its own second factor.
+Link the sign-in button to `/auth/google` so the browser navigates to the provider (a page load, not a fetch).
 
-## Configuration
+## Install
+
+```bash
+go get github.com/go-origo/origo/auth/social
+```
+
+With `auth.Auth` embedded in `app/app.go`, importing `github.com/go-origo/origo/auth/social` registers the `social` [module](/docs/how-to/modules).
 
 On a developer's machine no account at a provider is needed. With these two variables in `.env`, every provider serves a local page of the app that asks who logs in:
 
@@ -70,11 +66,37 @@ SOCIAL_GOOGLE_CLIENT_ID=...
 SOCIAL_GOOGLE_CLIENT_SECRET=...
 ```
 
-The same naming applies to `SOCIAL_GITHUB_` and `SOCIAL_MICROSOFT_`. Set `SOCIAL_<PROVIDER>_REDIRECT_URI` for another callback URL, `SOCIAL_GITHUB_URL` for a GitHub Enterprise Server, and `SOCIAL_MICROSOFT_TENANT` for who may log in with Microsoft. To add other providers, set `origo.Section[social.Config](cfg).Providers` inside `Configure` in `bootstrap/bootstrap.go`.
-
-## Finding the user
+## Find and link users
 
 Keep `Profile.Provider` and `Profile.ID` with the account, and look users up by that pair. Never log in to an existing account because the email matches: whoever can make a provider claim an address that is not theirs (such as the administrator of any Microsoft organization) would take over the account. `VerifiedEmail` is not enough on its own either: an attacker can register in your app first with the victim's address and a password, then wait for the victim to log in with a provider into the account the attacker controls. When an account with the address already exists, ask the user to log in the usual way first and link the provider from there.
+
+Use `auth.LoginWithTwoFactor` in the callback instead of `auth.Login` if your app also requires its own second factor.
+
+## Configure other providers
+
+The same environment naming applies to `SOCIAL_GITHUB_` and `SOCIAL_MICROSOFT_`. Set `SOCIAL_<PROVIDER>_REDIRECT_URI` for another callback URL, `SOCIAL_GITHUB_URL` for a GitHub Enterprise Server, and `SOCIAL_MICROSOFT_TENANT` for who may log in with Microsoft.
+
+To add custom OAuth 2.0 or OpenID Connect providers, set `origo.Section[social.Config](cfg).Providers` inside `Configure` in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Configure: func(cfg *origo.Config, env *origo.Env) {
+			origo.Section[social.Config](cfg).Providers = map[social.Provider]social.OAuth2{
+				"gitlab": {
+					AuthorizeURL: "https://gitlab.com/oauth/authorize",
+					TokenURL:     "https://gitlab.com/oauth/token",
+					ClientID:     env.String("SOCIAL_GITLAB_CLIENT_ID", ""),
+					ClientSecret: env.String("SOCIAL_GITLAB_CLIENT_SECRET", ""),
+					Scopes:       []string{"openid", "profile", "email"},
+					User:         social.UserInfo("https://gitlab.com/oauth/userinfo"),
+				},
+			}
+		},
+		Register: routes.Register,
+	}
+}
+```
 
 ## What is checked
 

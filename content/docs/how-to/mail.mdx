@@ -3,29 +3,7 @@ title: Send emails
 description: Send plain, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, Postmark, log, or failover mailers with attachments, named mailers, staging rerouting, and mailtest fakes.
 ---
 
-`origo/mail` is a zero-dependency Origo [module](/docs/how-to/modules) for sending plain-text, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, Postmark, log, or failover mailers. Install the package, import any extra provider drivers in `bootstrap/bootstrap.go`, configure `MAIL_*` variables in `.env` (or `origo.Section[mail.Config](cfg)` in `Configure`), and send messages from commands in `<domain>/*.go` using their invocation `ctx`.
-
-## Install
-
-```bash
-go get github.com/go-origo/origo/mail
-```
-
-Import the package in `bootstrap/bootstrap.go` (or any command package) to register the `"mail"` module in every app:
-
-```go title="bootstrap/bootstrap.go"
-package bootstrap
-
-import _ "github.com/go-origo/origo/mail"
-```
-
-<Callout type="info" title="Log driver by default">
-  Without a driver or URL, mail goes to the log. **Setting `MAIL_URL` alone selects its scheme and can send real mail.** Set `MAIL_DRIVER=log` explicitly to keep delivery local even when a URL is present. In log mode, deliveries are written to `slog` with `bcc_count` and never log raw bodies or Bcc addresses. `deploy:check` warns when `log` is active in production.
-</Callout>
-
-## Send a message
-
-Send a `mail.Message` directly from any command using its invocation `ctx`:
+`origo/mail` sends plain-text, HTML, and template-rendered emails over SMTP, Resend, Amazon SES, Postmark, log, or failover mailers.
 
 ```go title="users/welcome.go"
 package users
@@ -45,6 +23,26 @@ func sendWelcome(ctx context.Context) error {
 	})
 }
 ```
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/mail
+```
+
+Import the package in `bootstrap/bootstrap.go` (or any command package) to register `"mail"` as an Origo [module](/docs/how-to/modules) in every app, then configure `MAIL_*` variables in `.env` (or `origo.Section[mail.Config](cfg)` in `Configure`):
+
+```go title="bootstrap/bootstrap.go"
+package bootstrap
+
+import _ "github.com/go-origo/origo/mail"
+```
+
+<Callout type="info" title="Log driver by default">
+  Without a driver or URL, mail goes to the log. **Setting `MAIL_URL` alone selects its scheme and can send real mail.** Set `MAIL_DRIVER=log` explicitly to keep delivery local even when a URL is present. In log mode, deliveries are written to `slog` with `bcc_count` and never log raw bodies or Bcc addresses. `deploy:check` warns when `log` is active in production.
+</Callout>
+
+## Address recipients
 
 To separate recipients from the message body, use the immutable `Pending` builder (`mail.To`, `Cc`, `Bcc`, `Use`). Any type implementing `mail.Addresser` (`MailAddress() mail.Address`) can be passed directly:
 
@@ -133,6 +131,34 @@ err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name, VerifyURL: verifyURL
 - Use `mail.AttachFS(fsys, "docs/guide.pdf", "", "application/pdf")` to read an attachment from an `fs.FS`. Set `Inline: true` and `ContentID: "logo@acme"` for inline images.
 - Total attachment bytes are capped by `MAIL_MAX_ATTACHMENT_BYTES` (default 10 MiB, failing with `mail.ErrAttachmentTooLarge`).
 - Syntax errors in `Config.Templates` fail `Module.Validate` at startup before any request runs.
+
+## Render a view with a button
+
+Embed `order-shipped.html` at the root of `Config.Templates`, and return `mail.Message{Subject: "Shipped", View: "order-shipped", Data: order}` from `Build`. The view provides the body content while the built-in layout provides the header, footer, and inline styles:
+
+```html title="order-shipped.html"
+{{template "mail::layout" .}}
+{{define "content"}}
+<h1>Hello {{.Name}}</h1>
+{{template "mail::button" (dict "Label" "Track it" "URL" .TrackingURL)}}
+{{end}}
+```
+
+Pass an absolute URL for the button. The mailer generates a plain-text body automatically when needed. Set `MAIL_LOGO_URL` to replace the app name in the header.
+
+## Send in the background
+
+Add `ShouldQueue` to the mailable while keeping the same call to `Send`:
+
+```go title="users/welcome_mail.go"
+func (WelcomeMail) ShouldQueue() bool { return true }
+```
+
+```go title="users/welcome.go"
+err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
+```
+
+With the [queue channel](/docs/how-to/queue) enabled, `origo/mail` registers `mail.deliver` automatically. Set `MAIL_QUEUE=mail` and include `mail` in `QUEUE_QUEUES` to dedicate workers. Without the queue channel, delivery waits for the active database transaction to commit. Call `SendNow` to skip the queue for a single send. Queued email content is stored in plain text in the jobs table.
 
 ## Deliver over SMTP
 
@@ -230,6 +256,23 @@ A failed send matches `mail.ErrDelivery` and, when the provider reports a specif
 
 Use `errors.AsType[*resend.APIError](err)` to inspect the HTTP status, error name, and `RetryAfter`. With SES, the underlying AWS SDK errors remain wrapped.
 
+## Send through Postmark
+
+Import `github.com/go-origo/origo/mail/postmark` in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/mail/postmark"
+```
+
+Test requests without delivering them using Postmark's test token:
+
+```dotenv title=".env"
+MAIL_URL=postmark://POSTMARK_API_TEST
+MAIL_FROM_ADDRESS=orders@example.com
+```
+
+Replace the test token with your server token for real sends. The default message stream is `outbound`. Configure a named mailer with `?stream=broadcast` for newsletters.
+
 ## Named mailers, failover & staging rerouting
 
 Configure additional mailers with `MAIL_MAILERS` and target a specific one with `mail.Use`:
@@ -278,51 +321,6 @@ MAIL_SES_URL=ses://default?region=eu-west-1
 ```
 
 To plug in a custom provider transport, register it with `mail.RegisterDriver` and import its package, or set `Config.Transport` in `Configure`. All fields are listed in [Configuration → Mail](/docs/reference/configuration#mail-mailconfig).
-
-## Send in the background
-
-Add `ShouldQueue` to the mailable while keeping the same call to `Send`:
-
-```go title="users/welcome_mail.go"
-func (WelcomeMail) ShouldQueue() bool { return true }
-```
-
-```go title="users/welcome.go"
-err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
-```
-
-With the [queue channel](/docs/how-to/queue) enabled, `origo/mail` registers `mail.deliver` automatically. Set `MAIL_QUEUE=mail` and include `mail` in `QUEUE_QUEUES` to dedicate workers. Without the queue channel, delivery waits for the active database transaction to commit. Call `SendNow` to skip the queue for a single send. Queued email content is stored in plain text in the jobs table.
-
-## Render a view with a button
-
-Embed `order-shipped.html` at the root of `Config.Templates`, and return `mail.Message{Subject: "Shipped", View: "order-shipped", Data: order}` from `Build`. The view provides the body content while the built-in layout provides the header, footer, and inline styles:
-
-```html title="order-shipped.html"
-{{template "mail::layout" .}}
-{{define "content"}}
-<h1>Hello {{.Name}}</h1>
-{{template "mail::button" (dict "Label" "Track it" "URL" .TrackingURL)}}
-{{end}}
-```
-
-Pass an absolute URL for the button. The mailer generates a plain-text body automatically when needed. Set `MAIL_LOGO_URL` to replace the app name in the header.
-
-## Send through Postmark
-
-Import `github.com/go-origo/origo/mail/postmark` in `bootstrap/bootstrap.go`:
-
-```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/mail/postmark"
-```
-
-Test requests without delivering them using Postmark's test token:
-
-```dotenv title=".env"
-MAIL_URL=postmark://POSTMARK_API_TEST
-MAIL_FROM_ADDRESS=orders@example.com
-```
-
-Replace the test token with your server token for real sends. The default message stream is `outbound`. Configure a named mailer with `?stream=broadcast` for newsletters.
 
 ## Test with mailtest
 

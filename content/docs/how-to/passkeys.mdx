@@ -3,27 +3,9 @@ title: Sign in with a passkey
 description: Register a device, sign in without a password and confirm a sensitive action in the browser.
 ---
 
-`origo/auth/passkeys` is an Origo module that adds WebAuthn passkey registration, passwordless sign-in, and step-up confirmation on top of `origo/auth` and `origo/session`. With `auth.Auth` embedded in `app/app.go`, add the passkeys table in a database migration, set `APP_FRONTEND_URL` and `HASH_KEY` in `.env` (or tune `passkeys.Config` in `bootstrap/bootstrap.go`), write the ceremony commands under `<domain>/`, and bind their HTTP routes in `routes/routes.go`.
+`origo/auth/passkeys` adds WebAuthn passkey registration, passwordless sign-in, and step-up confirmation on top of `origo/auth` and `origo/session`.
 
-## Install
-
-```bash
-go get github.com/go-origo/origo/auth/passkeys
-```
-
-Importing `github.com/go-origo/origo/auth/passkeys` registers the `passkeys` [module](/docs/how-to/modules).
-
-## Create the table and return login options
-
-Add the passkeys table to your [migrations](/docs/how-to/database/migrations):
-
-```go title="database/migrations/migrations.go"
-var Migrations = []migrate.Migration{
-	{Name: "2026_12_28_100000_create_passkeys_table", Run: passkeys.CreateTable},
-}
-```
-
-Each browser ceremony has two commands: the first returns options for `navigator.credentials`, and the second verifies the credential the browser sends back.
+Each browser ceremony takes two commands: the first returns options for `navigator.credentials`, and the second verifies the credential the browser sends back:
 
 ```go title="account/passkeys.go"
 func LoginOptions(ctx context.Context, _ core.NoInput) (passkeys.Options, core.NoErrors) {
@@ -46,7 +28,43 @@ func Login(ctx context.Context, in LoginInput) (models.User, core.NoErrors) {
 }
 ```
 
-`RegisterOptions` and `Register` add a passkey to the logged-in user in the same way, `ConfirmOptions` and `Confirm` let a passkey stand in for the password check of `auth.Auth.RequirePassword`, and `Delete` removes a passkey:
+Bind both routes publicly in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Public().HTTP("GET /passkeys/login/options").Command(account.LoginOptions)
+	app.Public().HTTP("POST /passkeys/login").Command(account.Login)
+}
+```
+
+## Install
+
+```bash
+go get github.com/go-origo/origo/auth/passkeys
+```
+
+With `auth.Auth` embedded in `app/app.go`, importing `github.com/go-origo/origo/auth/passkeys` registers the `passkeys` [module](/docs/how-to/modules).
+
+Add the passkeys table to your [migrations](/docs/how-to/database/migrations):
+
+```go title="database/migrations/migrations.go"
+var Migrations = []migrate.Migration{
+	{Name: "2026_12_28_100000_create_passkeys_table", Run: passkeys.CreateTable},
+}
+```
+
+Set `APP_FRONTEND_URL` and `HASH_KEY` in `.env`:
+
+```dotenv title=".env"
+APP_FRONTEND_URL=https://app.example.com
+HASH_KEY=the output of openssl rand -base64 32
+```
+
+Devices identify a user by a handle derived from `HASH_KEY`, or from `PASSKEYS_USER_HANDLE_SECRET`. The app refuses to start without one of them.
+
+## Register and delete passkeys
+
+`RegisterOptions` and `Register` add a passkey to the logged-in user, and `Delete` removes one:
 
 ```go title="account/passkeys.go"
 type UserInput struct {
@@ -69,6 +87,32 @@ func Register(ctx context.Context, in RegisterInput) (passkeys.Passkey, core.NoE
 	return passkey, err
 }
 
+type DeleteInput struct {
+	User models.User `ext:"auth"`
+	ID   int64       `http:"path=id"`
+}
+
+func Delete(ctx context.Context, in DeleteInput) (core.NoOutput, core.NoErrors) {
+	return core.NoOutput{}, passkeys.Delete(ctx, &in.User, in.ID)
+}
+```
+
+Protect registration and deletion behind `RequirePassword()` in `routes/routes.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	secure := app.RequirePassword().Branch()
+	secure.HTTP("GET /user/passkeys/options").Command(account.RegisterOptions)
+	secure.HTTP("POST /user/passkeys").Command(account.Register)
+	secure.HTTP("DELETE /user/passkeys/{id}").Command(account.Delete)
+}
+```
+
+## Confirm a sensitive action
+
+`ConfirmOptions` and `Confirm` let a passkey stand in for the password check of `auth.Auth.RequirePassword`:
+
+```go title="account/passkeys.go"
 func ConfirmOptions(ctx context.Context, in UserInput) (passkeys.Options, core.NoErrors) {
 	options, err := passkeys.ConfirmOptions(ctx, &in.User)
 	return options, err
@@ -88,30 +132,14 @@ func Confirm(ctx context.Context, in ConfirmInput) (Status, core.NoErrors) {
 	err := passkeys.Confirm(ctx, &in.User, in.Credential)
 	return Status{Status: "passkey-confirmed"}, err
 }
-
-type DeleteInput struct {
-	User models.User `ext:"auth"`
-	ID   int64       `http:"path=id"`
-}
-
-func Delete(ctx context.Context, in DeleteInput) (core.NoOutput, core.NoErrors) {
-	return core.NoOutput{}, passkeys.Delete(ctx, &in.User, in.ID)
-}
 ```
 
-Bind the routes in `routes/routes.go` using Laravel's paths:
+Bind both confirmation routes in `routes/routes.go`:
 
 ```go title="routes/routes.go"
 func Register(app *app.App) {
-	app.Public().HTTP("GET /passkeys/login/options").Command(account.LoginOptions)
-	app.Public().HTTP("POST /passkeys/login").Command(account.Login)
 	app.HTTP("GET /passkeys/confirm/options").Command(account.ConfirmOptions)
 	app.HTTP("POST /passkeys/confirm").Command(account.Confirm)
-
-	secure := app.RequirePassword().Branch()
-	secure.HTTP("GET /user/passkeys/options").Command(account.RegisterOptions)
-	secure.HTTP("POST /user/passkeys").Command(account.Register)
-	secure.HTTP("DELETE /user/passkeys/{id}").Command(account.Delete)
 }
 ```
 
@@ -133,22 +161,13 @@ Passkeys.configure({ fetch: { credentials: "include" } });
 
 Keep the `remember` field on both verification inputs, because the client sends it even when confirming an action. Return JSON on success (not `core.NoOutput`), since the client reads a response body. Inspect `ServerError.status` to show a useful message, for example "Try another passkey" for `422` or "Wait before trying again" for `429`.
 
-## Configuration
-
-Two environment variables are needed in `.env`:
-
-```dotenv title=".env"
-APP_FRONTEND_URL=https://app.example.com
-HASH_KEY=the output of openssl rand -base64 32
-```
+## Relying party, iframes, and limits
 
 A passkey belongs to the host of `APP_FRONTEND_URL` (the relying party) and works only on pages of its origin. That choice is permanent: passkeys created for one relying party never work for another. Before registering the first passkey, set `PASSKEYS_RELYING_PARTY_ID` to `example.com` to share passkeys between `app.example.com` and other subdomains, and list each origin in `PASSKEYS_ALLOWED_ORIGINS`.
 
 A page inside a cross-origin frame cannot use passkeys by default, so another origin cannot trick the user into signing in there. To allow it, list the embedding origin in `PASSKEYS_ALLOWED_TOP_ORIGINS`. The frame's `allow` attribute also needs `publickey-credentials-get`, plus `publickey-credentials-create` to register a passkey. In a cross-site frame, browsers send the session cookie only with `SESSION_SAME_SITE=none`, and browsers that block third-party cookies require `SESSION_PARTITIONED_COOKIE=true`.
 
 Guests on one network share a limit of six calls per minute, which is three logins (or fewer with autofill, where each login page open takes a call). If many users share one network, such as an office, raise `passkeys.Config.GuestThrottle` in `bootstrap/bootstrap.go`.
-
-Devices identify a user by a handle derived from `HASH_KEY`, or from `PASSKEYS_USER_HANDLE_SECRET`. The app refuses to start without one of them.
 
 The challenge between the two steps lives in the session, which must reach the frontend's requests: send them with credentials to an API on the same site (such as `api.example.com` for `app.example.com`). Because of that, passkey commands work on HTTP only.
 

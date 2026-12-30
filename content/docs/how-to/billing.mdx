@@ -3,15 +3,43 @@ title: Sell a subscription
 description: Start a hosted checkout, check access in a command, and handle renewals with signed webhooks.
 ---
 
-`origo/billing` is an [extension](/docs/explanation/extensions) and [module](/docs/how-to/modules) that sells subscriptions and one-time payments through a payment provider: hosted checkouts, customer portals, invoices, and a database copy of subscriptions kept up to date by signed webhooks. Wire it by embedding `billing.Billing[App, models.User]` in `app/app.go`, registering `billing.CreateTables` in `migrations/migrations.go`, binding `billing.Webhook()` in `routes/routes.go`, importing a driver in `bootstrap/bootstrap.go`, setting `BILLING_*` in `.env`, and calling `billing.For(user)` from commands.
+`origo/billing` is an [extension](/docs/explanation/extensions) and [module](/docs/how-to/modules) that sells subscriptions and one-time payments through a payment provider, keeping a database copy of subscriptions updated by signed webhooks.
+
+Call `billing.For(in.User)` inside a command to open a hosted checkout session and return `checkout.URL` for the browser:
+
+```go title="subscriptions/checkout.go"
+package subscriptions
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/billing"
+	"github.com/go-origo/origo/core"
+	"example.com/shop/models"
+)
+
+type SubscribeInput struct {
+	User models.User `ext:"auth"`
+}
+
+type CheckoutOutput struct {
+	URL string `json:"url"`
+}
+
+func Subscribe(ctx context.Context, in SubscribeInput) (CheckoutOutput, core.NoErrors) {
+	checkout, err := billing.For(in.User).NewSubscription("pro").Checkout(ctx)
+	if err != nil {
+		return CheckoutOutput{}, err
+	}
+	return CheckoutOutput{URL: checkout.URL}, nil
+}
+```
 
 ## Install
 
 ```bash
 go get github.com/go-origo/origo/billing
 ```
-
-## Choose who pays
 
 Embed `billing.Billing[App, models.User]` alongside `auth.Auth` in `app/app.go`:
 
@@ -75,37 +103,13 @@ func Register(app *app.App) {
 }
 ```
 
-Call `billing.For(in.User)` inside a command to open a checkout session. The frontend sends the browser to `checkout.URL`:
+In local development (`APP_ENV=local` or `testing`), `origo/billing` runs with its built-in fake provider. For a live provider such as [Stripe](/docs/how-to/stripe), blank-import its driver in `bootstrap/bootstrap.go` and set `BILLING_*` in `.env` (see [Providers and local development](#providers-and-local-development)).
 
-```go title="subscriptions/checkout.go"
-package subscriptions
+See [the configuration reference](/docs/reference/configuration#billing-billingconfig) for `billing.Config`.
 
-import (
-	"context"
+## Check subscription access
 
-	"github.com/go-origo/origo/billing"
-	"github.com/go-origo/origo/core"
-	"example.com/shop/models"
-)
-
-type SubscribeInput struct {
-	User models.User `ext:"auth"`
-}
-
-type CheckoutOutput struct {
-	URL string `json:"url"`
-}
-
-func Subscribe(ctx context.Context, in SubscribeInput) (CheckoutOutput, core.NoErrors) {
-	checkout, err := billing.For(in.User).NewSubscription("pro").Checkout(ctx)
-	if err != nil {
-		return CheckoutOutput{}, err
-	}
-	return CheckoutOutput{URL: checkout.URL}, nil
-}
-```
-
-A command behind `app.WithSubscription()`, or one whose input resolves the subscription via `ext:"billing"`, returns HTTP 402 to a user without an active subscription on every channel:
+A command behind `app.WithSubscription()` (or `app.WithSubscription("pro")` for specific plans), or one whose input resolves the subscription via `ext:"billing"`, returns HTTP 402 to a user without an active subscription on every channel:
 
 ```go title="reports/export.go"
 type ExportInput struct {
@@ -116,6 +120,8 @@ type DashboardInput struct {
 	Subscription *billing.Subscription `ext:"billing"` // nil without one
 }
 ```
+
+Inside a command, you can also check plan status directly with `billing.For(in.User).Subscribed(ctx, "pro")`.
 
 ## Take a one-time payment
 
@@ -180,7 +186,17 @@ func SubscribeWithTrial(ctx context.Context, in SubscribeInput) (CheckoutOutput,
 }
 ```
 
-## Without an account
+## Events
+
+`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without a queue runs after commit and is not retried when it fails. `QUEUE` requires [`queue.Queue[App]`](/docs/how-to/queue#install) embedded in `app/app.go`:
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.QUEUE("orders.fulfil", queue.When(billing.CheckoutCompleted)).Command(orders.Fulfil)
+}
+```
+
+## Providers and local development
 
 Set `APP_ENV=local` or `testing` to use the default fake provider. Open the checkout URL and choose **Pay** or **Decline**. The app serves these pages under `/billing/fake/`. For a checkout created in a CLI command, keep the HTTP server running at `BILLING_URL` (default `http://localhost:8080`). A restart restores subscriptions from the app's tables and clears fake invoices.
 
@@ -198,16 +214,35 @@ BILLING_RETURN_URL=https://app.example.com/billing
 BILLING_PRICES=pro=price_1,team=price_2
 ```
 
-## Events
+Changing the provider does not move customers: their subscriptions remain at the old provider.
 
-`CheckoutCompleted` tells the app to deliver what was bought. Put its listener on a queue: the job joins the transaction that records the checkout, while a listener without a queue runs after commit and is not retried when it fails. `QUEUE` requires [`queue.Queue[App]`](/docs/how-to/queue#install) embedded in `app/app.go`:
+## Test subscriptions with `billingtest`
 
-```go title="routes/routes.go"
-func Register(app *app.App) {
-	app.QUEUE("orders.fulfil", queue.When(billing.CheckoutCompleted)).Command(orders.Fulfil)
+`github.com/go-origo/origo/billing/billingtest` replaces the payment provider in tests and delivers signed webhooks to your app's own route before each call returns:
+
+```go title="subscriptions/checkout_test.go"
+package subscriptions_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo/auth/authtest"
+	"github.com/go-origo/origo/billing/billingtest"
+	"github.com/go-origo/origo/origotest"
+	"example.com/shop/bootstrap"
+	"example.com/shop/models"
+)
+
+func TestSubscribeGrantsAccess(t *testing.T) {
+	opts, pay := billingtest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+	user := models.User{ID: 1, Email: "ada@example.com", Name: "Ada"}
+
+	c.HTTP("GET /reports", authtest.ActingAs(t.Context(), &user)).Status(402)
+	c.HTTP("POST /subscribe", authtest.ActingAs(t.Context(), &user)).OK()
+	pay.Pay(t, user)
+	c.HTTP("GET /reports", authtest.ActingAs(t.Context(), &user)).OK()
 }
 ```
 
-Changing the provider does not move customers: their subscriptions remain at the old provider.
-
-See [the configuration reference](/docs/reference/configuration#billing-billingconfig) for `billing.Config`.
+`billingtest.Fake` also provides `Decline`, `Renew`, `FailPayment`, `CancelInPortal`, and `EndTrial` to simulate lifecycle webhooks.

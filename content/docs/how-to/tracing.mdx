@@ -3,56 +3,20 @@ title: Trace a request
 description: Follow an HTTP request through commands and SQL queries with OpenTelemetry and OTLP.
 ---
 
-`origo/tracing` is a [module](/docs/how-to/modules) that records OpenTelemetry traces for HTTP requests, commands on every channel, and SQL statements, and exports them to the terminal or an OTLP/HTTP collector. Blank-import `origo/tracing` in `bootstrap/bootstrap.go`, configure `OTEL_*` variables in `.env`, and optionally call `tracing.Start` inside commands in `<domain>/*.go` for custom spans.
+`origo/tracing` is a [module](/docs/how-to/modules) that records OpenTelemetry traces for HTTP requests, commands on every channel, and SQL statements, and exports them to the terminal or an OTLP/HTTP collector.
 
-## Install
-
-```bash
-go get github.com/go-origo/origo/tracing
-```
-
-## Print a trace locally
-
-Blank-import `origo/tracing` in `bootstrap/bootstrap.go`:
-
-```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/tracing"
-```
-
-Nothing is recorded, and no overhead is incurred, until the environment configures an exporter. For local development, print traces to the terminal:
-
-```dotenv title=".env"
-OTEL_TRACES_EXPORTER=console
-```
-
-```text
-POST /orders 201     18.2ms
-  orders.Place       17.1ms
-    INSERT orders     2.0ms
-    charge card      12.0ms
-```
-
-A span whose `End` was never called is marked `"not ended"`.
-
-In production, export traces by OTLP over HTTP to an OpenTelemetry collector or any service that accepts OTLP, such as Grafana, Sentry, or Honeycomb:
-
-```dotenv title=".env"
-OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
-OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer ...
-```
-
-You can also view the same traces locally in Jaeger without an account:
-
-```bash
-docker run --rm -p 4318:4318 -p 16686:16686 jaegertracing/jaeger
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
-```
-
-## Your own spans
-
-`tracing.Start` creates a child span around your own code. SQL statements and nested commands that run with the returned `ctx` become its children:
+HTTP requests, commands, and SQL queries are traced automatically once installed. Call `tracing.Start` inside a command to record your own child span:
 
 ```go title="orders/place.go"
+package orders
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/tracing"
+)
+
 type PlaceInput struct {
 	OrderID int64 `json:"order_id" validate:"min=1"`
 }
@@ -69,13 +33,36 @@ func Place(ctx context.Context, in PlaceInput) (PlaceOutput, core.NoErrors) {
 }
 ```
 
-To continue the trace across an outbound HTTP request to another service, inject the W3C trace context into the request headers:
+SQL statements and nested commands that run with the returned `ctx` become children of `span`.
 
-```go title="payments/charge.go"
-func attachTrace(ctx context.Context, req *http.Request) {
-	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(req.Header))
-}
+## Install
+
+```bash
+go get github.com/go-origo/origo/tracing
 ```
+
+Blank-import `origo/tracing` in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/tracing"
+```
+
+Nothing is recorded, and no overhead is incurred, until the environment configures an exporter. For local development, print traces to the terminal in `.env`:
+
+```dotenv title=".env"
+OTEL_TRACES_EXPORTER=console
+```
+
+```text
+POST /orders 201     18.2ms
+  orders.Place       17.1ms
+    INSERT orders     2.0ms
+    charge card      12.0ms
+```
+
+A span whose `End` was never called is marked `"not ended"`.
+
+See [the configuration reference](/docs/reference/configuration#tracing-tracingconfig) for `tracing.Config`.
 
 ## What is traced
 
@@ -85,11 +72,46 @@ func attachTrace(ctx context.Context, req *http.Request) {
 
 WebSocket calls, queued jobs, and scheduled jobs start new traces. HTTP and gRPC requests can continue an incoming W3C `traceparent`, including its sampling decision. Set `OTEL_IGNORE_INCOMING_TRACES=true` on public services, or `false` when you trust the caller; leaving it unset triggers a `deploy:check` warning.
 
+## Export to OTLP and Jaeger
+
+In production, export traces by OTLP over HTTP to an OpenTelemetry collector or any service that accepts OTLP, such as Grafana, Sentry, or Honeycomb:
+
+```dotenv title=".env"
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
+OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer ...
+```
+
+You can also view the same traces locally in Jaeger without an account:
+
+```bash
+docker run --rm -p 4318:4318 -p 16686:16686 jaegertracing/jaeger
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+## Propagate traces to outbound requests
+
+To continue the trace across an outbound HTTP request to another service, inject the W3C trace context into the request headers:
+
+```go title="payments/charge.go"
+package payments
+
+import (
+	"context"
+	"net/http"
+
+	"go.opentelemetry.io/otel/propagation"
+)
+
+func attachTrace(ctx context.Context, req *http.Request) {
+	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(req.Header))
+}
+```
+
 ## What leaves the app
 
 Spans never include bound SQL values, command input, headers, or raw paths, and SQL literals and comments are stripped from statement text. A failed span records the class of its error: the `SQLSTATE` of a database error, or the Go type of any other error. Only an error constructed solely from `errors.New` and `fmt.Errorf` keeps its message. Keep secrets and personal data out of those messages and out of attributes passed to `tracing.Start`, and wrap errors with `%w` rather than `%v` (`%v` copies the underlying text, including URLs or values it quotes, into your message). Libraries that build errors with `fmt.Errorf`, such as a failed `Scan` in `database/sql`, are exported the same way.
 
-## Environment
+## Environment and export behavior
 
 The variable names follow OpenTelemetry conventions. When `origo.Options.EnvPrefix` is set, these variables take that prefix like every other app variable:
 
@@ -110,6 +132,26 @@ Other standard OpenTelemetry variables (such as `OTEL_EXPORTER_OTLP_TIMEOUT` or 
 
 Traces are exported in the background so a slow or unreachable collector never slows a request. A failed export drops its spans and logs a warning at most once per minute. If the collector cannot keep up with traffic, spans are dropped silently once `OTEL_BSP_MAX_QUEUE_SIZE` (2048 by default) are queued; raise the queue size or reduce volume with `OTEL_TRACES_SAMPLER`. On shutdown, the app waits up to 5 seconds for pending spans, or 1 second after a CLI command.
 
-Tests inspect spans with `origo/tracing/tracingtest`.
+## Test spans with `tracingtest`
 
-See [the configuration reference](/docs/reference/configuration#tracing-tracingconfig) for `tracing.Config`.
+`github.com/go-origo/origo/tracing/tracingtest` records every ended span in memory instead of exporting it:
+
+```go title="orders/place_test.go"
+package orders_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo/origotest"
+	"github.com/go-origo/origo/tracing/tracingtest"
+	"example.com/shop/bootstrap"
+)
+
+func TestPlaceRecordsSpan(t *testing.T) {
+	opts, spans := tracingtest.Isolate(bootstrap.Options())
+	c := origotest.New(t, opts)
+
+	c.HTTP("POST /orders", origotest.JSON(map[string]any{"order_id": 42})).OK()
+	tracingtest.AssertSpan(t, spans, "charge card", "order", 42)
+}
+```

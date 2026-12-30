@@ -277,18 +277,17 @@ func TestGreetAcrossChannels(t *testing.T) {
 	client := origotest.New(t, options())
 
 	// Missing API key fails on HTTP with 401
-	client.HTTP("POST", "/v1/greet").
-		JSON(map[string]any{"name": "Ada"}).
-		ExpectStatus(401)
+	client.HTTP("POST /v1/greet",
+		origotest.JSON(map[string]any{"name": "Ada"}),
+	).Status(401)
 
 	// Valid key succeeds on both HTTP and CLI
-	client.HTTP("POST", "/v1/greet").
-		Header("X-API-Key", "secret-ada").
-		JSON(map[string]any{"name": "Ada"}).
-		ExpectStatus(200)
+	client.HTTP("POST /v1/greet",
+		origotest.Header("X-API-Key", "secret-ada"),
+		origotest.JSON(map[string]any{"name": "Ada"}),
+	).Status(200)
 
-	client.CLI("app", "greet", "--api-key", "secret-ada", "--name", "Ada").
-		ExpectExit(0)
+	client.CLI("app", "greet", "--api-key", "secret-ada", "--name", "Ada").OK()
 }
 ```
 

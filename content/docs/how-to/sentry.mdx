@@ -3,46 +3,9 @@ title: Report errors to Sentry
 description: Send unexpected failures to Sentry, filter events, and flush pending reports at shutdown.
 ---
 
-`origo/sentry` is a [module](/docs/how-to/modules) that forwards unexpected command errors, panics, failed jobs, and `origo.Report` calls to Sentry or any Sentry-compatible server (such as GlitchTip or Bugsink). Blank-import `origo/sentry` in `bootstrap/bootstrap.go`, set `SENTRY_DSN` in `.env`, optionally customize `sentry.Config` in `Configure`, and call `origo.Report` in commands for errors you handle yourself.
+`origo/sentry` is a [module](/docs/how-to/modules) that forwards unexpected command errors, panics, failed jobs, and `origo.Report` calls to Sentry or any Sentry-compatible server (such as GlitchTip or Bugsink).
 
-## Install
-
-```bash
-go get github.com/go-origo/origo/sentry
-```
-
-## Connect the app
-
-Blank-import the module in `bootstrap/bootstrap.go` and set `SENTRY_DSN` in `.env`:
-
-```go title="bootstrap/bootstrap.go"
-import _ "github.com/go-origo/origo/sentry"
-```
-
-```dotenv title=".env"
-# Leave empty locally so errors stay in the log.
-SENTRY_DSN=https://key@o1.ingest.sentry.io/2
-```
-
-The module sends everything passed to `origo.Config.Errors.Report`: undeclared errors and panics from commands on every channel, the error that ends a job, errors passed to `origo.Report`, and surrounding failures listed under `origo.Errors`. Errors dropped by `origo.Config.Errors.Ignore` are not sent. Scheduled job errors in an app that sets `cron.Config.OnError` are not sent automatically because `OnError` takes them over; call `origo.Report` there if you want them reported. A retried queue job is reported when it is given up, and also on its first failure when `QUEUE_REPORT_FIRST_FAILURE=true`.
-
-## What an event holds
-
-Each event carries the error message, the types of any wrapped errors, the stack trace of a panic or `origo.Report` call, and the tags `command`, `channel`, `request_id`, and (for queued jobs) `job`. The SDK adds the host name, Go version, and program modules. Events never include command input, request bodies, headers, cookies, query strings, client IP addresses, or user data.
-
-Wrapped error messages are excluded because Origo hides them on purpose (for example, a failed SQL statement may quote a user value). The outer error's own message is sent as-is, so keep sensitive values out of it and out of `fmt.Errorf` messages, or scrub it in `sentry.Config.BeforeSend` (where the hint holds the original error).
-
-Events from the same command whose innermost errors share a type (and error code, such as an `errno` or `SQLSTATE`, when present) are grouped into one issue. Errors created with `errors.New` or `fmt.Errorf` and panics have no distinguishing type, so Sentry groups them by stack and message by default. Set `Event.Fingerprint` in `sentry.Config.BeforeSend` to customize grouping.
-
-## Delivery
-
-Events are sent in the background so a slow or unreachable server never delays or fails a request; events are dropped when too many are queued. When the app closes, it waits at most 2 seconds to flush pending events.
-
-See [the configuration reference](/docs/reference/configuration#sentry-sentryconfig) for `sentry.Config`.
-
-## Report a handled failure
-
-If a command recovers from an error (for example by serving cached data), report the underlying error explicitly with `origo.Report`:
+Undeclared errors and panics returned from commands are reported automatically once installed. When a command recovers from an error itself (for example by serving cached data), report the underlying error explicitly with `origo.Report`:
 
 ```go title="catalog/show.go"
 package catalog
@@ -74,4 +37,41 @@ func Show(ctx context.Context, _ core.NoInput) (Catalog, core.NoErrors) {
 }
 ```
 
+## Install
+
+```bash
+go get github.com/go-origo/origo/sentry
+```
+
+Blank-import `origo/sentry` in `bootstrap/bootstrap.go` and set `SENTRY_DSN` in `.env`:
+
+```go title="bootstrap/bootstrap.go"
+import _ "github.com/go-origo/origo/sentry"
+```
+
+```dotenv title=".env"
+# Leave empty locally so errors stay in the log.
+SENTRY_DSN=https://key@o1.ingest.sentry.io/2
+```
+
+See [the configuration reference](/docs/reference/configuration#sentry-sentryconfig) for `sentry.Config`.
+
+## What is reported
+
+The module sends everything passed to `origo.Config.Errors.Report`: undeclared errors and panics from commands on every channel, the error that ends a job, errors passed to `origo.Report`, and surrounding failures listed under `origo.Errors`. Errors dropped by `origo.Config.Errors.Ignore` are not sent.
+
+Scheduled job errors in an app that sets `cron.Config.OnError` are not sent automatically because `OnError` takes them over; call `origo.Report` there if you want them reported. A retried queue job is reported when it is given up, and also on its first failure when `QUEUE_REPORT_FIRST_FAILURE=true`.
+
 For failures you return from a command, let the command pipeline report them automatically. Use `cfg.Errors.Ignore` in `bootstrap/bootstrap.go` to exclude an error before logging, or `cfg.Errors.Report` to forward errors to your own service.
+
+## What an event holds
+
+Each event carries the error message, the types of any wrapped errors, the stack trace of a panic or `origo.Report` call, and the tags `command`, `channel`, `request_id`, and (for queued jobs) `job`. The SDK adds the host name, Go version, and program modules. Events never include command input, request bodies, headers, cookies, query strings, client IP addresses, or user data.
+
+Wrapped error messages are excluded because Origo hides them on purpose (for example, a failed SQL statement may quote a user value). The outer error's own message is sent as-is, so keep sensitive values out of it and out of `fmt.Errorf` messages, or scrub it in `sentry.Config.BeforeSend` (where the hint holds the original error).
+
+## Grouping and delivery
+
+Events from the same command whose innermost errors share a type (and error code, such as an `errno` or `SQLSTATE`, when present) are grouped into one issue. Errors created with `errors.New` or `fmt.Errorf` and panics have no distinguishing type, so Sentry groups them by stack and message by default. Set `Event.Fingerprint` in `sentry.Config.BeforeSend` to customize grouping.
+
+Events are sent in the background so a slow or unreachable server never delays or fails a request; events are dropped when too many are queued. When the app closes, it waits at most 2 seconds to flush pending events.

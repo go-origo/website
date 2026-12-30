@@ -3,17 +3,7 @@ title: Keep browser sessions
 description: Keep data between HTTP requests, rotate the session ID at login, flash a message and share sessions across instances with a database or Redis.
 ---
 
-`origo/session` is an Origo module that keeps per-browser data across HTTP requests and exposes a read-only snapshot on WebSocket connections. Importing `github.com/go-origo/origo/session` registers the module and attaches its HTTP middleware automatically; choose a store in `.env` and `bootstrap/bootstrap.go`, then read and write session values through `ctx` in commands under `<domain>/`.
-
-## Install
-
-```bash
-go get github.com/go-origo/origo/session
-```
-
-The default driver keeps sessions in memory, so a restart ends them.
-
-## Read and write a value
+`origo/session` keeps per-browser data across HTTP requests and exposes a read-only snapshot on WebSocket connections.
 
 Call `session.Put` in a command to save data, and `session.ValueOr` to read it back on a later request from the same browser:
 
@@ -45,6 +35,14 @@ A new visitor gets a cookie only when you store something. The middleware loads 
   A [stream](/docs/how-to/http-openapi) sends the headers with its first item. Later writes such as <code>Put</code> are dropped and logged. <code>SetUser</code>, <code>Regenerate</code> and <code>Invalidate</code> return <code>session.ErrCommitted</code>.
 </Callout>
 
+## Install
+
+```bash
+go get github.com/go-origo/origo/session
+```
+
+Importing `github.com/go-origo/origo/session` registers the module and attaches its HTTP middleware automatically. The default driver keeps sessions in memory, so a restart ends them. To share sessions across instances, [choose a store](#choose-a-store).
+
 ## Log in and out
 
 After checking credentials, pass the user's ID as a string to `session.SetUser`:
@@ -65,8 +63,6 @@ func Login(ctx context.Context, in LoginInput) (core.NoOutput, core.NoErrors) {
 `SetUser` rotates the session ID and restarts the absolute lifetime. Read the user ID back with `session.UserID(ctx)` (empty for a guest). To log out, return the error from `session.Invalidate(ctx)`. Use `session.Regenerate(ctx)` to change the ID without changing the user, `session.DestroyOtherSessions(ctx, userID)` after a password change to delete the user's other server-side sessions (on stores implementing `session.UserSessions`, such as `session/database`) and close their WebSocket connections, and `session.DestroyUserSessions(ctx, userID)` to end all sessions and WebSocket connections of a user from any app context (such as a password reset, CLI command, or admin action without a request session). For full login flows, remember cookies, request guards, policies, password reset, and email verification, see [Authenticate & authorize users](/docs/how-to/auth).
 
 By default a session expires after two hours of inactivity or 24 hours from creation or login, whichever comes first. The cookie is `Secure` and `HttpOnly`, with `SameSite=Lax`.
-
-An unsafe cross-origin request carrying the session cookie gets a `403` by default. Without the cookie it runs without a session, so `SetUser` returns `session.ErrNoSession`. To trust a frontend on another origin, set `session.Config.CrossOrigin` inside `Configure` in `bootstrap/bootstrap.go`. If you also set `web.Config.CrossOrigin`, both checks apply.
 
 ## Show a message once
 
@@ -116,10 +112,6 @@ With `SESSION_DRIVER=cookie`, the browser holds the encrypted data. Generate a k
 
 See [Session configuration](/docs/reference/configuration#session-sessionconfig) for the other settings.
 
-## Read a session over WebSocket
-
-A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, Origo checks expiry and, for server-side stores, whether the session still exists. When the session ends (by logout, ID rotation, or expiry), the connection [closes with code `1008`](/docs/how-to/websocket#close-connections-when-access-ends). With the `cookie` driver, a connection opened with a copied cookie ends only when the session expires. A failed store read hides the session for that call only. `SetUser`, `Regenerate`, and `Invalidate` return `session.ErrReadOnly` on a read-only session.
-
 ## Test a session
 
 Use `sessiontest.NewBrowser(c)` from `github.com/go-origo/origo/session/sessiontest` to keep cookies between requests of an [origotest client](/docs/how-to/testing). For a direct `Call`, pass a session in `ctx`:
@@ -141,3 +133,11 @@ func TestLogin(t *testing.T) {
 	sessiontest.AssertRegenerated(ctx, t)
 }
 ```
+
+## Cross-origin requests
+
+An unsafe cross-origin request carrying the session cookie gets a `403` by default. Without the cookie it runs without a session, so `SetUser` returns `session.ErrNoSession`. To trust a frontend on another origin, set `session.Config.CrossOrigin` inside `Configure` in `bootstrap/bootstrap.go`. If you also set `web.Config.CrossOrigin`, both checks apply.
+
+## Read a session over WebSocket
+
+A [WebSocket](/docs/how-to/websocket) call sees a read-only snapshot from the handshake. Before each call and subscription authorization, Origo checks expiry and, for server-side stores, whether the session still exists. When the session ends (by logout, ID rotation, or expiry), the connection [closes with code `1008`](/docs/how-to/websocket#close-connections-when-access-ends). With the `cookie` driver, a connection opened with a copied cookie ends only when the session expires. A failed store read hides the session for that call only. `SetUser`, `Regenerate`, and `Invalidate` return `session.ErrReadOnly` on a read-only session.

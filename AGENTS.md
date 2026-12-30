@@ -8,7 +8,12 @@ Judge every page by how it reads to someone seeing Origo for the first time. Acc
 
 ### 1. Explain the framework, not a demo app
 
-- **Start with the mental model.** Before showing syntax, say in one to three plain sentences what the concept or package does, why it exists in Origo, and how it fits with the four core pieces: Commands, Channels, Modules, and Extensions.
+- **Follow the five-step order on every package and channel guide:**
+  1. **What it is for**, in one plain sentence.
+  2. **The smallest example that works:** show the core usage first (for example, `User models.User` `` `ext:"auth"` `` in a command) before installation, migrations, keys, or flowcharts.
+  3. **Install & wire steps** (`go get`, import in `bootstrap/bootstrap.go`, embed extension in `app/app.go` if needed, `.env`).
+  4. **One feature at a time**, starting with the most common ones.
+  5. **Advanced options and internals** at the end (or on their own page).
 - **Cut code that is not about Origo.** Examples exist only to show an Origo API. Do not add `sync.Mutex`, slice-search loops, fake in-memory repositories, or realistic business logic. If a command needs data to return, use a two-line literal or a tiny stub so every line on screen is about Origo.
 - **Introduce one concept at a time.** Do not introduce authentication, resolvers, or extensions before the reader has seen a plain command run.
 

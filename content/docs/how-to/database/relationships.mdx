@@ -3,7 +3,47 @@ title: Load relationships
 description: Declare belongs_to, has_one, has_many, and many-to-many relationships, eager-load them without N+1 queries, filter by them, and link records.
 ---
 
-Relationships in `database/model` are declared with `model:"..."` struct tags on models in `models/`. Origo never lazy-loads relationships when you read a struct field: commands in `<domain>/*.go` explicitly eager-load, count, filter, or link related rows through `model.Query` and `ctx`.
+Declare relationships between models with `model:"..."` struct tags and explicitly eager-load, count, filter, or link related rows through `model.Query`.
+
+Tag a related field on your model and pass its name to `With`:
+
+```go title="models/post.go"
+package models
+
+type User struct {
+	ID   int64
+	Name string
+}
+
+type Post struct {
+	ID     int64
+	UserID int64
+	Title  string
+	User   *User `model:"belongs_to"` // posts.user_id -> users.id
+}
+```
+
+```go title="posts/list.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/database/model"
+
+	"example.com/blog/models"
+)
+
+func ListWithAuthors(ctx context.Context) ([]models.Post, error) {
+	return model.Query[models.Post]().
+		With("user").
+		OrderByDesc("id").
+		Limit(20).
+		Get(ctx)
+}
+```
+
+Origo never lazy-loads relationships when you read a struct field. Eager loading uses the database pool from [Connect a database](/docs/how-to/database/setup) and runs one query for the parent rows plus one batched query per relationship instead of `1 + N` queries.
 
 ## Declare relationships
 
@@ -59,40 +99,9 @@ type Post struct {
 | `has_many` | `[]Post` | `user_id` on `Post` |
 | `belongs_to_many` | `[]Role` | pivot `role_user` (singular names, alphabetical) with `role_id` and `user_id` |
 
-Override any naming convention with tag options (`foreign_key`, `owner_key`, `local_key`, `table`, `foreign_pivot_key`, `related_pivot_key`):
-
-```go title="models/overrides.go"
-package models
-
-type Category struct {
-	ID       int64
-	ParentID int64
-	Children []Category `model:"has_many,foreign_key=parent_id"`
-}
-
-type Account struct {
-	ID   int64
-	Code string
-}
-
-type Invoice struct {
-	ID          int64
-	AccountCode string
-	Account     *Account `model:"belongs_to,foreign_key=account_code,owner_key=code"`
-}
-
-type Tag struct {
-	ID   int64
-	Name string
-}
-
-type Article struct {
-	ID   int64
-	Tags []Tag `model:"belongs_to_many,table=post_tags,foreign_pivot_key=post_id,related_pivot_key=tag_id"`
-}
-```
-
 ## Eager-load
+
+Pass dot-separated paths to load nested relationships in batches. 20 posts with users, comments, and comment authors execute 4 `SELECT` statements instead of `1 + N`. Relationship paths are validated before any SQL runs:
 
 ```go title="posts/list.go"
 func ListWithDetails(ctx context.Context) ([]models.Post, error) {
@@ -103,8 +112,6 @@ func ListWithDetails(ctx context.Context) ([]models.Post, error) {
 		Get(ctx)
 }
 ```
-
-Eager loading runs one query for the parent rows, then one batched query per relationship: 20 posts with users, comments, and comment authors execute 4 `SELECT` statements instead of `1 + N`. Relationship paths are validated before any SQL runs.
 
 ### Constrain what loads
 
@@ -221,3 +228,38 @@ func CreateRoleUser(ctx context.Context) error {
 ```
 
 Regular model writes (`Create`, `Save`, `Update`) never touch relationship fields except through these linking functions.
+
+## Override relationship keys
+
+Override any naming convention with tag options (`foreign_key`, `owner_key`, `local_key`, `table`, `foreign_pivot_key`, `related_pivot_key`):
+
+```go title="models/overrides.go"
+package models
+
+type Category struct {
+	ID       int64
+	ParentID int64
+	Children []Category `model:"has_many,foreign_key=parent_id"`
+}
+
+type Account struct {
+	ID   int64
+	Code string
+}
+
+type Invoice struct {
+	ID          int64
+	AccountCode string
+	Account     *Account `model:"belongs_to,foreign_key=account_code,owner_key=code"`
+}
+
+type Tag struct {
+	ID   int64
+	Name string
+}
+
+type Article struct {
+	ID   int64
+	Tags []Tag `model:"belongs_to_many,table=post_tags,foreign_pivot_key=post_id,related_pivot_key=tag_id"`
+}
+```

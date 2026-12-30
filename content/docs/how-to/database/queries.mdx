@@ -3,11 +3,9 @@ title: Build queries
 description: Filter, join, aggregate, paginate, and write rows with the immutable table builder, raw fragments, and raw SQL.
 ---
 
-The `github.com/go-origo/origo/database` package (imported as `db`) provides an immutable table query builder, pagination helpers, row iterators, and raw SQL functions. Commands in `<domain>/*.go` execute these queries with their request `ctx`, using the pool configured in `bootstrap/bootstrap.go` and joining any active transaction automatically.
+The `github.com/go-origo/origo/database` package (imported as `db`) provides an immutable table query builder, pagination helpers, row iterators, and raw SQL functions.
 
-The examples below query a `posts` table with columns `id`, `user_id`, `title`, `votes`, `published`, `created_at`, and `deleted_at`.
-
-## Select rows
+Build a query from `db.Table` and execute it with the command's `ctx`:
 
 ```go title="posts/list.go"
 package posts
@@ -39,7 +37,11 @@ func ListPopular(ctx context.Context, _ core.NoInput) ([]Summary, core.NoErrors)
 }
 ```
 
-Struct fields map to the snake_case of their name (`UserID` becomes `user_id`) or to their `db:"..."` tag. Every selected column needs a matching field on the destination struct.
+Every query uses the pool configured in [Connect a database](/docs/how-to/database/setup) and joins any active transaction automatically. Struct fields map to the snake_case of their name (`UserID` becomes `user_id`) or to their `db:"..."` tag, and every selected column needs a matching field on the destination struct.
+
+The examples below query a `posts` table with columns `id`, `user_id`, `title`, `votes`, `published`, `created_at`, and `deleted_at`.
+
+## Terminals and aggregates
 
 | Terminal | Returns |
 | --- | --- |
@@ -61,22 +63,6 @@ func TitlesAndVotes(ctx context.Context) ([]string, *int64, error) {
 	return titles, total, err
 }
 ```
-
-## Reuse a base query
-
-Every builder method returns a new `Builder`. You can share a base query across functions or goroutines and extend it safely.
-
-```go title="posts/queries.go"
-var (
-	published = db.Table("posts").Where(db.Eq("published", true), db.IsNull("deleted_at"))
-	popular   = published.Where(db.GTE("votes", 100)) // published is unchanged
-	recent    = published.OrderByDesc("created_at").Limit(10)
-)
-```
-
-<Callout type="warn">
-  Discarding a builder return value changes nothing: `q.Where(...)` on its own line is a no-op. [`origo check`](/docs/how-to/check-and-ci) reports it.
-</Callout>
 
 ## Predicates
 
@@ -136,6 +122,128 @@ LIMIT $7
 ```
 
 Every value, including the limit, is sent as a bound parameter. Keep visibility conditions outside `db.Or` so no branch can admit a draft.
+
+## Write rows
+
+```go title="posts/writes.go"
+func CreateTag(ctx context.Context) error {
+	return db.Table("tags").Insert(ctx, db.Values{"name": "go", "slug": "go"})
+}
+
+func ArchiveOldDrafts(ctx context.Context, cutoff time.Time) (int64, error) {
+	return db.Table("posts").
+		Where(db.LT("created_at", cutoff), db.Eq("published", false)).
+		Update(ctx, db.Values{"deleted_at": time.Now()})
+}
+
+func Upvote(ctx context.Context, id int64) (int64, error) {
+	return db.Table("posts").Where(db.Eq("id", id)).Increment(ctx, "votes", 1)
+}
+
+func PruneSessions(ctx context.Context) (int64, error) {
+	return db.Table("sessions").Where(db.LT("expires_at", time.Now())).Delete(ctx)
+}
+```
+
+An `Update`, `Delete`, `Increment`, or `Decrement` without `Where` fails with `db.ErrMissingWhere`. Opt in explicitly with `AllowGlobal()` when a write intentionally targets every row:
+
+```go title="posts/writes.go"
+func ClearAllSessions(ctx context.Context) (int64, error) {
+	return db.Table("sessions").AllowGlobal().Delete(ctx)
+}
+```
+
+<Callout type="warn">
+  Never pass a request map as `db.Values`. Choose column keys explicitly in code, or use [`model.Patch`](/docs/how-to/database/models#partial-updates).
+</Callout>
+
+## Paginate
+
+<Tabs items={['Pages with total', 'Next page only', 'Cursor']}>
+  <Tab value="Pages with total">
+    ```go title="posts/list.go"
+    func ListPage(ctx context.Context, pageNum int) (db.Paginator[Summary], error) {
+    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+    	// page.Data, page.CurrentPage, page.PerPage, page.Total, page.LastPage
+    	return db.Paginate[Summary](ctx, q.OrderByDesc("id"), db.Page(pageNum, 20))
+    }
+    ```
+
+    Runs a `COUNT` query alongside the page query.
+  </Tab>
+  <Tab value="Next page only">
+    ```go title="posts/list.go"
+    func ListSimplePage(ctx context.Context, pageNum int) (db.SimplePaginator[Summary], error) {
+    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+    	// page.Data, page.HasMore
+    	return db.SimplePaginate[Summary](ctx, q.OrderByDesc("id"), db.Page(pageNum, 20))
+    }
+    ```
+
+    Reads one extra row instead of running a `COUNT`.
+  </Tab>
+  <Tab value="Cursor">
+    ```go title="posts/list.go"
+    type CursorInput struct {
+    	Cursor string `http:"query=cursor"`
+    }
+
+    func ListCursor(ctx context.Context, in CursorInput) (db.CursorPaginator[Summary], error) {
+    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+    	// page.Data, page.NextCursor, page.HasMore
+    	return db.CursorPaginate[Summary](ctx, q.OrderByDesc("id"), db.Cursor(in.Cursor, 20))
+    }
+    ```
+
+    Start with an empty cursor token and send back `page.NextCursor`. Order on non-null columns ending with a unique key.
+  </Tab>
+</Tabs>
+
+The paginator structs carry JSON tags (`data`, `per_page`, `next_cursor`, and so on), so commands can return them directly. Page size is capped at `db.MaxPageSize` (1000) or `db.Config.MaxPageSize`.
+
+<Callout type="info">
+  Cursor tokens are readable by clients and carry only order values. Filters, including authorization checks, apply again on every page.
+</Callout>
+
+## Sort by a client-chosen column
+
+A valid column name is not an authorization check. Map client sort keys to an explicit allowlist of columns:
+
+```go title="posts/list.go"
+var sortable = map[string]string{"new": "created_at", "top": "votes"}
+
+type ListInput struct {
+	Sort string `http:"query=sort" validate:"oneof=new top"`
+}
+
+func List(ctx context.Context, in ListInput) ([]Summary, core.NoErrors) {
+	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
+	if col, ok := sortable[in.Sort]; ok {
+		q = q.OrderByDesc(col)
+	}
+	var rows []Summary
+	if err := q.OrderByDesc("id").Get(ctx, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+```
+
+## Reuse a base query
+
+Every builder method returns a new `Builder`. You can share a base query across functions or goroutines and extend it safely.
+
+```go title="posts/queries.go"
+var (
+	published = db.Table("posts").Where(db.Eq("published", true), db.IsNull("deleted_at"))
+	popular   = published.Where(db.GTE("votes", 100)) // published is unchanged
+	recent    = published.OrderByDesc("created_at").Limit(10)
+)
+```
+
+<Callout type="warn">
+  Discarding a builder return value changes nothing: `q.Where(...)` on its own line is a no-op. [`origo check`](/docs/how-to/check-and-ci) reports it.
+</Callout>
 
 ## Joins and aggregates
 
@@ -199,54 +307,6 @@ func AllTitles(ctx context.Context) ([]string, error) {
 
 `InQuery` requires a subquery that selects exactly one column. Both sides of a `Union` (or `UnionAll`) must select the same columns, and any order or limit applies to the combined union.
 
-## Paginate
-
-<Tabs items={['Pages with total', 'Next page only', 'Cursor']}>
-  <Tab value="Pages with total">
-    ```go title="posts/list.go"
-    func ListPage(ctx context.Context, pageNum int) (db.Paginator[Summary], error) {
-    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
-    	// page.Data, page.CurrentPage, page.PerPage, page.Total, page.LastPage
-    	return db.Paginate[Summary](ctx, q.OrderByDesc("id"), db.Page(pageNum, 20))
-    }
-    ```
-
-    Runs a `COUNT` query alongside the page query.
-  </Tab>
-  <Tab value="Next page only">
-    ```go title="posts/list.go"
-    func ListSimplePage(ctx context.Context, pageNum int) (db.SimplePaginator[Summary], error) {
-    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
-    	// page.Data, page.HasMore
-    	return db.SimplePaginate[Summary](ctx, q.OrderByDesc("id"), db.Page(pageNum, 20))
-    }
-    ```
-
-    Reads one extra row instead of running a `COUNT`.
-  </Tab>
-  <Tab value="Cursor">
-    ```go title="posts/list.go"
-    type CursorInput struct {
-    	Cursor string `http:"query=cursor"`
-    }
-
-    func ListCursor(ctx context.Context, in CursorInput) (db.CursorPaginator[Summary], error) {
-    	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
-    	// page.Data, page.NextCursor, page.HasMore
-    	return db.CursorPaginate[Summary](ctx, q.OrderByDesc("id"), db.Cursor(in.Cursor, 20))
-    }
-    ```
-
-    Start with an empty cursor token and send back `page.NextCursor`. Order on non-null columns ending with a unique key.
-  </Tab>
-</Tabs>
-
-The paginator structs carry JSON tags (`data`, `per_page`, `next_cursor`, and so on), so commands can return them directly. Page size is capped at `db.MaxPageSize` (1000) or `db.Config.MaxPageSize`.
-
-<Callout type="info">
-  Cursor tokens are readable by clients and carry only order values. Filters, including authorization checks, apply again on every page.
-</Callout>
-
 ## Iterate over large results
 
 ```go title="posts/reindex.go"
@@ -269,40 +329,6 @@ func Reindex(ctx context.Context, index func(Summary)) error {
 | `db.LazyByID[R](ctx, q, "id", n)` | `n` rows per query with `WHERE id > last`; safe while rows change; `q` must not set an order |
 | `db.Chunk[R](ctx, q, n)` | slices of `n` rows using `LIMIT`/`OFFSET`; `q` must set an order |
 | `db.CursorRows[R](ctx, q)` | one query, one row at a time; holds a connection until the loop ends |
-
-## Write rows
-
-```go title="posts/writes.go"
-func CreateTag(ctx context.Context) error {
-	return db.Table("tags").Insert(ctx, db.Values{"name": "go", "slug": "go"})
-}
-
-func ArchiveOldDrafts(ctx context.Context, cutoff time.Time) (int64, error) {
-	return db.Table("posts").
-		Where(db.LT("created_at", cutoff), db.Eq("published", false)).
-		Update(ctx, db.Values{"deleted_at": time.Now()})
-}
-
-func Upvote(ctx context.Context, id int64) (int64, error) {
-	return db.Table("posts").Where(db.Eq("id", id)).Increment(ctx, "votes", 1)
-}
-
-func PruneSessions(ctx context.Context) (int64, error) {
-	return db.Table("sessions").Where(db.LT("expires_at", time.Now())).Delete(ctx)
-}
-```
-
-An `Update`, `Delete`, `Increment`, or `Decrement` without `Where` fails with `db.ErrMissingWhere`. Opt in explicitly with `AllowGlobal()` when a write intentionally targets every row:
-
-```go title="posts/writes.go"
-func ClearAllSessions(ctx context.Context) (int64, error) {
-	return db.Table("sessions").AllowGlobal().Delete(ctx)
-}
-```
-
-<Callout type="warn">
-  Never pass a request map as `db.Values`. Choose column keys explicitly in code, or use [`model.Patch`](/docs/how-to/database/models#partial-updates).
-</Callout>
 
 ## Raw fragments and ToSQL
 
@@ -357,27 +383,3 @@ func RefreshStats(ctx context.Context) error {
 ```
 
 Raw SQL expects trusted developer-authored text with PostgreSQL `$n` placeholders. Pass every dynamic value as an argument.
-
-## Sort by a client-chosen column
-
-A valid column name is not an authorization check. Map client sort keys to an explicit allowlist of columns:
-
-```go title="posts/list.go"
-var sortable = map[string]string{"new": "created_at", "top": "votes"}
-
-type ListInput struct {
-	Sort string `http:"query=sort" validate:"oneof=new top"`
-}
-
-func List(ctx context.Context, in ListInput) ([]Summary, core.NoErrors) {
-	q := db.Table("posts").Select("id", "title").Where(db.Eq("published", true))
-	if col, ok := sortable[in.Sort]; ok {
-		q = q.OrderByDesc(col)
-	}
-	var rows []Summary
-	if err := q.OrderByDesc("id").Get(ctx, &rows); err != nil {
-		return nil, err
-	}
-	return rows, nil
-}
-```

@@ -3,23 +3,23 @@ title: Use transactions
 description: Group writes in db.Transaction, join nested commands, retry serialization failures, lock rows, and run work after commit.
 ---
 
-`db.Transaction` runs a callback inside a database transaction and passes the active transaction through `ctx`. Commands in `<domain>/*.go` pass that `tx` context to `db`, `model`, `core.Event.Dispatch`, and nested command `Call` invocations, while `bootstrap/bootstrap.go` configures after-commit error reporting on `db.Config`.
+`db.Transaction` runs a callback inside a database transaction and passes the active transaction through `ctx`.
 
-## Run writes in a transaction
-
-```mermaid
-flowchart TD
-    Start["db.Transaction(ctx)"] --> Outer["Outer transaction (tx)"]
-    Outer --> Nested["Nested db.Transaction(tx)<br/>(SQL SAVEPOINT)"]
-    Nested -->|"Error"| SPRollback["Rollback savepoint only;<br/>outer tx can continue"]
-    Nested -->|"nil"| OuterEnd["Outer callback finishes"]
-    Outer -->|"db.AfterCommit(tx, fn)<br/>core.Event.Dispatch(tx, ev)"| Pending["Queued until outermost commit"]
-    Outer -->|"db.Outside(tx)"| Pool["Runs immediately on pool<br/>(commits independently)"]
-    OuterEnd -->|"nil"| Commit["COMMIT → run AfterCommit<br/>& deliver domain events"]
-    OuterEnd -->|"error / panic"| Rollback["ROLLBACK → discard<br/>queued callbacks & events"]
-```
+Wrap related writes in `db.Transaction` and pass `tx` to every query that should join it:
 
 ```go title="posts/create.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+
+	"example.com/blog/models"
+)
+
 type CreateInput struct {
 	UserID int64  `json:"user_id"`
 	Title  string `json:"title" validate:"required"`
@@ -39,7 +39,7 @@ func Create(ctx context.Context, in CreateInput) (models.Post, core.NoErrors) {
 }
 ```
 
-Pass `tx` to every call that should join the transaction: raw SQL, the table builder, and models all inspect `tx`. A panic inside the callback rolls back the transaction and is re-raised.
+Raw SQL, the table builder, and models all inspect `tx` and share the pool configured in [Connect a database](/docs/how-to/database/setup). Returning a non-nil error rolls back the transaction; a panic inside the callback rolls back the transaction and is re-raised.
 
 ## Call other commands inside it
 
@@ -118,6 +118,63 @@ func CreateOrder(ctx context.Context, in CreateOrderInput) (Order, core.NoErrors
 }
 ```
 
+## Run work after commit
+
+```go title="users/register.go"
+func Register(ctx context.Context, user models.User, sendWelcome func(context.Context, string) error) error {
+	return db.Transaction(ctx, func(tx context.Context) error {
+		if err := model.Create(tx, &user); err != nil {
+			return err
+		}
+		return db.AfterCommit(tx, func(ctx context.Context) error {
+			return sendWelcome(ctx, user.Email) // runs only if the outermost commit succeeds
+		})
+	})
+}
+```
+
+Callbacks registered with `db.AfterCommit` run after the outermost commit succeeds; a transaction rollback or savepoint rollback discards them. Called outside a transaction, `AfterCommit` runs the callback immediately and returns its error.
+
+Errors returned by after-commit callbacks go to `db.Config.AfterCommitError` (which defaults to `slog`):
+
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[db.Config](cfg).AfterCommitError = func(ctx context.Context, err error) {
+		slog.ErrorContext(ctx, "after commit", "err", err)
+	}
+},
+```
+
+## Events wait for the commit
+
+Domain events (`core.Event[T]`) dispatched with a transaction context wait for the commit, following the same rules as `db.AfterCommit`:
+
+```go title="posts/create.go"
+type PostCreated struct {
+	ID int64 `json:"id"`
+}
+
+var postCreated = core.Event[PostCreated]("post.created")
+
+func CreateAndNotify(ctx context.Context, uid int64, title string) (models.Post, error) {
+	var post models.Post
+	err := db.Transaction(ctx, func(tx context.Context) error {
+		post = models.Post{UserID: uid, Title: title, Published: true}
+		if err := model.Create(tx, &post); err != nil {
+			return err
+		}
+		return postCreated.Dispatch(tx, PostCreated{ID: post.ID}) // queued until commit
+	}) // committed: subscribers receive post.created
+	return post, err
+}
+```
+
+A rollback discards queued events, so subscribers never observe a record that was never committed.
+
+<Callout type="warn">
+  After-commit callbacks and event deliveries are lost if the process crashes right after the commit. For work that must not be lost, write a job row inside the same transaction.
+</Callout>
+
 ## Retry serialization failures
 
 ```go title="accounts/transfer.go"
@@ -193,63 +250,6 @@ func ClaimNext(ctx context.Context, run func(context.Context, Job) error) error 
 
 `ForUpdate` and `ForShare` require an active transaction. `SkipLocked` requires either `ForUpdate` or `ForShare`.
 
-## Run work after commit
-
-```go title="users/register.go"
-func Register(ctx context.Context, user models.User, sendWelcome func(context.Context, string) error) error {
-	return db.Transaction(ctx, func(tx context.Context) error {
-		if err := model.Create(tx, &user); err != nil {
-			return err
-		}
-		return db.AfterCommit(tx, func(ctx context.Context) error {
-			return sendWelcome(ctx, user.Email) // runs only if the outermost commit succeeds
-		})
-	})
-}
-```
-
-Callbacks registered with `db.AfterCommit` run after the outermost commit succeeds; a transaction rollback or savepoint rollback discards them. Called outside a transaction, `AfterCommit` runs the callback immediately and returns its error.
-
-Errors returned by after-commit callbacks go to `db.Config.AfterCommitError` (which defaults to `slog`):
-
-```go title="bootstrap/bootstrap.go"
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[db.Config](cfg).AfterCommitError = func(ctx context.Context, err error) {
-		slog.ErrorContext(ctx, "after commit", "err", err)
-	}
-},
-```
-
-## Events wait for the commit
-
-Domain events (`core.Event[T]`) dispatched with a transaction context wait for the commit, following the same rules as `db.AfterCommit`:
-
-```go title="posts/create.go"
-type PostCreated struct {
-	ID int64 `json:"id"`
-}
-
-var postCreated = core.Event[PostCreated]("post.created")
-
-func CreateAndNotify(ctx context.Context, uid int64, title string) (models.Post, error) {
-	var post models.Post
-	err := db.Transaction(ctx, func(tx context.Context) error {
-		post = models.Post{UserID: uid, Title: title, Published: true}
-		if err := model.Create(tx, &post); err != nil {
-			return err
-		}
-		return postCreated.Dispatch(tx, PostCreated{ID: post.ID}) // queued until commit
-	}) // committed: subscribers receive post.created
-	return post, err
-}
-```
-
-A rollback discards queued events, so subscribers never observe a record that was never committed.
-
-<Callout type="warn">
-  After-commit callbacks and event deliveries are lost if the process crashes right after the commit. For work that must not be lost, write a job row inside the same transaction.
-</Callout>
-
 ## Escape the transaction
 
 `db.Outside` returns a context detached from the active transaction so statements run on the pool and commit independently:
@@ -265,7 +265,19 @@ func RunImport(ctx context.Context, logAudit func(context.Context, string) error
 
 Running on `db.Outside` requires a second free connection in the pool. On [SQLite](/docs/how-to/database/setup#use-sqlite), which allows one writer at a time, writing on `db.Outside` inside a transaction always fails: use `db.AfterCommit` instead.
 
-## Rules
+## Lifecycle and rules
+
+```mermaid
+flowchart TD
+    Start["db.Transaction(ctx)"] --> Outer["Outer transaction (tx)"]
+    Outer --> Nested["Nested db.Transaction(tx)<br/>(SQL SAVEPOINT)"]
+    Nested -->|"Error"| SPRollback["Rollback savepoint only;<br/>outer tx can continue"]
+    Nested -->|"nil"| OuterEnd["Outer callback finishes"]
+    Outer -->|"db.AfterCommit(tx, fn)<br/>core.Event.Dispatch(tx, ev)"| Pending["Queued until outermost commit"]
+    Outer -->|"db.Outside(tx)"| Pool["Runs immediately on pool<br/>(commits independently)"]
+    OuterEnd -->|"nil"| Commit["COMMIT → run AfterCommit<br/>& deliver domain events"]
+    OuterEnd -->|"error / panic"| Rollback["ROLLBACK → discard<br/>queued callbacks & events"]
+```
 
 - Use a transaction context from one goroutine at a time; concurrent use fails instead of interleaving statements.
 - Using `tx` after the callback returns fails with `db.ErrTransactionEnded`.

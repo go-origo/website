@@ -192,9 +192,9 @@ func TestGreetRoute(t *testing.T) {
 	opts.Env = origo.NewEnv(nil)
 
 	client := origotest.New(t, opts)
-	client.HTTP("POST", "/api/hello").
-		JSON(map[string]any{"name": "Ada"}).
-		ExpectStatus(200)
+	client.HTTP("POST /api/hello",
+		origotest.JSON(map[string]any{"name": "Ada"}),
+	).Status(200)
 }
 ```
 

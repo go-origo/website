@@ -3,9 +3,61 @@ title: Work with models
 description: Map plain Go structs to tables, then find, create, update, patch, upsert, and soft-delete records with model.Query.
 ---
 
-The `github.com/go-origo/origo/database/model` package maps plain Go structs to database tables with no embedding and no code generation. Declare model structs in `models/`, list them in `bootstrap/bootstrap.go` to validate their mappings at startup, and read or write records from commands in `<domain>/*.go` using `ctx`.
+The `github.com/go-origo/origo/database/model` package maps plain Go structs to database tables with no embedding and no code generation.
 
-## Define a model
+Declare a plain struct in `models/` and query it from a command using `ctx`:
+
+```go title="models/post.go"
+package models
+
+import "time"
+
+type Post struct {
+	ID        int64
+	Title     string
+	Published bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+```
+
+```go title="posts/list.go"
+package posts
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+
+	"example.com/blog/models"
+)
+
+func List(ctx context.Context, _ core.NoInput) ([]models.Post, core.NoErrors) {
+	return model.Query[models.Post]().Where(db.Eq("published", true)).Get(ctx)
+}
+```
+
+## Check models at startup
+
+`database/model` lives in the root module and uses the pool configured in [Connect a database](/docs/how-to/database/setup). List models in `db.Config.Models` inside `bootstrap/bootstrap.go` to validate their column and relationship mappings when the app starts, without connecting to the database:
+
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[db.Config](cfg).Models = []db.Model{
+		model.Of[models.User](),
+		model.Of[models.Post](),
+		model.Of[models.Comment](),
+	}
+},
+```
+
+Unlisted models are validated on first use with the same rules.
+
+## Conventions and struct tags
+
+A model can include JSON columns, automatic timestamps, and soft deletes:
 
 ```go title="models/post.go"
 package models
@@ -63,22 +115,6 @@ type Person struct {
 func (Person) TableName() string { return "people" }
 ```
 
-## Check models at startup
-
-List models in `db.Config.Models` inside `bootstrap/bootstrap.go` to validate their column and relationship mappings when the app starts, without connecting to the database:
-
-```go title="bootstrap/bootstrap.go"
-Configure: func(cfg *origo.Config, _ *origo.Env) {
-	origo.Section[db.Config](cfg).Models = []db.Model{
-		model.Of[models.User](),
-		model.Of[models.Post](),
-		model.Of[models.Comment](),
-	}
-},
-```
-
-Unlisted models are validated on first use with the same rules.
-
 ## Read records
 
 ```go title="posts/read.go"
@@ -108,31 +144,6 @@ _, err := model.Query[models.Post]().Where(db.Eq("titel", "Hello")).Get(ctx)
 ```
 
 [`origo check`](/docs/how-to/check-and-ci) reports the same typo before the app runs, and [`origo model:show`](/docs/how-to/database/generators#describe-a-model) prints the columns and relationships the runtime maps.
-
-## Reusable scopes
-
-```go title="posts/scopes.go"
-func Published(q model.Builder[models.Post]) model.Builder[models.Post] {
-	return q.Where(db.Eq("published", true))
-}
-
-func Popular(q model.Builder[models.Post]) model.Builder[models.Post] {
-	return q.Where(db.GTE("votes", 100)).OrderByDesc("votes")
-}
-
-func TopPublished(ctx context.Context) ([]models.Post, error) {
-	return model.Query[models.Post]().Scope(Published, Popular).Limit(10).Get(ctx)
-}
-```
-
-Builders are immutable, so you can also share and extend a plain base query:
-
-```go title="posts/scopes.go"
-var (
-	publishedPosts = model.Query[models.Post]().Where(db.Eq("published", true))
-	popularPosts   = publishedPosts.Where(db.GTE("votes", 100)) // publishedPosts is unchanged
-)
-```
 
 ## Create
 
@@ -230,24 +241,6 @@ func Register(app *app.App) {
 
 Fields without a `db` tag (such as `ID`) are ignored. A `core.Sometimes[*T]` field sent as `null` writes `NULL`.
 
-## Upsert and first-or-create
-
-```go title="users/sync.go"
-func UpsertUser(ctx context.Context) error {
-	user := models.User{Name: "Ada Lovelace", Email: "ada@example.com"}
-	return model.Upsert(ctx, &user, db.Conflict("email"), db.UpdateColumns("name"))
-}
-
-func EnsureGoTag(ctx context.Context) (models.Tag, bool, error) {
-	return model.FirstOrCreate[models.Tag](ctx,
-		db.Values{"slug": "go"}, // match: columns of a unique constraint
-		db.Values{"name": "Go"}, // extra values used when creating
-	)
-}
-```
-
-Both require a unique constraint on the matched columns. `Upsert` runs no hooks, and `FirstOrCreate` returns an existing row unchanged.
-
 ## Delete and soft delete
 
 When a model has a `DeletedAt model.DeletedAt` field, `Delete` sets `deleted_at` and normal queries skip the row:
@@ -270,6 +263,74 @@ func DeleteExamples(ctx context.Context, post models.Post) error {
 ```
 
 Without a `DeletedAt` field, `Delete` removes the row permanently.
+
+## Reusable scopes
+
+```go title="posts/scopes.go"
+func Published(q model.Builder[models.Post]) model.Builder[models.Post] {
+	return q.Where(db.Eq("published", true))
+}
+
+func Popular(q model.Builder[models.Post]) model.Builder[models.Post] {
+	return q.Where(db.GTE("votes", 100)).OrderByDesc("votes")
+}
+
+func TopPublished(ctx context.Context) ([]models.Post, error) {
+	return model.Query[models.Post]().Scope(Published, Popular).Limit(10).Get(ctx)
+}
+```
+
+Builders are immutable, so you can also share and extend a plain base query:
+
+```go title="posts/scopes.go"
+var (
+	publishedPosts = model.Query[models.Post]().Where(db.Eq("published", true))
+	popularPosts   = publishedPosts.Where(db.GTE("votes", 100)) // publishedPosts is unchanged
+)
+```
+
+## Paginate and iterate
+
+```go title="posts/list.go"
+func PaginateAndIterate(ctx context.Context, token string, reindex func(models.Post)) error {
+	published := db.Eq("published", true)
+
+	_, err := model.Query[models.Post]().Where(published).OrderByDesc("id").Paginate(ctx, db.Page(1, 20))
+	_, err = model.Query[models.Post]().Where(published).SimplePaginate(ctx, db.Page(1, 20))
+	_, err = model.Query[models.Post]().Where(published).OrderByDesc("id").CursorPaginate(ctx, db.Cursor(token, 20))
+	if err != nil {
+		return err
+	}
+
+	for post, err := range model.Query[models.Post]().Where(published).LazyByID(ctx, 500) {
+		if err != nil {
+			return err
+		}
+		reindex(post)
+	}
+	return nil
+}
+```
+
+`Chunk(ctx, n)` yields slices of `n` models, and `Cursor(ctx)` streams one row at a time from a single query. Model pagination always appends the primary key to the ordering so pages stay stable.
+
+## Upsert and first-or-create
+
+```go title="users/sync.go"
+func UpsertUser(ctx context.Context) error {
+	user := models.User{Name: "Ada Lovelace", Email: "ada@example.com"}
+	return model.Upsert(ctx, &user, db.Conflict("email"), db.UpdateColumns("name"))
+}
+
+func EnsureGoTag(ctx context.Context) (models.Tag, bool, error) {
+	return model.FirstOrCreate[models.Tag](ctx,
+		db.Values{"slug": "go"}, // match: columns of a unique constraint
+		db.Values{"name": "Go"}, // extra values used when creating
+	)
+}
+```
+
+Both require a unique constraint on the matched columns. `Upsert` runs no hooks, and `FirstOrCreate` returns an existing row unchanged.
 
 ## Bulk writes
 
@@ -300,31 +361,6 @@ func (p *Post) BeforeCreate(ctx context.Context) error {
 ```
 
 Hooks do not run for `Upsert`, `Increment`, `InsertMany`, or bulk builder writes.
-
-## Paginate and iterate
-
-```go title="posts/list.go"
-func PaginateAndIterate(ctx context.Context, token string, reindex func(models.Post)) error {
-	published := db.Eq("published", true)
-
-	_, err := model.Query[models.Post]().Where(published).OrderByDesc("id").Paginate(ctx, db.Page(1, 20))
-	_, err = model.Query[models.Post]().Where(published).SimplePaginate(ctx, db.Page(1, 20))
-	_, err = model.Query[models.Post]().Where(published).OrderByDesc("id").CursorPaginate(ctx, db.Cursor(token, 20))
-	if err != nil {
-		return err
-	}
-
-	for post, err := range model.Query[models.Post]().Where(published).LazyByID(ctx, 500) {
-		if err != nil {
-			return err
-		}
-		reindex(post)
-	}
-	return nil
-}
-```
-
-`Chunk(ctx, n)` yields slices of `n` models, and `Cursor(ctx)` streams one row at a time from a single query. Model pagination always appends the primary key to the ordering so pages stay stable.
 
 ## Raw fragments and ToSQL
 
