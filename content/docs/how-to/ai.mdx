@@ -1,6 +1,6 @@
 ---
 title: AI & agents
-description: Run prompts, validated structured outputs, tool-calling agents, multi-turn conversations, and SSE streams on Anthropic, OpenAI, Gemini, OpenCode, or Ollama, and test offline with aitest.
+description: Run prompts, validated structured outputs, tool-calling agents, saved conversations, and SSE streams on Anthropic, OpenAI, Gemini, OpenCode, or Ollama, and test offline with aitest.
 ---
 
 `origo/ai` is a [module](/docs/how-to/modules) that lets commands call language models and run tool-using agents with the same typed Go functions, `validate` tags, and `ext` resolvers you write for HTTP, CLI, and MCP.
@@ -82,6 +82,7 @@ Both `ai.Definition[T]` and `ai.Pending[T]` are immutable: every chained method 
 | `Output` | The answer: `string` by default, or the validated struct `T` after `.Output[T]()` |
 | `Text` | Raw text written by the model in the final step |
 | `Messages` | Complete conversation transcript (history, user prompt, tool calls/results, assistant replies) |
+| `ConversationID` | ID of the [saved conversation](#keep-a-conversation), empty without one |
 | `Finish` | Why the model stopped: `ai.FinishStop`, `ai.FinishLength`, `ai.FinishRefusal` (or `ai.FinishToolCalls` alongside an error) |
 | `Usage` | Sum of `InputTokens` (including cached tokens) and `OutputTokens` across all steps |
 | `Steps` | Number of model calls made during the run |
@@ -176,9 +177,9 @@ Tool rules enforced at startup and runtime:
   Calling a function as an AI tool bypasses HTTP, CLI, and MCP routes, so branch middleware (<code>.With(...)</code>, <code>.Before(...)</code>, <code>.WithAuth()</code>) does not execute for the tool itself. Enforce authorization inside the tool function (for example with <code>auth.Authorize</code>) or via its <code>ext:"auth"</code> input field.
 </Callout>
 
-## Keep multi-turn conversations
+## Keep a conversation
 
-`ai.Message` encodes to and from JSON, including provider-specific reasoning blocks (`Native` and `NativeTo`). Store `res.Messages` on the server and pass them back on the next turn with `.Messages(...)`:
+An agent remembers nothing between two requests. `Conversation` saves the chat in your app's [database](/docs/how-to/database/setup) and gives the model the messages before this one:
 
 ```go title="support/chat.go"
 package support
@@ -188,58 +189,80 @@ import (
 
 	"github.com/go-origo/origo/ai"
 	"github.com/go-origo/origo/core"
+
 	"example.com/shop/models"
 )
 
-type ThreadNotFound struct {
-	core.NotFound[ThreadNotFound]
-}
-
 type ChatInput struct {
-	ThreadID int64       `json:"thread_id" validate:"min=1"`
-	Message  string      `json:"message" validate:"required,max=4000"`
-	User     models.User `ext:"auth"`
+	ConversationID string      `json:"conversation_id"`
+	Message        string      `json:"message" validate:"required,max=4000"`
+	User           models.User `ext:"auth"`
 }
 
 type ChatOutput struct {
-	Reply string `json:"reply"`
+	ConversationID string `json:"conversation_id"`
+	Reply          string `json:"reply"`
 }
 
-func loadMessages(ctx context.Context, userID, threadID int64) ([]ai.Message, bool) {
-	// Load stored []ai.Message for this user and thread from your database.
-	return nil, true
-}
-
-func saveMessages(ctx context.Context, threadID int64, msgs []ai.Message) error {
-	// Persist updated []ai.Message for this thread.
-	return nil
-}
-
-func Chat(ctx context.Context, in ChatInput) (ChatOutput, core.Err[ThreadNotFound]) {
-	history, ok := loadMessages(ctx, in.User.ID, in.ThreadID)
-	if !ok {
-		return ChatOutput{}, ThreadNotFound{}
-	}
-
-	res, runErr := Agent.Prompt(in.Message).
-		Messages(history...).
+func Chat(ctx context.Context, in ChatInput) (ChatOutput, core.Err[ai.ConversationNotFound]) {
+	res, err := Agent.Prompt(in.Message).
+		Conversation(in.ConversationID, in.User).
 		Run(ctx)
-
-	// Even if runErr != nil, res.Messages records every tool that already ran.
-	if res != nil && len(res.Messages) > len(history) {
-		_ = saveMessages(ctx, in.ThreadID, res.Messages)
+	if err != nil {
+		return ChatOutput{}, err
 	}
-	if runErr != nil {
-		return ChatOutput{}, runErr
-	}
-	return ChatOutput{Reply: res.Text}, nil
+	return ChatOutput{ConversationID: res.ConversationID, Reply: res.Text}, nil
 }
 ```
 
-You can also seed synthetic turns with `ai.UserMessage("...")` and `ai.AssistantMessage("...")`.
+The tables come from one [migration](/docs/how-to/database/migrations):
 
-<Callout type="warn" title="Always store conversation history server-side">
-  Never accept raw <code>[]ai.Message</code> from an untrusted client. A caller who edits the history can fabricate tool results or assistant claims and steer the agent into unauthorized actions. Also keep <code>Instructions</code> and <code>Tools</code> stable across turns (put changing facts such as the current date in the prompt) so prompt caching and provider-bound thinking blocks stay valid.
+```go title="database/migrations/migrations.go"
+migrate.Migration{Name: "2026_01_02_150405_create_ai_tables", Run: ai.CreateTables}
+```
+
+The first message has no ID, and the answer brings it. The client sends it back with the next message:
+
+```text
+→ {"message": "My name is Ana"}
+← {"conversation_id": "019b…", "reply": "Hi Ana!"}
+
+→ {"conversation_id": "019b…", "message": "What is my name?"}
+← {"conversation_id": "019b…", "reply": "Your name is Ana."}
+```
+
+The second argument is who the chat belongs to. An ID that does not exist, or that belongs to someone else, answers `404` with the code `conversation_not_found`. Without a user model, pass `ai.OwnerFor(id)`.
+
+### Show the saved conversations
+
+`ai.Conversations(user)` reaches only the chats of that user:
+
+```go
+chats := ai.Conversations(in.User)
+
+page, err := chats.List(ctx, db.Cursor(in.Cursor, 20)) // the last one used first
+messages, err := chats.Messages(ctx, in.ID, 50)        // the last 50, or 0 for all
+err = chats.Delete(ctx, in.ID)
+```
+
+A conversation has an `ID`, a `Title` (the first line of the first message, or your `.ConversationTitle("...")`) and its dates. `Messages` include the inputs and results of the tools, so choose what you send to the client.
+
+### Limit what the model reads
+
+Every message stays in the database. The model gets the last 100, so a long chat does not grow the cost of each answer forever. Change it on the agent, or on one prompt, with `.MaxConversationMessages(30)`.
+
+To delete the chats nobody has used for a while, call `ai.PruneConversations(ctx, 90*24*time.Hour)`, for example from a [daily job](/docs/how-to/cron).
+
+<Callout type="info" title="Good to know">
+  The question is saved before the model answers, and each tool result as soon as the tool has run, so a failed run stays in the chat. Do not call <code>Run</code> inside a database transaction: it would stay open while the model writes.
+</Callout>
+
+### Store the messages yourself
+
+Without `Conversation`, pass the messages before this one with `.Messages(history...)`, and save `res.Messages` after the run. `ai.Message` encodes to and from JSON. `ai.UserMessage("...")` and `ai.AssistantMessage("...")` create one.
+
+<Callout type="warn" title="Never take the history from the client">
+  Whoever can edit the history can invent tool results or answers, and steer the agent. Keep it on the server, as <code>Conversation</code> does.
 </Callout>
 
 ## Stream replies and tool activity
@@ -256,8 +279,10 @@ import (
 	"github.com/go-origo/origo/core"
 )
 
-func StreamChat(ctx context.Context, in ChatInput, out *core.Stream[ai.Event]) core.NoErrors {
-	_, err := Agent.Prompt(in.Message).StreamTo(ctx, out)
+func StreamChat(ctx context.Context, in ChatInput, out *core.Stream[ai.Event]) core.Err[ai.ConversationNotFound] {
+	_, err := Agent.Prompt(in.Message).
+		Conversation(in.ConversationID, in.User).
+		StreamTo(ctx, out)
 	return err
 }
 ```
@@ -270,10 +295,11 @@ func Register(app *app.App) {
 }
 ```
 
-`ai.Event` carries one of three event types:
+`ai.Event` carries one of four event types:
 
 | `Event.Type` | Field populated | When emitted |
 | --- | --- | --- |
+| `ai.EventStart` (`"stream_start"`) | `ConversationID` | First, and only in a saved conversation |
 | `ai.EventTextDelta` (`"text_delta"`) | `Delta` | Each text chunk as the model generates it |
 | `ai.EventToolCall` (`"tool_call"`) | `Call` (`ID`, `Name`, `Input`) | Right before a tool runs |
 | `ai.EventToolResult` (`"tool_result"`) | `Result` (`ID`, `Name`, `Content`, `IsError`) | Right after a tool finishes |
@@ -427,7 +453,7 @@ func TestSupportAgentLookup(t *testing.T) {
 
 	c.HTTP("POST /support/chat",
 		authtest.ActingAs(t.Context(), &customer),
-		origotest.JSON(map[string]any{"thread_id": 1, "message": "Where is order 7?"}),
+		origotest.JSON(map[string]any{"message": "Where is order 7?"}),
 	).OK().JSON("reply", "Order #7 shipped yesterday.")
 
 	aitest.AssertPrompted(t, model, "support", "Where is order 7?")
