@@ -5,7 +5,7 @@ description: Every channel Config struct and default value in one reference tabl
 
 Configure the whole app in the `origo.Options` passed to `origo.New` or `origo.Run`. They embed `origo.Config`, whose `Channels` lists everything that can call the app. A channel that is not listed is not there. Omitted fields inside a channel config use the defaults below.
 
-```go
+```go title="bootstrap/bootstrap.go"
 origo.Run(origo.Options[core.App]{
 	Name:    "Todos",
 	Version: "1.0.0",
@@ -45,7 +45,7 @@ Each field fills the matching channel field only when that field is empty, so a 
 
 Commands read the final values, after `APP_*` and `Configure`, with `origo.AppOf(ctx)`, for example to report the app's version without wiring it in. It fails outside a command (`context.Background()`):
 
-```go
+```go title="ops/status.go"
 app, err := origo.AppOf(ctx)
 if err != nil {
 	return Summary{}, err

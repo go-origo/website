@@ -1,7 +1,6 @@
 {
   "title": "Packages",
   "pages": [
-    "core",
     "channels",
     "database",
     "security",

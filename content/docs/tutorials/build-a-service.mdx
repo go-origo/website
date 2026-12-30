@@ -1,227 +1,302 @@
 ---
-title: Build a multi-channel service
-description: Step-by-step tutorial adding typed errors, authentication, middleware, and tests to a Todo service.
+title: "Core tour: errors, resolvers & middleware"
+description: Add validation, typed errors, resolvers, middleware, branches, and cross-channel tests to a single-file Origo app.
 ---
 
-In this tutorial you will build a small Todo service that runs over HTTP and CLI, with input validation, typed domain errors, API-key authentication, and automated tests.
+This tour walks through Origo's core features in order, starting from a single command in `main.go`:
+
+1. Input validation and `InTransform`
+2. Typed domain errors (`core.Err[...]`)
+3. Server-side dependencies with resolvers (`app.Resolver` + `ext:"..."`)
+4. Shared prefixes and middleware (`.With` and `.Branch`)
+5. Direct unit tests and cross-channel `origotest` tests
 
 <Steps>
 <Step>
-### Define your domain errors and types
+### Start with a validated command
 
-Keep domain types free of transport imports. Errors embed a category from `core`.
+Create a module:
 
-```go title="todos.go"
+```bash
+mkdir tour && cd tour
+go mod init example.com/tour
+go get github.com/go-origo/origo
+```
+
+Write `main.go` with one command (`Greet`). Struct tags (`validate:"required,max=40"`, `validate:"gte=1,lte=5"`) compile at startup, and `InTransform` runs before validation so `"  Ada  "` trims cleanly while `"   "` fails `required`:
+
+```go title="main.go"
 package main
 
 import (
 	"context"
 	"strings"
-	"sync"
 
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/web"
 )
 
-type Todo struct {
-	ID    int    `json:"id"`
-	Title string `json:"title"`
-	Owner string `json:"owner"`
+type GreetInput struct {
+	Name  string `json:"name" validate:"required,max=40"`
+	Times int    `json:"times" validate:"gte=1,lte=5"`
 }
 
-type TodoNotFound struct {
-	core.NotFound[TodoNotFound]
-	ID int `json:"id"`
+// InTransform normalizes input before validation tags run.
+func (in *GreetInput) InTransform(context.Context) error {
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Times == 0 {
+		in.Times = 1
+	}
+	return nil
 }
 
-type TitleTaken struct {
-	core.Conflict[TitleTaken] `code:"title_taken"`
-	Title                     string `json:"title"`
+type GreetOutput struct {
+	Messages []string `json:"messages"`
+}
+
+func Greet(_ context.Context, in GreetInput) (GreetOutput, core.NoErrors) {
+	msgs := make([]string, in.Times)
+	for i := range msgs {
+		msgs[i] = "Hello, " + in.Name + "!"
+	}
+	return GreetOutput{Messages: msgs}, nil
+}
+
+func options() origo.Options[core.App] {
+	return origo.Options[core.App]{
+		Name: "tour",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+		},
+		Register: func(app *core.App) {
+			app.HTTP("POST /greet").CLI("greet").Command(Greet)
+		},
+	}
+}
+
+func main() { origo.Run(options()) }
+```
+
+Putting `options()` in its own function lets `main()` and `main_test.go` build the exact same app. Run it from the CLI:
+
+```bash
+go run . greet --name "  Ada  " --times 2
+# {"messages":["Hello, Ada!","Hello, Ada!"]}
+
+go run . greet --name "   "
+# invalid input: name is required  (exit code 2)
+```
+</Step>
+
+<Step>
+### Declare a typed domain error
+
+A command's return type declares every failure callers are allowed to see (`core.NoErrors`, `core.Err[A]`, or `core.Err2[A, B]` through `core.Err8[...]`). Any error not listed in the signature is logged internally and sent to callers as a generic `500` / `internal` error.
+
+Define `NameReserved` by embedding `core.Forbidden` and update `Greet` to return `core.Err[NameReserved]`:
+
+```go title="main.go"
+type NameReserved struct {
+	core.Forbidden[NameReserved] `code:"name_reserved" message:"that name is reserved"`
+	Name                         string `json:"name"`
+}
+
+func Greet(_ context.Context, in GreetInput) (GreetOutput, core.Err[NameReserved]) {
+	if strings.EqualFold(in.Name, "root") {
+		return GreetOutput{}, NameReserved{Name: in.Name}
+	}
+	msgs := make([]string, in.Times)
+	for i := range msgs {
+		msgs[i] = "Hello, " + in.Name + "!"
+	}
+	return GreetOutput{Messages: msgs}, nil
+}
+```
+
+Origo translates `core.Forbidden` on every channel without transport code in `Greet`:
+
+- CLI: `go run . greet --name root` prints `that name is reserved` and exits with code `4`.
+- HTTP: `POST /greet` with `{"name":"root"}` returns `403 Forbidden` with RFC 9457 JSON:
+
+```json
+{
+  "title": "Forbidden",
+  "status": 403,
+  "code": "name_reserved",
+  "detail": "that name is reserved",
+  "name": "root"
 }
 ```
 </Step>
 
 <Step>
-### Add authentication with a resolver
+### Inject caller identity with a resolver (`ext`)
 
-Resolvers turn transport credentials into a typed value injected via `ext:"..."`. Callers can never spoof an `ext` field from JSON or CLI flags.
+When a command needs a server-derived value (such as an authenticated caller), register a resolver on `app` and request its output with an `ext:"..."` tag.
 
-```go title="auth.go"
-package main
+Add the resolver types and function to `main.go`:
 
-import (
-	"context"
-
-	"github.com/go-origo/origo/core"
-)
-
-type User struct {
+```go title="main.go"
+type Caller struct {
 	Name string
 }
 
 type Unauthorized struct {
-	core.Unauthenticated[Unauthorized]
+	core.Unauthenticated[Unauthorized] `message:"missing or invalid API key"`
 }
 
-type authInput struct {
-	Token string `http:"header=Authorization" cli:"flag=token"`
+// Each channel reads the API key from its own transport slot.
+type KeyInput struct {
+	Key string `http:"header=X-API-Key" cli:"flag=api-key"`
 }
 
-func resolveUser(_ context.Context, in authInput) (User, core.Err[Unauthorized]) {
-	if in.Token == "secret-ada" {
-		return User{Name: "ada"}, nil
+func resolveCaller(_ context.Context, in KeyInput) (Caller, core.Err[Unauthorized]) {
+	if in.Key != "secret-ada" {
+		return Caller{}, Unauthorized{}
 	}
-	return User{}, Unauthorized{}
+	return Caller{Name: "ada"}, nil
 }
 ```
-</Step>
 
-<Step>
-### Write commands with validation and typed errors
-
-Declare every expected failure in the return signature (`core.Err`, `core.Err2`, or `core.NoErrors`).
-
-```go title="service.go"
-type CreateTodo struct {
-	Title string `json:"title" validate:"required,max=80"`
-	User  User   `ext:"user"`
-}
-
-// InTransform runs before validation rules.
-func (in *CreateTodo) InTransform(context.Context) error {
-	in.Title = strings.TrimSpace(in.Title)
-	return nil
-}
-
-type GetTodo struct {
-	ID   int  `json:"id" http:"path=id" validate:"gte=1"`
-	User User `ext:"user"`
-}
-
-type Store struct {
-	mu    sync.Mutex
-	items []Todo
-}
-
-func (s *Store) Create(_ context.Context, in CreateTodo) (Todo, core.Err[TitleTaken]) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, t := range s.items {
-		if strings.EqualFold(t.Title, in.Title) {
-			return Todo{}, TitleTaken{Title: in.Title}
-		}
-	}
-	todo := Todo{ID: len(s.items) + 1, Title: in.Title, Owner: in.User.Name}
-	s.items = append(s.items, todo)
-	return todo, nil
-}
-
-func (s *Store) Get(_ context.Context, in GetTodo) (Todo, core.Err[TodoNotFound]) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, t := range s.items {
-		if t.ID == in.ID {
-			return t, nil
-		}
-	}
-	return Todo{}, TodoNotFound{ID: in.ID}
-}
-```
-</Step>
-
-<Step>
-### Wire channels, middleware, and branches
-
-Group shared prefixes and middleware with `.Branch()`.
+Add `Caller` to `GreetInput` with `ext:"caller"` and register `resolveCaller` inside `options()`:
 
 ```go title="main.go"
-func logRequest(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+type GreetInput struct {
+	Name   string `json:"name" validate:"required,max=40"`
+	Times  int    `json:"times" validate:"gte=1,lte=5"`
+	Caller Caller `ext:"caller"`
+}
+
+func Greet(_ context.Context, in GreetInput) (GreetOutput, core.Err[NameReserved]) {
+	if strings.EqualFold(in.Name, "root") {
+		return GreetOutput{}, NameReserved{Name: in.Name}
+	}
+	msgs := make([]string, in.Times)
+	for i := range msgs {
+		msgs[i] = fmt.Sprintf("Hello, %s (from %s)!", in.Name, in.Caller.Name)
+	}
+	return GreetOutput{Messages: msgs}, nil
+}
+```
+
+```go title="main.go (inside options)"
+Register: func(app *core.App) {
+	app.Resolver("caller", resolveCaller)
+	app.HTTP("POST /greet").CLI("greet").Command(Greet)
+},
+```
+
+Three rules make `ext` safe by default:
+
+- Callers cannot set `Caller` from JSON or flags (`Build()` rejects any client field of a resolver's type, and `ext` fields are re-applied after decoding and `InTransform`).
+- `resolveCaller` runs at most once per call, even if middleware and the command both request `ext:"caller"`.
+- `Unauthorized` is merged into every command that uses `ext:"caller"`, so `Greet` does not have to declare it.
+</Step>
+
+<Step>
+### Group commands with middleware and `.Branch()`
+
+Define a middleware function first, then attach it to a `.Branch()` so several commands share channel prefixes and middleware.
+
+Add `logCall` and a second command (`WhoAmI`) to `main.go`:
+
+```go title="main.go"
+func logCall(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 	cur := core.Current(ctx)
-	slog.InfoContext(ctx, "running", "channel", cur.Channel, "command", cur.Command)
+	slog.InfoContext(ctx, "command", "channel", cur.Channel, "command", cur.Command)
 	return next(ctx)
 }
 
-func routes(store *Store) func(*core.App) {
-	return func(app *core.App) {
-		app.Resolver("user", resolveUser)
-
-		v1 := app.HTTP("/v1").CLI("todo").With(logRequest).Branch()
-		v1.HTTP("POST /todos").CLI("create").Command(store.Create)
-		v1.HTTP("GET /todos/{id}").CLI("get").Command(store.Get)
-	}
+type WhoAmIInput struct {
+	Caller Caller `ext:"caller"`
 }
 
-func main() {
-	origo.Run(origo.Options[core.App]{
-		Name: "Todos",
-		Channels: []core.Channel{
-			web.New(web.Config{Addr: ":8080", Docs: &web.DocsConfig{}}),
-			cli.New(cli.Config{}),
-		},
-		Register: routes(&Store{}),
-	})
+func WhoAmI(_ context.Context, in WhoAmIInput) (Caller, core.NoErrors) {
+	return in.Caller, nil
 }
+```
+
+Wire both commands under one branch inside `options()`:
+
+```go title="main.go (inside options)"
+Register: func(app *core.App) {
+	app.Resolver("caller", resolveCaller)
+
+	v1 := app.HTTP("/v1").CLI("app").With(logCall).Branch()
+	v1.HTTP("POST /greet").CLI("greet").Command(Greet)
+	v1.HTTP("GET /whoami").CLI("whoami").Command(WhoAmI)
+},
+```
+
+`v1` prepends `/v1` to HTTP routes, `app` to CLI commands, and runs `logCall` around both:
+
+```bash
+# Missing API key -> exit code 3 (Unauthenticated)
+go run . app whoami
+
+# Valid API key -> runs resolveCaller, logs via logCall, returns Caller
+go run . app whoami --api-key secret-ada
+# {"Name":"ada"}
+
+# Or start the HTTP server in one terminal and curl from another:
+go run .
+curl -sS http://127.0.0.1:8080/v1/whoami -H 'X-API-Key: secret-ada'
 ```
 </Step>
 
 <Step>
-### Try it out
+### Test the command directly and across channels
 
-Serve the app from its directory. `origo dev` restarts it on every save; see [Install the origo command](/docs/tutorials/quickstart#install-the-origo-command) if you don't have it yet.
-
-```bash
-origo dev
-```
-
-Then, from a second terminal:
-
-```bash
-# HTTP: missing token → 401 application/problem+json
-curl -i -X POST http://localhost:8080/v1/todos -H 'Content-Type: application/json' -d '{"title":"Buy milk"}'
-
-# HTTP: valid token → 200
-curl -sS -X POST http://localhost:8080/v1/todos \
-  -H 'Authorization: secret-ada' \
-  -H 'Content-Type: application/json' \
-  -d '{"title":"Buy milk"}'
-
-# HTTP: duplicate title → 409 Conflict with code "title_taken"
-curl -i -X POST http://localhost:8080/v1/todos \
-  -H 'Authorization: secret-ada' \
-  -H 'Content-Type: application/json' \
-  -d '{"title":"Buy milk"}'
-
-# CLI: same command, same auth, same validation
-origo todo create --token secret-ada --title "Buy milk"
-```
-
-Open `http://localhost:8080/docs` in your browser to inspect the auto-generated Swagger UI.
-</Step>
-
-<Step>
-### Write a unit test
-
-Commands are plain Go functions, so test them directly. Pass the resolved `User` yourself:
+Because `Greet` is a plain Go function, unit tests can call it directly by setting `Caller` on the input struct. For full-pipeline tests over HTTP and CLI, pass `options()` to `origotest.New`:
 
 ```go title="main_test.go"
-func TestCreateDuplicateTitle(t *testing.T) {
-	store := &Store{}
-	ada := User{Name: "ada"}
+package main
 
-	if _, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: ada}); err != nil {
-		t.Fatalf("first create: %v", err)
-	}
+import (
+	"errors"
+	"testing"
 
-	_, err := store.Create(t.Context(), CreateTodo{Title: "Buy milk", User: ada})
-	if _, ok := errors.AsType[TitleTaken](err); !ok {
-		t.Fatalf("expected TitleTaken, got %v", err)
+	origotest "github.com/go-origo/origo/testing"
+)
+
+func TestGreetUnit(t *testing.T) {
+	_, err := Greet(t.Context(), GreetInput{
+		Name:   "root",
+		Times:  1,
+		Caller: Caller{Name: "ada"},
+	})
+	if _, ok := errors.AsType[NameReserved](err); !ok {
+		t.Fatalf("expected NameReserved, got %v", err)
 	}
+}
+
+func TestGreetAcrossChannels(t *testing.T) {
+	client := origotest.New(t, options())
+
+	// Missing API key fails on HTTP with 401
+	client.HTTP("POST /v1/greet",
+		origotest.JSON(map[string]any{"name": "Ada"}),
+	).Status(401)
+
+	// Valid key succeeds on both HTTP and CLI
+	client.HTTP("POST /v1/greet",
+		origotest.Header("X-API-Key", "secret-ada"),
+		origotest.JSON(map[string]any{"name": "Ada"}),
+	).Status(200)
+
+	client.CLI("app", "greet", "--api-key", "secret-ada", "--name", "Ada").OK()
 }
 ```
 
-To test through HTTP, CLI, and MCP with the same `origo.Options` as `main`, pass it to `origotest.New(t, opts)` from `github.com/go-origo/origo/testing` (or call `origo.New` directly). See [Test your app](/docs/how-to/testing).
+Run the tests:
+
+```bash
+go test -v ./...
+```
 </Step>
 </Steps>
 
-For a complete production-style reference app with cookies, CSV export, confirmation prompts, MCP resources, and scheduled jobs, explore [`examples/todoapp`](https://github.com/go-origo/origo/tree/main/examples/todoapp).
+Next: [Organize an app](/docs/how-to/app-structure) splits `main.go` into the five-part layout used by `origo new` and every package guide.

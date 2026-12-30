@@ -1,19 +1,13 @@
 ---
 title: Installation & packages
-description: Install the origo command, then the framework packages and the optional gRPC, database, hash, cache, mail, drive, session and queue modules.
+description: Install the origo CLI, the zero-dependency root module, and any optional channels, drivers, or feature modules.
 ---
 
-## Requirements
+Requires **Go 1.27** or later (`go version`).
 
-Go **1.27** or later.
+## Install the `origo` CLI
 
-```bash
-go version
-```
-
-## Install the origo command
-
-Start here: the `origo` command creates apps, runs them while you edit them, and checks the code.
+The `origo` command is its own Go module (so `fsnotify` stays out of your app's `go.mod`). It creates apps, restarts them on save, and runs static checks:
 
 ```bash
 go install github.com/go-origo/origo/cmd/origo@main
@@ -21,161 +15,98 @@ origo version
 origo new --minimal hello
 ```
 
-It is its own module, so `fsnotify` stays out of your app's dependencies. Make sure `$(go env GOPATH)/bin` is in your `PATH`, then load the [shell completion](/docs/how-to/origo-command#complete-commands-with-tab) for your shell. See [Use the origo command](/docs/how-to/origo-command) and the [command reference](/docs/reference/origo-command).
+Make sure `$(go env GOPATH)/bin` is in your `PATH`, then load [shell completion](/docs/how-to/origo-command#complete-commands-with-tab). See [Use the origo command](/docs/how-to/origo-command).
 
-## Install the framework
+## Install the root framework
 
-`origo new` writes a `go.mod` that requires the framework. To add it to an existing module instead:
+`origo new` writes `go.mod` for you. To add Origo to an existing Go module:
 
 ```bash
 go get github.com/go-origo/origo
 ```
 
-Import only the channels your application uses:
+The root module has **zero external dependencies** and contains:
 
 | Package | Purpose |
 | --- | --- |
-| `github.com/go-origo/origo` | `origo.New`, `origo.Run`, `origo.Config`, and `origo.Env` to configure and start an app (required) |
-| `github.com/go-origo/origo/core` | Commands, middleware, resolvers, validation, errors (required) |
-| `github.com/go-origo/origo/web` | HTTP server + OpenAPI 3.1.0 + Swagger UI |
-| `github.com/go-origo/origo/cli` | Command-line flags, positional args, prompts, themed help |
-| `github.com/go-origo/origo/mcp` | Model Context Protocol (`2025-03-26`) over stdio & Streamable HTTP |
-| `github.com/go-origo/origo/ws` | WebSocket (`RFC 6455`) multiplexed JSON calls |
-| `github.com/go-origo/origo/cron` | Scheduled jobs (`5-field` cron & `@every`) |
-| `github.com/go-origo/origo/testing` | Cross-channel test client (`package origotest`) with chained assertions and `Parity` checks |
-| `github.com/go-origo/origo/database` | Database module (`package db`): pool, raw SQL, table builder, transactions, pagination |
+| `github.com/go-origo/origo` | `origo.New`, `origo.Run`, `origo.Config`, `origo.Env`, and module registration |
+| `github.com/go-origo/origo/core` | Commands, branches, middleware, hooks, resolvers, validation, typed errors, events |
+| `github.com/go-origo/origo/web` | HTTP server, OpenAPI 3.1.0, Swagger UI, CORS, health route |
+| `github.com/go-origo/origo/cli` | Flags, positional arguments, prompts, formatted output, themed help |
+| `github.com/go-origo/origo/mcp` | Model Context Protocol (`2025-03-26`) over stdio and Streamable HTTP |
+| `github.com/go-origo/origo/ws` | RFC 6455 WebSocket RPC and server-pushed topic subscriptions |
+| `github.com/go-origo/origo/cron` | Scheduled jobs (five-field cron and `@every`) |
+| `github.com/go-origo/origo/testing` | Cross-channel test client (`package origotest`) with `Parity` checks and frozen clocks |
+| `github.com/go-origo/origo/database` | Database pool, raw SQL, table query builder, transactions, pagination (`package db`) |
 | `github.com/go-origo/origo/database/model` | Generic models over plain structs, relationships, soft deletes |
-| `github.com/go-origo/origo/database/schema` | Typed PostgreSQL DDL for migrations |
+| `github.com/go-origo/origo/database/schema` | Typed DDL builder for migrations |
 | `github.com/go-origo/origo/database/factory` | Deterministic test and seed data |
-| `github.com/go-origo/origo/database/dbtest` | One PostgreSQL schema per test, query counting |
+| `github.com/go-origo/origo/database/dbtest` | Isolated per-test database setup and query counting |
 
-The root module has zero external dependencies.
+## Optional channels and modules
 
-## Optional modules
+Every package below is its own Go module so third-party dependencies (`pgx`, `grpc-go`, `go-redis`, `aws-sdk-go-v2`, `golang.org/x/crypto`) stay out of apps that do not use them. See [Add a module to an app](/docs/how-to/add-a-module) for the three-step wiring pattern (`go get`, import in `bootstrap/bootstrap.go`, configure `.env`).
 
-`origo new --with=grpc`, `--with=db` and `--with=sqlite` add the gRPC channel, or the PostgreSQL or SQLite driver with migrations, to `go.mod` for you. In an existing module, add them by hand:
-
-### Unary gRPC channel
-
-Installed separately so `grpc-go` stays out of your dependency tree unless needed:
+### Channels & brokers
 
 ```bash
-go get github.com/go-origo/origo/grpc
-```
-
-### Database drivers & migrations
-
-Installed separately so `pgx`, SQLite and Goose stay out of your dependency tree unless needed:
-
-```bash
-go get github.com/go-origo/origo/database/postgres  # pgx v5 driver
-go get github.com/go-origo/origo/database/sqlite    # pure Go SQLite driver
-go get github.com/go-origo/origo/database/migrate   # Goose runner + migrate CLI commands
-```
-
-See [Connect a database](/docs/how-to/database/setup).
-
-### Password hashing & encryption
-
-Installed separately so `golang.org/x/crypto` stays out of your dependency tree unless needed:
-
-```bash
-go get github.com/go-origo/origo/hash
-```
-
-See [Hash passwords & encrypt values](/docs/how-to/hash).
-
-### Cache, locks & rate limits
-
-```bash
-go get github.com/go-origo/origo/cache
-```
-
-To share the cache between instances, add either the Redis driver or the PostgreSQL or SQLite database driver:
-
-```bash
-go get github.com/go-origo/origo/cache/redis     # Redis / Valkey (go-redis)
-go get github.com/go-origo/origo/cache/database  # PostgreSQL or SQLite table
-```
-
-See [Cache values & limit calls](/docs/how-to/cache).
-
-### Mail
-
-Zero external dependencies (stdlib SMTP, Resend, log, failover, templates, and `mailtest` fakes):
-
-```bash
-go get github.com/go-origo/origo/mail
-```
-
-To send through Amazon SES, add its driver (AWS SDK for Go v2):
-
-```bash
-go get github.com/go-origo/origo/mail/ses
-```
-
-See [Send emails](/docs/how-to/mail).
-
-### Notifications
-
-Install the notification module and register the channels your app uses:
-
-```bash
-go get github.com/go-origo/origo/notification
-```
-
-See [Send notifications](/docs/how-to/notifications).
-
-### File storage
-
-Zero external dependencies (in-memory and local disks, signed URLs, and `drivetest` fakes):
-
-```bash
-go get github.com/go-origo/origo/drive
-```
-
-To keep files in AWS S3, Cloudflare R2, MinIO or another S3-compatible service, add the S3 driver (AWS SDK for Go v2):
-
-```bash
-go get github.com/go-origo/origo/drive/s3
-```
-
-See [Store files](/docs/how-to/drive).
-
-### Sessions
-
-```bash
-go get github.com/go-origo/origo/session
-```
-
-Memory, file and encrypted-cookie sessions come with the module. See [Keep browser sessions](/docs/how-to/session) for the database and Redis drivers.
-
-### Authentication
-
-Installed separately so `golang.org/x/text` and `golang.org/x/crypto` (via `hash`) stay out of the root module:
-
-```bash
-go get github.com/go-origo/origo/auth
-```
-
-See [Authenticate & authorize users](/docs/how-to/auth).
-
-### Background jobs
-
-```bash
-go get github.com/go-origo/origo/queue \
-  github.com/go-origo/origo/database/postgres github.com/go-origo/origo/database/migrate
-```
-
-See [Run background jobs](/docs/how-to/queue) for PostgreSQL, SQLite, Redis and synchronous delivery.
-
-### Distributed event brokers
-
-Installed separately so `go-redis` and `pgx` stay out of single-process apps:
-
-```bash
+go get github.com/go-origo/origo/grpc             # Unary gRPC + .proto export
+go get github.com/go-origo/origo/queue            # Background jobs (database / sync)
+go get github.com/go-origo/origo/queue/redis      # Redis / Valkey queue driver
 go get github.com/go-origo/origo/broker/redis     # Redis Pub/Sub core.Broker
 go get github.com/go-origo/origo/broker/postgres  # PostgreSQL LISTEN/NOTIFY core.Broker
 ```
 
-See [Serve WebSocket calls → Brokers](/docs/how-to/websocket#brokers-fanout-and-slow-consumers).
+### Database drivers, migrations & search
+
+```bash
+go get github.com/go-origo/origo/database/postgres  # PostgreSQL (pgx v5)
+go get github.com/go-origo/origo/database/sqlite    # Pure Go SQLite (no cgo)
+go get github.com/go-origo/origo/database/migrate   # Goose runner + migrate CLI commands
+go get github.com/go-origo/origo/database/search    # Full-text search
+```
+
+### Auth & security
+
+```bash
+go get github.com/go-origo/origo/hash               # Argon2id/bcrypt hashing & AES-GCM encryption
+go get github.com/go-origo/origo/session            # Browser sessions (memory, file, cookie)
+go get github.com/go-origo/origo/session/database   # Database session store
+go get github.com/go-origo/origo/session/redis      # Redis session store
+go get github.com/go-origo/origo/auth               # Authentication, guards, 2FA, policies
+go get github.com/go-origo/origo/auth/social        # OAuth / social login
+go get github.com/go-origo/origo/auth/passkeys      # WebAuthn passkeys
+```
+
+### Storage, cache & media
+
+```bash
+go get github.com/go-origo/origo/cache              # Cache, locks & rate limiting (memory)
+go get github.com/go-origo/origo/cache/redis        # Redis / Valkey cache driver
+go get github.com/go-origo/origo/cache/database     # PostgreSQL cache driver
+go get github.com/go-origo/origo/drive              # File storage (memory, local, signed URLs)
+go get github.com/go-origo/origo/drive/s3           # S3 / R2 / MinIO driver
+go get github.com/go-origo/origo/image              # Image processing
+```
+
+### Messaging, webhooks & notifications
+
+```bash
+go get github.com/go-origo/origo/mail               # Mail (SMTP, Resend, log, failover)
+go get github.com/go-origo/origo/mail/ses           # Amazon SES driver
+go get github.com/go-origo/origo/sms                # SMS delivery
+go get github.com/go-origo/origo/notification       # Multi-channel notifications
+go get github.com/go-origo/origo/webhook            # Signed outgoing webhooks
+```
+
+### AI, HTTP client, billing, features & observability
+
+```bash
+go get github.com/go-origo/origo/ai                 # AI client + Anthropic / OpenAI / Gemini drivers
+go get github.com/go-origo/origo/httpclient         # Retrying HTTP client + httpclienttest
+go get github.com/go-origo/origo/billing            # Subscriptions & billing (plus billing/stripe)
+go get github.com/go-origo/origo/feature            # Feature flags
+go get github.com/go-origo/origo/log                # Structured slog module
+go get github.com/go-origo/origo/tracing            # OpenTelemetry tracing
+go get github.com/go-origo/origo/sentry             # Sentry error reporting
+```

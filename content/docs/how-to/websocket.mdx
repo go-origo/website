@@ -1,88 +1,115 @@
 ---
 title: Serve WebSocket calls
-description: Multiplex typed commands and server-pushed topic events over a single RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
+description: Multiplex typed commands and broker-backed server pushes over an RFC 6455 WebSocket connection with discovery, handshake auth, and graceful drain.
 ---
 
-## Register WebSocket methods
+The `ws` channel mounts an RFC 6455 WebSocket endpoint on `web` (default `/ws`) that multiplexes concurrent JSON command calls and server-pushed topic events over one connection.
 
-List `ws.New` next to `web.New` in `Channels` to mount a WebSocket endpoint (default `/ws`). Branch prefixes join with `.`.
+## Smallest example
 
-```go
-origo.Run(origo.Options[core.App]{
-	Channels: []core.Channel{
-		web.New(web.Config{Addr: ":8080"}),
-		ws.New(ws.Config{}),
-	},
-	Register: func(app *core.App) {
-		todos := app.WS("todo").Branch()
-		todos.WS("create").Command(createTodo) // method "todo.create"
-		todos.WS("list").Command(listTodos)    // method "todo.list"
-	},
-})
-```
+Bind commands with `.WS("method")` in `routes/routes.go` (branch prefixes join with `.`):
 
-To mount on your own `http.ServeMux` instead of `web`:
-
-```go
-h, err := ws.Handler(app)
-if err != nil {
-	return err
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	n := app.WS("note").Branch()
+	n.WS("create").Command(notes.Create) // method "note.create"
+	n.WS("list").Command(notes.List)     // method "note.list"
 }
-mux.Handle("/socket", h)
 ```
 
-## Send and receive JSON calls
-
-Every text or binary message is one JSON call with a caller-chosen `id` (string or number). Calls execute concurrently up to `MaxInFlight` (default `16`) and responses echo the matching `id`. The reply uses the same frame type (text or binary) as the call.
-
-Because calls run concurrently, **replies can arrive in a different order** than the calls were sent. Always match a reply to its call by `id`, and use a different `id` for each call in flight. A call without `id` still runs, but its reply carries `"id": null`, so the client cannot tell it apart from other calls.
+Clients send an `id`-tagged JSON frame and receive a reply with the matching `id`:
 
 ```json
-→ {"id": 1, "method": "todo.create", "input": {"title": "Milk"}}
-← {"id": 1, "output": {"id": 7, "title": "Milk"}}
+-> {"id": 1, "method": "note.create", "input": {"title": "Milk"}}
+<- {"id": 1, "output": {"id": 7, "title": "Milk"}}
 ```
 
-Test it from the terminal with [`websocat`](https://github.com/vi/websocat):
+## Setup
+
+`ws` ships in the root `origo` module. List `ws.New(ws.Config{})` alongside `web.New` in `bootstrap/bootstrap.go`:
+
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "notes",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080"}),
+			ws.New(ws.Config{}),
+		},
+		Register: routes.Register,
+	}
+}
+```
+
+Test it from a terminal with [`websocat`](https://github.com/vi/websocat):
 
 ```bash
-echo '{"id":1,"method":"todo.list"}' | websocat ws://localhost:8080/ws
+echo '{"id":1,"method":"note.list"}' | websocat ws://127.0.0.1:8080/ws
 ```
 
-Typed errors return the same category, code, and structured payload under `error`:
+To mount on your own `http.ServeMux` instead of `web`, call `ws.Handler(app)` after `origo.New`.
+
+## JSON calls, errors, and discovery
+
+Calls run concurrently up to `MaxInFlight` (default `16`) and replies can arrive out of order, so always match replies by `id` (a call without `id` replies with `"id": null`).
+
+Typed errors return the same category, code, and structured `data` fields:
 
 ```json
-← {
+<- {
   "id": 2,
   "error": {
     "category": "not_found",
-    "code": "todo_not_found",
-    "message": "todo not found",
+    "code": "note_not_found",
+    "message": "note not found",
     "data": { "id": 42 }
   }
 }
 ```
 
-## Discover methods and topics with `$methods` and `$topics`
+Clients can call `$methods` to list registered methods and `$topics` to list subscribed topics (with JSON Schemas). Both respond before middleware; disable them with `ws.New(ws.Config{DisableMethods: true})`.
 
-Clients can call `$methods` to list all registered methods (with input and output JSON Schemas) and `$topics` to list all subscribed topics (with `inputSchema` and `payloadSchema`):
+## Authenticate during the handshake
 
-```json
-→ {"id": 1, "method": "$methods"}
-← {"id": 1, "output": [{"method": "todo.create", "summary": "Create a todo", "inputSchema": {...}}]}
+Browsers cannot set custom headers on `new WebSocket(...)`, so read cookies (`ws:"cookie=session"`) for browsers and headers (`ws:"header=Authorization"`) for non-browser clients. `ws:` tags accept only `header` and `cookie`, never `query`, and capture values once at upgrade time.
 
-→ {"id": 2, "method": "$topics"}
-← {"id": 2, "output": [{"topic": "todo.updated", "keyed": true, "inputSchema": {...}, "payloadSchema": {...}}]}
+Resolvers run **per call**, not at upgrade time:
+
+```go title="identity/session.go"
+package identity
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+type Unauthorized struct {
+	core.Unauthenticated[Unauthorized]
+}
+
+type SessionInput struct {
+	Session string `ws:"cookie=session" http:"cookie=session"`
+}
+
+func ResolveUser(ctx context.Context, in SessionInput) (User, core.Err[Unauthorized]) {
+	if in.Session != "valid-session" {
+		return User{}, Unauthorized{}
+	}
+	return User{ID: "u1", Name: "Ada"}, nil
+}
 ```
 
-Both discovery calls respond before middleware runs. Disable them together when you do not want public discovery:
-
-```go
-ws.New(ws.Config{DisableMethods: true})
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.Resolver("auth", identity.ResolveUser)
+	app.WS("me").HTTP("GET /me").Command(identity.WhoAmI)
+}
 ```
 
 ## Push events with `core.Event` and `Subscribe`
 
-WebSocket connections multiplex concurrent RPC calls (`id`-matched) and broker-backed server pushes (no `id`) over a single connection:
+One WebSocket connection multiplexes `id`-matched RPC calls and broker-backed pushes (messages with no `"id"`):
 
 ```mermaid
 sequenceDiagram
@@ -92,309 +119,222 @@ sequenceDiagram
     participant Broker as core.Broker (Memory / Redis / Postgres)
 
     Client->>WS: HTTP Upgrade /ws (Host & Origin checked, cookies captured)
-    Client->>WS: {"id": 1, "method": "$subscribe", "input": {"topic": "todo.updated", "input": {"id": 7}}}
+    Client->>WS: {"id": 1, "method": "$subscribe", "input": {"topic": "note.updated", "input": {"id": 7}}}
     WS->>Cmd: Run authorizer (resolvers + validation)
     Cmd-->>WS: Key "7"
-    WS->>Broker: Subscribe("todo.updated/7") via Fanout
-    WS-->>Client: {"id": 1, "output": {"topic": "todo.updated", "key": "7"}}
+    WS->>Broker: Subscribe("note.updated/7") via Fanout
+    WS-->>Client: {"id": 1, "output": {"topic": "note.updated", "key": "7"}}
 
-    Note over Cmd,Broker: Any command (HTTP, CLI, Queue, WS) calls TodoUpdated.Dispatch(ctx, "7", todo)
+    Note over Cmd,Broker: Any command (HTTP, CLI, Queue, WS) calls NoteUpdated.Dispatch(ctx, "7", note)
     Broker-->>WS: Push payload
-    WS-->>Client: {"topic": "todo.updated", "key": "7", "data": {...}} (no "id")
+    WS-->>Client: {"topic": "note.updated", "key": "7", "data": {...}} (no "id")
 ```
 
-Events are declared once in `core` and stay **private to the backend by default**:
+Declare events in your domain package (`core.Event[T]` unkeyed, or `core.KeyedEvent[T]` scoped by a key returned by the authorizer). Events stay private to the backend until exposed with `.Subscribe`:
 
-- `core.Event[T]("todo.created")` is an unkeyed event.
-- `core.KeyedEvent[T]("todo.updated")` is a keyed event scoped to a key returned by the authorizer (published on the broker under `<name>/<key>`).
+```go title="notes/events.go"
+package notes
 
-Pass the command context to `Dispatch`. Origo looks up the current application automatically, including inside listeners and nested `Call` invocations. Domain packages need no reference to the app or the WebSocket channel.
+import (
+	"context"
+	"strconv"
 
-- **Backend listeners** register with `app.ON(event).Command(fn)`. Listeners are normal origo commands (middleware, resolvers, `Decorate`, validation, and `OnBuild` hooks all apply) and run in-process on the dispatching node. A listener input may be `T`, a struct embedding `T` alongside `ext:` fields, `core.NoInput`, or an `ext`-only struct, and must return `core.NoOutput`.
-- **Client push** is opt-in via `.WS(...).Subscribe(event, authorizer)` and requires a `core.Broker` in `origo.Config.Broker`. Unkeyed events require an authorizer returning `core.NoOutput`; keyed events require `string` (empty keys fail at runtime). The authorizer runs through the normal command pipeline, so resolvers, middleware, validation, `ws:"header=..."`, `ws:"cookie=..."`, and `OnBuild` hooks all apply.
-
-```go
-var (
-	TodoCreated = core.Event[Todo]("todo.created")
-	TodoUpdated = core.KeyedEvent[Todo]("todo.updated")
+	"github.com/go-origo/origo/core"
 )
 
-hub := core.NewMemoryBroker()
+var (
+	NoteCreated = core.Event[Note]("note.created")
+	NoteUpdated = core.KeyedEvent[Note]("note.updated")
+)
 
-origo.Run(origo.Options[core.App]{
-	Channels: []core.Channel{
-		web.New(web.Config{Addr: ":8080"}),
-		ws.New(ws.Config{}),
-	},
-	Broker: hub,
-	Register: func(app *core.App) {
-		app.HTTP("POST /todos").WS("todo.create").Command(func(ctx context.Context, in struct {
-			Title string `json:"title" validate:"required"`
-		}) (Todo, core.NoErrors) {
-			todo := store.Create(in.Title)
-			_ = TodoCreated.Dispatch(ctx, todo)
-			_ = TodoUpdated.Dispatch(ctx, strconv.Itoa(todo.ID), todo)
-			return todo, nil
-		})
-
-		// Backend listener (in-process, typed command).
-		app.ON(TodoCreated).Command(SendWelcomeMail)
-
-		// Client push (opt-in, authorized per connection).
-		app.WS("todo.created").Subscribe(TodoCreated, func(_ context.Context, in struct {
-			User User `ext:"auth"`
-		}) (core.NoOutput, core.NoErrors) {
-			return core.NoOutput{}, nil
-		})
-
-		app.WS("todo.updated").Subscribe(TodoUpdated, func(_ context.Context, in struct {
-			ID   int  `json:"id" validate:"min=1"`
-			User User `ext:"auth"`
-		}) (string, core.Err[Forbidden]) {
-			if !store.CanView(in.User, in.ID) {
-				return "", Forbidden{}
-			}
-			return strconv.Itoa(in.ID), nil
-		})
-	},
-})
-```
-
-### Publish from a worker
-
-A CLI or cron worker can publish without enabling WebSocket. List the events it can publish in the application config.
-
-```go
-cfg := origo.Config{
-    Channels:  []core.Channel{cron.New(cron.Config{})},
-    Broker:    hub,
-    Broadcast: []core.EventSpec{TodoUpdated},
+func Create(ctx context.Context, in CreateInput) (Note, core.NoErrors) {
+	note := Note{ID: 7, Title: in.Title}
+	_ = NoteCreated.Dispatch(ctx, note)
+	_ = NoteUpdated.Dispatch(ctx, strconv.Itoa(note.ID), note)
+	return note, nil
 }
 ```
 
-A WS subscription already enables publication for that event. Listing an event in `Broadcast` alone never allows a client to subscribe. Other events stay local and skip JSON encoding.
-Outside an Origo invocation, bind a dispatcher once to a parent context. For an existing app, use `ctx := core.WithEvents(parent, app.Events())`. A standalone worker can create its own dispatcher.
+Attach a `core.Broker` in `bootstrap/bootstrap.go`:
 
-```go
-events, err := core.NewEvents(hub, TodoUpdated)
-if err != nil {
-    return err
+```go title="bootstrap/bootstrap.go"
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name:   "notes",
+		Broker: core.NewMemoryBroker(),
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080"}),
+			ws.New(ws.Config{}),
+		},
+		Register: routes.Register,
+	}
 }
-ctx := core.WithEvents(parent, events)
-return TodoUpdated.Dispatch(ctx, strconv.Itoa(todo.ID), todo)
 ```
 
-`Dispatch` returns an error if the context has no dispatcher. Inside a command, the current application's dispatcher takes precedence over any dispatcher bound to the parent context.
+Define topic authorizers and bind both backend listeners (`ON`) and client pushes (`Subscribe`) in `routes/routes.go`:
 
-`Dispatch` runs local listeners in order and then attempts publication for enabled events, even when a listener fails. It returns joined errors from listeners, encoding and publication. A retry can repeat successful side effects.
+```go title="routes/events.go"
+package routes
 
-### Wire protocol for `$subscribe` and `$unsubscribe`
+import (
+	"context"
+	"strconv"
 
-Clients subscribe and unsubscribe using normal calls with an `id`. Pushed messages have **no `id` field**, so a client can tell them apart from replies by checking `"id" in msg`:
+	"github.com/go-origo/origo/core"
+
+	"example.com/myapp/identity"
+)
+
+type WatchAllInput struct {
+	User identity.User `ext:"auth"`
+}
+
+func allowCreated(_ context.Context, _ WatchAllInput) (core.NoOutput, core.NoErrors) {
+	return core.NoOutput{}, nil
+}
+
+type WatchNoteInput struct {
+	ID   int           `json:"id" validate:"min=1"`
+	User identity.User `ext:"auth"`
+}
+
+func authorizeNote(_ context.Context, in WatchNoteInput) (string, core.Err[Forbidden]) {
+	if in.User.ID == "" {
+		return "", Forbidden{}
+	}
+	return strconv.Itoa(in.ID), nil
+}
+```
+
+```go title="routes/routes.go"
+func Register(app *app.App) {
+	app.HTTP("POST /notes").WS("note.create").Command(notes.Create)
+	app.ON(notes.NoteCreated).Command(notifications.OnNoteCreated)
+	app.WS("note.created").Subscribe(notes.NoteCreated, allowCreated)
+	app.WS("note.updated").Subscribe(notes.NoteUpdated, authorizeNote)
+}
+```
+
+Wire protocol for `$subscribe` and `$unsubscribe` (pushes omit `"id"`):
 
 ```json
-→ {"id": 1, "method": "$subscribe", "input": {"topic": "todo.updated", "input": {"id": 7}}}
-← {"id": 1, "output": {"topic": "todo.updated", "key": "7"}}
+-> {"id": 1, "method": "$subscribe", "input": {"topic": "note.updated", "input": {"id": 7}}}
+<- {"id": 1, "output": {"topic": "note.updated", "key": "7"}}
 
-← {"topic": "todo.updated", "key": "7", "data": {"id": 7, "title": "Milk"}}
+<- {"topic": "note.updated", "key": "7", "data": {"id": 7, "title": "Milk"}}
 
-→ {"id": 2, "method": "$unsubscribe", "input": {"topic": "todo.updated", "key": "7"}}
-← {"id": 2, "output": {"topic": "todo.updated", "key": "7"}}
+-> {"id": 2, "method": "$unsubscribe", "input": {"topic": "note.updated", "key": "7"}}
+<- {"id": 2, "output": {"topic": "note.updated", "key": "7"}}
 ```
 
-For unkeyed topics, omit `"key"` on `$unsubscribe` (and `"input"` on `$subscribe` if the authorizer takes `core.NoInput`). Subscribing twice to the same topic and key on the same connection is idempotent. Concurrent requests share one broker subscription and count once toward `MaxSubscriptions`. Each request still runs its authorizer and waits for the broker result.
-
-If `$unsubscribe` removes the subscription while the broker is setting it up, the pending `$subscribe` calls return `subscription_canceled`. The client can subscribe again immediately.
+To publish from a CLI or cron process without `ws.New`, list those events in `Options.Broadcast` in `bootstrap/bootstrap.go`. Outside an Origo command, attach a dispatcher with `core.WithEvents(parent, app.Events())` or `core.NewEvents(broker, notes.NoteUpdated)`. `Dispatch` runs local `ON` listeners in order and then publishes enabled events, returning joined errors.
 
 ### Brokers, `Fanout`, and slow consumers
 
-- `core.NewMemoryBroker()` delivers events within one process. Each `Publish` calls subscribers synchronously in registration order. Concurrent publishes can overlap, and a callback can unsubscribe itself.
-- **Redis Pub/Sub (`github.com/go-origo/origo/broker/redis`)** shares events across app instances on Redis or Valkey:
+- **`core.NewMemoryBroker()`**: Single-process delivery.
+- **Redis Pub/Sub (`github.com/go-origo/origo/broker/redis`)**:
 
-  ```go
+  ```go title="bootstrap/bootstrap.go"
   import redisbroker "github.com/go-origo/origo/broker/redis"
 
-  b, err := redisbroker.Open(os.Getenv("BROKER_URL"), "todos:prod:")
+  b, err := redisbroker.Open(os.Getenv("BROKER_URL"), "notes:prod:")
   if err != nil {
   	return err
   }
   defer b.Close()
-  cfg.Broker = b
   ```
 
-  A non-empty prefix without whitespace is required so apps sharing a server stay isolated (`prefix + topic`). Each broker uses one Pub/Sub connection and one Redis subscription per topic shared by local subscribers, reconnects with jittered backoff and resubscribes automatically, and delivers at most once. For a cluster or Sentinel client, pass it to `redisbroker.New(client, prefix)` with `MaxRetries: -1` and close the client after `b.Close()`.
+  Requires a non-empty prefix without whitespace (`prefix + topic`). Shares one Redis subscription per topic across local subscribers, reconnects with jittered backoff, and delivers at most once. For Cluster/Sentinel, pass a client with `MaxRetries: -1` to `redisbroker.New(client, prefix)` and close the client after `b.Close()`.
 
-- **PostgreSQL `LISTEN`/`NOTIFY` (`github.com/go-origo/origo/broker/postgres`)** shares events across instances using PostgreSQL with no extra broker service:
+- **PostgreSQL `LISTEN`/`NOTIFY` (`github.com/go-origo/origo/broker/postgres`)**:
 
-  ```go
+  ```go title="bootstrap/bootstrap.go"
   import pgbroker "github.com/go-origo/origo/broker/postgres"
 
-  b, err := pgbroker.Open(os.Getenv("DATABASE_URL"), "todos_prod_events")
+  b, err := pgbroker.Open(os.Getenv("DATABASE_URL"), "notes_prod_events")
   if err != nil {
   	return err
   }
   defer b.Close()
-  cfg.Broker = b
   ```
 
-  Every topic travels on one PostgreSQL channel (required, at most 63 bytes) so topics have no 63-byte limit and there is no `LISTEN`/`UNLISTEN` churn; each instance filters locally by exact topic. Payloads are limited to PostgreSQL's 7999 bytes of UTF-8 text without NUL bytes (`ErrPayloadTooLarge` / `ErrInvalidPayload` before sending) — send an ID for larger records. The dedicated `LISTEN` connection must reach PostgreSQL directly or through a session-mode pooler (not PgBouncer transaction mode). Inside a [`db.Transaction`](/docs/how-to/database/transactions), `Dispatch` publishes after the commit on the broker's own pool. Delivery is at most once with jittered reconnect.
+  Multiplexes all topics over one PostgreSQL channel (at most 63 bytes). Payloads are limited to PostgreSQL's 7999 bytes of UTF-8 without NUL bytes. Connect directly or via a session-mode pooler (not PgBouncer transaction mode). Inside [`db.Transaction`](/docs/how-to/database/transactions), `Dispatch` publishes after commit.
 
-- For a custom remote broker, reuse one `core.Fanout(remote)` instance across local subscribers. Each instance shares one remote subscription per exact topic and releases it when the last local subscriber leaves.
-- When calling `Broker.Subscribe` directly, always call the returned unsubscribe function after successful setup, even if the context is later canceled. Repeated and concurrent calls are safe. Callbacks can overlap, start before setup returns, or finish after unsubscribe returns. Copy the read-only payload if you need to keep it.
-- A successful `Publish` means the broker accepted the event, even if nobody was subscribed. Ordering, retries and durability depend on the broker.
-- Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and outbound pushes to `MaxPending` (default `64`). When the outbound queue fills up, the server cancels the connection and closes it with code `1013` (`slow consumer`). All active broker subscriptions are unsubscribed on disconnect or server drain.
-
-## Authenticate during the handshake
-
-Browsers cannot send custom WebSocket headers, but they send cookies. Read either headers or cookies from the upgrade request:
-
-```go
-type SessionInput struct {
-	Token string `http:"header=Authorization" ws:"cookie=session"`
-}
-```
-
-`ws:` tags accept only `header` and `cookie`; there is no `query` source. Since `new WebSocket(...)` in a browser cannot set headers, use a cookie for browser clients. Handshake values remain bound for the lifetime of the connection: the server reads them from the upgrade request, so a cookie set after the connection opens is not seen until the client reconnects.
-
-### How authentication works over a connection
-
-Resolvers run **for each call**, not at upgrade time. There is no hook to reject the handshake itself, so an unauthenticated client can open the connection, and each call that needs a user then fails. A complete example:
-
-```go
-type Unauthorized struct {
-	core.Unauthenticated[Unauthorized]
-}
-
-type SessionInput struct {
-	Session string `ws:"cookie=session" http:"cookie=session"`
-}
-
-func resolveUser(ctx context.Context, in SessionInput) (User, core.Err[Unauthorized]) {
-	u, ok := sessions.Lookup(ctx, in.Session)
-	if !ok {
-		return User{}, Unauthorized{}
-	}
-	return u, nil
-}
-
-type MeInput struct {
-	User User `ext:"auth"`
-}
-
-func Me(_ context.Context, in MeInput) (string, core.NoErrors) {
-	return in.User.Name, nil
-}
-
-app.Resolver("auth", resolveUser)
-app.WS("me").HTTP("GET /me").Command(Me)
-```
-
-A client with a valid `session` cookie gets the output. An anonymous client still connects, and gets an error for every call to `me`:
-
-```json
-→ {"id": 1, "method": "me"}
-← {"id": 1, "error": {"category": "unauthenticated", "code": "unauthorized", "message": "unauthorized", "data": {}}}
-```
-
-The `Origin` check is not authentication either: clients that send no `Origin` header (most non-browser clients) are never blocked by it. Protect every method that needs a user with a resolver like the one above.
+- **Custom brokers**: Wrap once in `core.Fanout(remote)`.
+- **Limits**: Each connection bounds active subscriptions to `MaxSubscriptions` (default `32`) and queued outbound pushes to `MaxPending` (default `64`; overflow closes with code `1013` `slow consumer`).
 
 ## Close connections when access ends
 
-A connection opened with a session of [`origo/session`](/docs/how-to/session) closes by itself, with code `1008`, when that session ends: at a logout, a login or another change of session ID, or its expiry. Other devices of the same user stay connected.
+Connections opened with an [`origo/session`](/docs/how-to/session) close automatically with code `1008` when that session ends (logout, rotation, or expiry).
 
-To close connections for another reason, such as a blocked user, give each one a key when it opens. Set it in `Configure`:
+To close connections for custom reasons (such as banning a user), assign connection keys in `bootstrap/bootstrap.go` and call `ws.CloseConnections` from any command or worker:
 
-```go
-origo.Section[ws.Config](cfg).ConnectionKeys = func(ctx context.Context) []string {
-	return []string{session.UserID(ctx)}
+```go title="bootstrap/bootstrap.go"
+Configure: func(cfg *origo.Config, _ *origo.Env) {
+	origo.Section[ws.Config](cfg).ConnectionKeys = func(ctx context.Context) []string {
+		return []string{session.UserID(ctx)}
+	}
+},
+```
+
+```go title="users/block.go"
+func Block(ctx context.Context, in BlockInput) (core.NoOutput, core.NoErrors) {
+	if err := markBlocked(ctx, in.ID); err != nil {
+		return core.NoOutput{}, err
+	}
+	return core.NoOutput{}, ws.CloseConnections(ctx, strconv.FormatInt(in.ID, 10))
 }
 ```
 
-Then close them by key from any command, middleware or worker of the app:
-
-```go
-if err := users.Block(ctx, in.ID); err != nil {
-	return err
-}
-if err := ws.CloseConnections(ctx, strconv.FormatInt(in.ID, 10)); err != nil {
-	return err
-}
-```
-
-- Revoke access first and close after: the client reconnects at once, and must then be refused.
-- Closing ends the subscriptions of the connection and cancels its running calls, including the calling command if it runs on one of them.
-- Inside a [`db.Transaction`](/docs/how-to/database/transactions), connections close after the commit.
-- With several instances, set `origo.Config.Broker` to a [shared broker](#brokers-fanout-and-slow-consumers), which carries the close to the others. Without it, only the connections of the current process close.
-- `ConnectionKeys` runs again every minute, and a connection closes when a key it had is missing. That also covers a message the broker lost. Return the same keys when you can't tell, for example because a lookup failed.
+Revoke access before calling `CloseConnections`. Inside [`db.Transaction`](/docs/how-to/database/transactions), connections close after commit. Across multiple instances, configure a [shared broker](#brokers-fanout-and-slow-consumers); `ConnectionKeys` also re-runs every minute.
 
 ## Configure a public endpoint
 
-Every handshake goes through two checks before the upgrade. A request that fails either one gets `403 host or origin not allowed`.
+Every upgrade passes two checks before switching protocols; failing either returns `403 host or origin not allowed`:
 
-1. **Host.** The request `Host` must be a loopback host (`localhost`, `127.0.0.1`, `[::1]`, ...) or match an entry in `ws.Config.AllowedHosts` exactly, ignoring case. Include the port when the client sends one (`"api.example.com:8443"`). This check applies to every client, with or without `Origin`.
-2. **Origin.** If the request has no `Origin` header, it is accepted. With exactly one `Origin` (an `http`/`https` URL with no path, query or credentials), the request is accepted when one of these is true:
-   - the origin's host and port equal the request `Host` (same origin)
-   - both the origin and the request `Host` are loopback
-   - the origin is listed in `AllowedOrigins`
+1. **Host**: Must be loopback (`localhost`, `127.0.0.1`, `[::1]`) or match `ws.Config.AllowedHosts` (case-insensitive, including port when present, e.g. `"api.example.com:8443"`), with or without `Origin`.
+2. **Origin**: Missing `Origin` is accepted. One `Origin` (`http`/`https` without path, query, or credentials) is accepted if it matches `Host`, both are loopback, or it is in `AllowedOrigins`. Multiple `Origin` headers are rejected.
 
-   More than one `Origin` header is rejected.
-
-Use `AllowedOrigins` when the browser app runs on a separate origin, such as `https://app.example.com` calling `api.example.com`.
-
-<Callout type="warn">
-The origin check protects browsers against cross-site WebSocket hijacking. It does not authenticate anyone: non-browser clients usually send no `Origin` header, so they pass it whenever the `Host` is allowed. Authenticate calls with a [resolver](/docs/how-to/middleware-and-di) (for example from a `ws:"cookie=session"` value).
-</Callout>
-
-## Enable subprotocols & compression
-
-```go
+```go title="bootstrap/bootstrap.go"
 ws.New(ws.Config{
-	Subprotocols:   []string{"v2.todo", "v1.todo"}, // server preference order
-	Compression:    true,                           // negotiate permessage-deflate
+	Subprotocols:   []string{"v2.note", "v1.note"},
+	Compression:    true,
 	AllowedHosts:   []string{"api.example.com"},
 	AllowedOrigins: []string{"https://app.example.com"},
 })
 ```
 
-## Graceful shutdown
+<Callout type="warn">
+  The <code>Origin</code> check guards browsers against cross-site WebSocket hijacking; it is not authentication. Always protect methods with a <a href="/docs/how-to/middleware-and-di">resolver</a>.
+</Callout>
 
-When `web` shuts down, `ws` stops accepting new handshakes (`503`), rejects new messages with `unavailable` / `shutting_down`, waits up to `web.Config.ShutdownTimeout` for active calls to reply, and closes connections with code `1001`.
+## Advanced: protocol errors, shutdown, and browser client
 
-## Protocol errors
-
-These errors are returned without running any command or middleware:
+When `web` shuts down, `ws` rejects new handshakes (`503`), replies `unavailable` / `shutting_down` to new frames, drains active calls up to `web.Config.ShutdownTimeout`, and closes sockets with code `1001`.
 
 | `code` | `category` | When |
 | --- | --- | --- |
-| `bad_request` | `invalid` | The message is not valid JSON, has unknown keys, has an `id` that is not a string or number, has no `method`, or passes invalid `$subscribe`/`$unsubscribe` input |
-| `unknown_method` | `not_found` | No command is registered under `method` |
-| `unknown_topic` | `not_found` | No topic is registered under the requested name |
-| `busy` | `limited` | The connection already has `MaxInFlight` calls running |
-| `too_many_subscriptions` | `limited` | The connection already has `MaxSubscriptions` active subscriptions |
-| `shutting_down` | `unavailable` | The server is draining |
-| `subscription_canceled` | `conflict` | `$unsubscribe` removed a pending subscription before setup finished |
-| `broker_unavailable` | `unavailable` | `Broker.Subscribe` returned an error |
-
-When the message cannot be parsed, or its `id` has the wrong type, the reply has `"id": null`. A message without `method` but with a valid `id` gets a reply with that `id`.
-
-The connection itself closes with these codes:
+| `bad_request` | `invalid` | Invalid JSON, unknown keys, invalid `id` type, missing `method`, or invalid `$subscribe`/`$unsubscribe` input |
+| `unknown_method` | `not_found` | No command bound to `method` |
+| `unknown_topic` | `not_found` | No topic bound to the requested name |
+| `busy` | `limited` | Connection already has `MaxInFlight` calls running |
+| `too_many_subscriptions` | `limited` | Connection already has `MaxSubscriptions` active subscriptions |
+| `shutting_down` | `unavailable` | Server is draining |
+| `subscription_canceled` | `conflict` | `$unsubscribe` removed a pending subscription before setup completed |
+| `broker_unavailable` | `unavailable` | `Broker.Subscribe` failed |
 
 | Close code | Reason |
 | --- | --- |
-| `1001` | Server shutdown, or no frame (pongs included) within `IdleTimeout` |
-| `1002` | Protocol violation (unknown opcode, bad fragmentation, reserved bits) |
-| `1007` | Text message that is not valid UTF-8, or invalid compressed data |
-| `1008` | The session of the connection ended, or [`ws.CloseConnections`](#close-connections-when-access-ends) closed it |
-| `1009` | Message larger than `MaxMessageBytes`, or too many fragments |
-| `1013` | Slow consumer (`MaxPending` outbound push queue overflow) |
+| `1001` | Server shutdown or no frame (including pongs) within `IdleTimeout` |
+| `1002` | Protocol violation |
+| `1007` | Invalid UTF-8 in text frame or invalid compressed payload |
+| `1008` | Session ended or [`ws.CloseConnections`](#close-connections-when-access-ends) closed the socket |
+| `1009` | Message exceeds `MaxMessageBytes` or too many fragments |
+| `1013` | Slow consumer (`MaxPending` outbound queue overflow) |
 
-Handshake failures are plain HTTP responses: `403` when the host or origin is not allowed, `405` for a non-`GET` request, `426` for a request without valid upgrade headers, `503` while the server is shutting down.
+Handshake failures return HTTP `403` (host/origin rejected), `405` (non-`GET`), `426` (missing upgrade headers), or `503` (shutting down).
 
-## Write a client
-
-A browser client that matches replies by `id`, separates `output` from `error`, and reconnects after the server closes the connection:
-
-```ts
+```ts title="web/src/socket.ts"
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 
 class OrigoSocket {
@@ -410,32 +350,35 @@ class OrigoSocket {
   }
 
   private connect() {
-    this.ws = new WebSocket(this.url); // the browser sends cookies for this origin
-    this.ready = new Promise((resolve) => this.ws.addEventListener("open", () => resolve(), { once: true }));
+    this.ws = new WebSocket(this.url);
+    this.ready = new Promise((resolve) =>
+      this.ws.addEventListener("open", () => resolve(), { once: true }),
+    );
     this.ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
       if (!("id" in msg)) {
-        // Server push: { topic, key?, data }
         this.onPush?.(msg);
         return;
       }
       const p = this.pending.get(msg.id);
-      if (!p) return; // "id": null or an unknown id
+      if (!p) return;
       this.pending.delete(msg.id);
-      if ("error" in msg) p.reject(msg.error); // { category, code, message, data? }
+      if ("error" in msg) p.reject(msg.error);
       else p.resolve(msg.output);
     };
     this.ws.onclose = (e) => {
       for (const p of this.pending.values()) p.reject({ code: "disconnected" });
       this.pending.clear();
-      // 1001: server shutdown or idle timeout. 1013: slow consumer. Reconnect and re-subscribe.
-      // 1008: the session ended. Send the user to the login page instead.
-      if (e.code === 1001 || e.code === 1006 || e.code === 1013) setTimeout(() => this.connect(), 1000);
+      // 1001: shutdown/idle, 1013: slow consumer -> reconnect and re-subscribe.
+      // 1008: session ended -> redirect to login.
+      if (e.code === 1001 || e.code === 1006 || e.code === 1013) {
+        setTimeout(() => this.connect(), 1000);
+      }
     };
   }
 
   async call<T>(method: string, input?: unknown): Promise<T> {
-    await this.ready; // sending before "open" throws
+    await this.ready;
     if (this.ws.readyState !== WebSocket.OPEN) throw { code: "disconnected" };
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -444,15 +387,6 @@ class OrigoSocket {
     });
   }
 }
-
-const api = new OrigoSocket("wss://api.example.com/ws");
-try {
-  const todo = await api.call("todo.create", { title: "Milk" });
-} catch (err) {
-  // err.category === "unauthenticated" → send the user to the login page
-}
 ```
 
-Calls that fail with `busy` or `shutting_down` are safe to retry later, because the command did not run.
-
-See [ws.Config](/docs/reference/configuration#websocket-wsconfig) for all limits and timeouts.
+Calls failing with `busy` or `shutting_down` never ran the command and are safe to retry. See [ws.Config](/docs/reference/configuration#websocket-wsconfig) for all limits and timeouts.
