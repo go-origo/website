@@ -150,8 +150,8 @@ import (
 )
 
 type ShowInput struct {
-	Owner string `path:"owner" validate:"required"`
-	Name  string `path:"name" validate:"required"`
+	Owner string `http:"path=owner" validate:"required"`
+	Name  string `http:"path=name" validate:"required"`
 }
 
 type Repo struct {
@@ -159,6 +159,7 @@ type Repo struct {
 }
 
 type RepoNotFound struct {
+	core.NotFound[RepoNotFound]
 	Owner string `json:"owner"`
 	Name  string `json:"name"`
 }
@@ -183,7 +184,7 @@ When a request path contains user-supplied identifiers, never concatenate string
 
 ```go title="repos/user.go"
 type UserInput struct {
-	Login string `path:"login" validate:"required"`
+	Login string `http:"path=login" validate:"required"`
 }
 
 type GitHubUser struct {
@@ -345,6 +346,7 @@ Upstream `404` or `401` errors map to `500` instead of leaking as your own API's
 
 ```go title="repos/show.go"
 type RepoAlreadyExists struct {
+	core.Conflict[RepoAlreadyExists]
 	Name string `json:"name"`
 }
 

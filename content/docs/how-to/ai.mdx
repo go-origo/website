@@ -191,7 +191,9 @@ import (
 	"example.com/shop/models"
 )
 
-type ThreadNotFound struct{}
+type ThreadNotFound struct {
+	core.NotFound[ThreadNotFound]
+}
 
 type ChatInput struct {
 	ThreadID int64       `json:"thread_id" validate:"min=1"`
